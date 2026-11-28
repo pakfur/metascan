@@ -3994,10 +3994,12 @@ class TestAccounting(AccountingCase):
         for job_id in (first, second):  # both finished just as the cancel went out
             self.outputs(job_id)
         await self.ingested()
-        for image_id, job_id in ((1, first), (2, second)):
-            row = self.db.get_t2i_image(image_id)
-            assert row is not None
-            self.assertEqual(row["file_path"], self.image(job_id))
+        # The two ingests run side by side, so the ids follow whichever
+        # finished first: match each row to its job by path, not by id.
+        rows = [self.db.get_t2i_image(image_id) for image_id in (1, 2)]
+        by_path = {row["file_path"]: row for row in rows if row is not None}
+        self.assertEqual(set(by_path), {self.image(first), self.image(second)})
+        for row in by_path.values():
             self.assertEqual(row["batch_id"], started.batch_id)
             self.assertIsNone(row["form_state"])  # the snapshot went with the cancel
         self.assertEqual(len(self.frames("t2i_images_changed")), 2)
