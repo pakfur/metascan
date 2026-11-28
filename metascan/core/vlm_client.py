@@ -40,7 +40,7 @@ import httpx
 
 from metascan.core.gpu_guard import GPU_BUSY_MESSAGE, gpu_reserved
 from metascan.core.vlm_models import VlmModelSpec, get_spec
-from metascan.utils.app_paths import get_data_dir
+from metascan.utils.app_paths import get_global_data_dir
 from metascan.utils.llama_server import binary_path
 
 logger = logging.getLogger(__name__)
@@ -409,7 +409,7 @@ class VlmClient:
 
     def _build_command(self, spec: VlmModelSpec, port: int) -> List[str]:
         """Build the llama-server argv from the model spec."""
-        models_dir = get_data_dir() / "models" / "vlm"
+        models_dir = get_global_data_dir() / "models" / "vlm"
         gguf = models_dir / spec.gguf_filename
         mmproj = models_dir / spec.mmproj_filename
         # ``--ctx-size`` is the TOTAL context window split across

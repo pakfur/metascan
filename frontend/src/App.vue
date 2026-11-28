@@ -7,6 +7,7 @@ import { useCategoriesStore } from './stores/categories'
 import { useTasteStore } from './stores/taste'
 import { useTrainingStore } from './stores/training'
 import { useBackgroundStore } from './stores/background'
+import { useLibrariesStore } from './stores/libraries'
 import type { CategoriesWsEvent } from './types/websocket'
 import type { TasteWsEvent } from './types/taste'
 
@@ -16,6 +17,7 @@ const categoriesStore = useCategoriesStore()
 const tasteStore = useTasteStore()
 const trainingStore = useTrainingStore()
 const backgroundStore = useBackgroundStore()
+const librariesStore = useLibrariesStore()
 
 // Scores for the Taste sort (empty until a model exists).
 tasteStore.load().catch((e) => console.error('Failed to load taste scores', e))
@@ -43,6 +45,10 @@ useWebSocket('folders', (event, data) => {
     )
   }
 })
+
+// Libraries: another tab added, renamed or removed one (refetch), or the
+// open library changed (reload: every store holds the old library's data).
+useWebSocket('libraries', (event) => librariesStore.handleEvent(event))
 
 // An import of library data adds folders in bulk, with no per-folder events.
 useWebSocket('library', (event) => {

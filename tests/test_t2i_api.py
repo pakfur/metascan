@@ -1425,7 +1425,7 @@ class TestAppWiring(unittest.TestCase):
 
         import backend.main as main
 
-        source = inspect.getsource(main.lifespan)
+        source = inspect.getsource(main._library_services)
         self.assertIn("t2i.set_t2i_runner(t2i_runner)", source)
         self.assertIn("comfy_client.on_job_event(t2i_runner.handle_job_event)", source)
         # The runner is built from the caption files under data/t2i_captions,
@@ -1441,7 +1441,7 @@ class TestAppWiring(unittest.TestCase):
             "vlm_installed=vlm_model_installed",
         ):
             self.assertIn(wanted, built)
-        self.assertIn('get_data_dir() / "t2i_captions"', source)
+        self.assertIn('get_global_data_dir() / "t2i_captions"', source)
         # Shutdown order: the event source first, then each consumer.
         order = [
             source.index("await comfy_client.shutdown()"),

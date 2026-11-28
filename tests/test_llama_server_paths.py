@@ -81,7 +81,9 @@ def test_binary_path_prefers_local_override(tmp_path, monkeypatch):
     # path instead of the bundled data/bin/<binary>. This is how a
     # user-built llama-server (via scripts/build_llama_server.sh) takes
     # precedence over the upstream prebuilt.
-    monkeypatch.setattr("metascan.utils.llama_server.get_data_dir", lambda: tmp_path)
+    monkeypatch.setattr(
+        "metascan.utils.llama_server.get_global_data_dir", lambda: tmp_path
+    )
     bundled = tmp_path / "bin" / "llama-server"
     local = tmp_path / "bin" / "local" / "llama-server"
     bundled.parent.mkdir(parents=True, exist_ok=True)

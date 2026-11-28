@@ -55,7 +55,7 @@ from metascan.core.vocabulary import (  # noqa: E402
     build_vocabulary,
     select_tags,
 )
-from metascan.utils.app_paths import get_base_path, get_data_dir  # noqa: E402
+from metascan.utils.app_paths import get_global_data_dir, get_logs_dir  # noqa: E402
 from metascan.utils.log_files import rotating_file_handler  # noqa: E402
 from metascan.utils.path_utils import to_posix_path  # noqa: E402
 
@@ -380,7 +380,7 @@ class EmbeddingWorker:
             # data/vocabulary/vocab.<model_key>.npz so subsequent runs
             # skip the ~20-60s encode step. If the vocabulary dir is
             # missing we simply skip tagging for this run.
-            vocab_dir = get_base_path() / "data" / "vocabulary"
+            vocab_dir = get_global_data_dir() / "vocabulary"
             self.logger.info(f"Loading tagging vocabulary from {vocab_dir}")
             self._write_progress(
                 0, total, "loading_vocab", current_file="Reading vocabulary files..."
@@ -734,7 +734,7 @@ class EmbeddingWorker:
 
 def setup_logging(queue_dir: Path) -> None:
     """Set up logging for the worker process."""
-    log_dir = get_data_dir().parent / "logs"
+    log_dir = get_logs_dir()
     log_dir.mkdir(parents=True, exist_ok=True)
 
     log_file = log_dir / "embedding_worker.log"

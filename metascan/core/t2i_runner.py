@@ -128,7 +128,7 @@ from metascan.core.writer_adapters import (
     parse_adapter_writer_id,
 )
 from metascan.core.vlm_select import VlmSelectError, pick_vlm_model
-from metascan.utils.app_paths import get_data_dir
+from metascan.utils.app_paths import get_logs_dir
 from metascan.utils.log_files import get_file_logger
 from metascan.utils.path_utils import to_native_path, to_posix_path
 
@@ -1095,7 +1095,7 @@ class T2iRunner:
         file of its own and never reaches server.log; a failed write is
         logged by its type and never fails the prompt."""
         try:
-            directory = self.structured_log_dir or get_data_dir().parent / "logs"
+            directory = self.structured_log_dir or get_logs_dir()
             directory.mkdir(parents=True, exist_ok=True)
             get_file_logger(directory / STRUCTURED_LOG_NAME).info(entry)
         except Exception as exc:

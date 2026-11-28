@@ -12,7 +12,7 @@ from datetime import datetime
 from typing import Dict, Any, Optional, List
 import hashlib
 
-from metascan.utils.app_paths import get_data_dir
+from metascan.utils.app_paths import get_logs_dir
 from metascan.utils.log_files import (
     close_file_loggers,
     get_file_logger,
@@ -36,7 +36,7 @@ class MetadataParsingLogger:
         if log_dir is None:
             # Resolve through app_paths (not __file__) so tests that redirect
             # the base path never write to the real logs/ directory.
-            log_dir = get_data_dir().parent / "logs"
+            log_dir = get_logs_dir()
 
         self.log_dir = Path(log_dir)
         self.log_dir.mkdir(parents=True, exist_ok=True)

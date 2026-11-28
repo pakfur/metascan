@@ -6,13 +6,13 @@ from typing import Optional
 
 from metascan.core.hardware import HardwareReport, feature_gates
 from metascan.core.vlm_models import REGISTRY
-from metascan.utils.app_paths import get_data_dir
+from metascan.utils.app_paths import get_global_data_dir
 from metascan.utils.llama_server import binary_path
 
 
 def _weights_installed(model_id: str) -> bool:
     spec = REGISTRY[model_id]
-    vlm_dir = get_data_dir() / "models" / "vlm"
+    vlm_dir = get_global_data_dir() / "models" / "vlm"
     return (vlm_dir / spec.gguf_filename).exists() and (
         vlm_dir / spec.mmproj_filename
     ).exists()

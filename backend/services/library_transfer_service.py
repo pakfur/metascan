@@ -76,6 +76,15 @@ _lock = threading.Lock()
 _run: Dict[str, Any] = {"running": False}
 
 
+def reset_for_library_switch() -> None:
+    """A staged upload belongs to the library that was open (its file is in
+    that library's folder): forget it."""
+    global _staged, _run
+    with _lock:
+        _staged = None
+        _run = {"running": False}
+
+
 def transfer_dir(data_dir: Path) -> Path:
     path = Path(data_dir) / TRANSFER_DIRNAME
     path.mkdir(parents=True, exist_ok=True)

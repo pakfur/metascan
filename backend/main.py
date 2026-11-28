@@ -131,7 +131,15 @@ from metascan.core.taste_runner import TasteRunner
 from metascan.core.vlm_select import vlm_model_installed
 from metascan.core.writer_adapters import servable_adapter_files
 from metascan.core.scanner import Scanner
-from metascan.utils.app_paths import get_data_dir
+from metascan.core.libraries import LibraryRegistry
+from metascan.utils.app_paths import (
+    get_data_dir,
+    get_global_data_dir,
+    get_logs_dir,
+    get_metascan_home,
+)
+from backend.services.library_host import LibraryHost, set_library_host
+from backend.api import libraries as libraries_api
 from metascan.utils.log_files import install_server_log
 
 logging.basicConfig(
@@ -401,7 +409,9 @@ def _build_training_manager(
         release_gpu=release_gpu,
         refresh_adapters=refresh_writer_adapters,
         broadcast=_training_broadcast,
-        paths=lambda: training_paths_from_config(load_app_config(), data_dir),
+        paths=lambda: training_paths_from_config(
+            load_app_config(), get_global_data_dir()
+        ),
         vram_cap=lambda: (load_app_config().get("models") or {}).get(
             "writer_train_vram_cap_gb"
         ),
@@ -507,14 +517,11 @@ async def _close_reembedder(
 
 
 @asynccontextmanager
-async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    # Until now the server logged to the console only, so anything that
-    # scrolled away (a dropped ComfyUI socket, a stalled event loop) was
-    # unrecoverable. Size-capped: see metascan/utils/log_files.py.
-    server_log = install_server_log(get_data_dir().parent / "logs")
-    if server_log is not None:
-        logger.info("Logging to %s", server_log)
-
+async def _library_services(app: FastAPI) -> AsyncIterator[None]:
+    """Everything that belongs to the open library, started and stopped as
+    one: ``LibraryHost`` enters it at startup and leaves and re-enters it to
+    switch libraries (backend/services/library_host.py). ``get_data_dir()``
+    is the library's folder by the time this runs."""
     # Before anything else starts: a failed migration stops the server
     # here, and nothing has been started yet that would need stopping.
     await _open_database()
@@ -665,7 +672,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # The caption CSV and the wildcard lists live side by side. Both are
     # lazy: nothing is read until the first request, and both reload on
     # change, so a missing CSV only turns Random mode off.
-    t2i_dir = get_data_dir() / "t2i_captions"
+    t2i_dir = get_global_data_dir() / "t2i_captions"
     t2i_runner = T2iRunner(
         db=get_db(),
         comfy=comfy_client,
@@ -1070,6 +1077,33 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 logger.exception("prompt-store shutdown raised")
 
 
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    # Until now the server logged to the console only, so anything that
+    # scrolled away (a dropped ComfyUI socket, a stalled event loop) was
+    # unrecoverable. Size-capped: see metascan/utils/log_files.py.
+    server_log = install_server_log(get_logs_dir())
+    if server_log is not None:
+        logger.info("Logging to %s", server_log)
+
+    # The active library (made on the first start from the old data folder:
+    # metascan/core/libraries.py) is opened here; a failure stops startup.
+    host = LibraryHost(
+        lambda: _library_services(app), LibraryRegistry(get_metascan_home())
+    )
+    set_library_host(host)
+    try:
+        await host.open_initial()
+    except BaseException:
+        set_library_host(None)
+        raise
+    try:
+        yield
+    finally:
+        await host.close()
+        set_library_host(None)
+
+
 def create_app() -> FastAPI:  # noqa: C901
     server_config = get_server_config()
 
@@ -1150,6 +1184,7 @@ def create_app() -> FastAPI:  # noqa: C901
     app.include_router(taste_api.router)
     app.include_router(background_api.router)
     app.include_router(library_transfer_api.router)
+    app.include_router(libraries_api.router)
     app.include_router(websocket.router)
 
     # Serve Vue frontend production build (npm run build -> frontend/dist/)

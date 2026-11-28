@@ -15,7 +15,7 @@ from typing import Callable, List, Optional
 import httpx
 
 from metascan.core.vlm_models import REGISTRY
-from metascan.utils.app_paths import get_data_dir
+from metascan.utils.app_paths import get_global_data_dir
 from metascan.utils.llama_server import binary_path
 
 logger = logging.getLogger("caption_classifier.server")
@@ -40,7 +40,7 @@ def build_command(
         )
     spec = REGISTRY[model_id]
     binary = binary_path()
-    gguf = get_data_dir() / "models" / "vlm" / spec.gguf_filename
+    gguf = get_global_data_dir() / "models" / "vlm" / spec.gguf_filename
     for path in (binary, gguf):
         if not path.exists():
             raise ServerError(f"missing {path}")

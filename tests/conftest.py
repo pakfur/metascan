@@ -8,6 +8,13 @@ os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
 # Keep the suite from writing logs/server.log whenever a test runs the
 # app's lifespan (see metascan/utils/log_files.py::install_server_log).
 os.environ.setdefault("METASCAN_LOG_FILE", "0")
+# The libraries registry and every library folder live under METASCAN_HOME
+# (metascan/utils/app_paths.py). Point it at a throwaway folder before any
+# app module loads, so neither the suite nor a subprocess it starts can read
+# or write the owner's real libraries; isolated_app_paths narrows it per test.
+import tempfile  # noqa: E402
+
+os.environ["METASCAN_HOME"] = tempfile.mkdtemp(prefix="metascan-test-home-")
 
 
 import socket  # noqa: E402
@@ -168,11 +175,16 @@ def isolated_app_paths(tmp_path, monkeypatch):
     base = tmp_path / "app"
     base.mkdir()
     monkeypatch.setattr(app_paths, "get_base_path", lambda: base)
+    # No registry under a fresh home: get_data_dir() is the (temp) global
+    # data folder, as before libraries. Library tests make their own.
+    monkeypatch.setenv("METASCAN_HOME", str(tmp_path / "metascan_home"))
+    monkeypatch.setattr(app_paths, "_active_library_home", None)
     # Singletons that cache a DB / thumbnail cache from an earlier test.
     import backend.dependencies as deps
 
     monkeypatch.setattr(deps, "_db_singleton", None)
     monkeypatch.setattr(deps, "_thumbnail_cache_singleton", None)
+    monkeypatch.setattr(deps, "_library_closed", False)
     # The FAISS reload counters are monotonic process state: a test that
     # calls ``_rebuild_faiss_manager(1)`` directly leaves ``_faiss_installed_seq``
     # at 1, and a later test's first real reload (seq 1) is then dropped as
