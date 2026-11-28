@@ -2,8 +2,8 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { fetchConfig, updateConfig } from '../../api/config'
 import { listPresets } from '../../api/comfy'
-import { previewI2vOutput } from '../../api/i2v'
-import DirectoryPicker from './DirectoryPicker.vue'
+import { fetchI2vConfig, previewI2vOutput } from '../../api/i2v'
+import LibraryFolderField from './LibraryFolderField.vue'
 import type { WorkflowPreset } from '../../types/storyboard'
 import PresetRegistrationDialog from '../storyboard/PresetRegistrationDialog.vue'
 
@@ -20,9 +20,11 @@ const megapixelsText = ref('0.25, 0.5, 0.75, 1')
 const defaultMegapixels = ref(0.75)
 // Must match backend/config.py::I2V_DEFAULT_OUTPUT_PREFIX.
 const DEFAULT_OUTPUT_PREFIX = '/%Y-%m-%d/i2v_'
+// Relative to the library root (libraryRoot); '' = the default layout.
 const outputRoot = ref('')
+const libraryRoot = ref<string | null>(null)
 const outputPrefix = ref(DEFAULT_OUTPUT_PREFIX)
-const showPicker = ref(false)
+const saveError = ref<string | null>(null)
 const preview = ref<{ path: string | null; error: string | null; warnings: string[] }>({
   path: null,
   error: null,
@@ -85,15 +87,15 @@ onBeforeUnmount(() => {
   if (previewTimer) clearTimeout(previewTimer)
 })
 
-function onPickRoot(path: string) {
-  outputRoot.value = path
-  showPicker.value = false
-}
-
 async function load() {
   loading.value = true
   try {
-    const [config, presetRows] = await Promise.all([fetchConfig(), listPresets()])
+    const [config, presetRows, effective] = await Promise.all([
+      fetchConfig(),
+      listPresets(),
+      fetchI2vConfig(),
+    ])
+    libraryRoot.value = effective.library_root
     presets.value = presetRows
     i2vRaw.value = (config.i2v as Record<string, unknown>) || {}
     fastPresetId.value = (i2vRaw.value.fast_preset_id as number) ?? null
@@ -107,8 +109,12 @@ async function load() {
     megapixelsText.value = mps.join(', ')
     defaultMegapixels.value =
       (i2vRaw.value.default_megapixels as number) ?? 0.75
+    // A root saved before the library-relative rule may be absolute: show
+    // its relative form when it lies in the library, else as saved (the
+    // preview then says to pick a folder inside the library).
     outputRoot.value =
-      typeof i2vRaw.value.output_root === 'string' ? i2vRaw.value.output_root : ''
+      effective.output_root_relative ??
+      (typeof i2vRaw.value.output_root === 'string' ? i2vRaw.value.output_root : '')
     // An explicit '' is a saved choice; only an absent key gets the default.
     outputPrefix.value =
       typeof i2vRaw.value.output_prefix === 'string'
@@ -143,7 +149,13 @@ async function save() {
     output_root: outputRoot.value.trim(),
     output_prefix: outputPrefix.value.trim(),
   }
-  await updateConfig({ i2v })
+  saveError.value = null
+  try {
+    await updateConfig({ i2v })
+  } catch (e) {
+    saveError.value = e instanceof Error ? e.message : String(e)
+    return
+  }
   i2vRaw.value = i2v
   saved.value = true
   setTimeout(() => (saved.value = false), 1500)
@@ -221,26 +233,18 @@ async function onRegistered() {
 
       <h4>Output files</h4>
       <p class="muted">
-        Where generated clips are saved. Leave the directory empty to keep the
-        default location under the ComfyUI output root.
+        Where generated clips are saved: a folder inside the library folder.
+        Leave it empty to keep the default location under the ComfyUI output
+        root.
       </p>
       <label class="row">
         <span>Root directory</span>
-        <span class="root-row">
-          <input
-            v-model="outputRoot"
-            spellcheck="false"
-            placeholder="(default — ComfyUI output root)"
-          />
-          <button type="button" class="btn" @click="showPicker = true">Browse…</button>
-          <button
-            type="button"
-            class="btn"
-            title="Back to the default location"
-            :disabled="!outputRoot"
-            @click="outputRoot = ''"
-          >Clear</button>
-        </span>
+        <LibraryFolderField
+          v-model="outputRoot"
+          :library-root="libraryRoot"
+          picker-title="Root directory for generated videos"
+          placeholder="(default — ComfyUI output root)"
+        />
       </label>
       <label class="row">
         <span>File prefix</span>
@@ -266,16 +270,9 @@ async function onRegistered() {
       <div class="actions">
         <button class="btn primary" @click="save">Save</button>
         <span v-if="saved" class="muted">Saved.</span>
+        <span v-if="saveError" class="warn">⚠ {{ saveError }}</span>
       </div>
     </template>
-
-    <DirectoryPicker
-      v-if="showPicker"
-      title="Root directory for generated videos"
-      :initial-path="outputRoot"
-      @select="onPickRoot"
-      @close="showPicker = false"
-    />
 
     <PresetRegistrationDialog
       v-if="showRegister"
@@ -304,8 +301,6 @@ async function onRegistered() {
   padding: 6px 8px;
   box-sizing: border-box;
 }
-.root-row { flex: 1; display: flex; gap: 6px; min-width: 0; }
-.root-row input { min-width: 0; font-family: monospace; font-size: 12px; }
 .row input:disabled { opacity: 0.55; }
 .hint { margin: 0; font-size: 12px; }
 .hint code, .preview-path { font-family: monospace; font-size: 12px; color: var(--text-color); }

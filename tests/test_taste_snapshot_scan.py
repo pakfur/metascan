@@ -2148,12 +2148,14 @@ def test_relative_output_folders_and_files_are_shown_absolute(
     monkeypatch.chdir(tmp_path)
     config, keep, gone = _library_with_a_deleted_image(tmp_path, db)
     config["comfy"] = {"output_root": "drive/comfy"}  # its drive is not mounted
-    config["t2i"] = {"output_root": "renders"}  # relative too, and there
+    # Relative to the library root (lib), and there; its files are stored
+    # relative to the working directory.
+    config["t2i"] = {"output_root": "renders"}
     clip = "drive/comfy/i2v/cat/clip.mp4"
     db.save_media(_media(clip))
     db.create_i2v_video(source_path=str(keep), file_path=clip, **I2V_LINEAGE)
     db.set_grade(clip, "pass", now=T0)
-    render = "renders/2026-01-01/t2i_1.png"
+    render = "lib/renders/2026-01-01/t2i_1.png"
     _png(tmp_path / render)
     db.create_t2i_image(file_path=render, **T2I_LINEAGE)
 
@@ -2163,7 +2165,7 @@ def test_relative_output_folders_and_files_are_shown_absolute(
         )
 
     clips_root = str(tmp_path / "drive" / "comfy" / "i2v")
-    renders_root = str(tmp_path / "renders")
+    renders_root = str(tmp_path / "lib" / "renders")
     assert complete["unreachable_output"] == [clips_root]
     assert complete["unreadable_output"] == [str(tmp_path / render)]
     block = _marker_block(db)

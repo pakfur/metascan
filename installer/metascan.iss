@@ -7,7 +7,7 @@
 ; installs per user, where it can write, and needs no administrator.
 ;
 ; Unattended: /VERYSILENT /SUPPRESSMSGBOXES /DIR=<folder> plus any of
-;   /LIBRARY=<folder;folder>  /COMFYHOST=<host>  /COMFYPORT=<port>
+;   /LIBRARY=<folder>  /COMFYHOST=<host>  /COMFYPORT=<port>
 ;   /ORIGINAL=<folder>  /NOPREREQS  /NOCLIP  /CPUTORCH
 
 #ifndef AppVersion
@@ -112,8 +112,7 @@ const
 var
   PrereqPage: TInputOptionWizardPage;
   PrereqNote: TNewStaticText;
-  LibraryPage: TWizardPage;
-  LibraryList: TNewCheckListBox;
+  LibraryPage: TInputDirWizardPage;
   ComfyPage: TInputQueryWizardPage;
   ComfyResult: TNewStaticText;
   OriginalPage: TInputDirWizardPage;
@@ -263,52 +262,9 @@ end;
 
 { ---- Pages ---------------------------------------------------------------- }
 
-procedure AddLibraryFolder(const Path: String; Subfolders: Boolean);
-var
-  I: Integer;
+function LibraryFolder: String;
 begin
-  for I := 0 to LibraryList.Items.Count - 1 do
-    if PathKey(LibraryList.ItemCaption[I]) = PathKey(Path) then
-      Exit;
-  LibraryList.AddCheckBox(Path, '', 0, Subfolders, True, False, False, nil);
-end;
-
-procedure LibraryAddClick(Sender: TObject);
-var
-  Folder: String;
-begin
-  Folder := '';
-  if not BrowseForFolder('Choose a folder of images or videos.', Folder, False) then
-    Exit;
-  if PathsOverlap(Folder, DataFolder) then
-    MsgBox('That folder overlaps Metascan''s own data folder:' + #13#10 + DataFolder + #13#10#13#10
-      + 'Choose a folder that holds only your media.', mbError, MB_OK)
-  else
-    AddLibraryFolder(Folder, True);
-end;
-
-procedure LibraryRemoveClick(Sender: TObject);
-var
-  Removed, I, Count: Integer;
-  Captions: TArrayOfString;
-  Ticks: array of Boolean;
-begin
-  Removed := LibraryList.ItemIndex;
-  if Removed < 0 then
-    Exit;
-  { The list has no way to drop one row, so it is built again without it. }
-  Count := LibraryList.Items.Count;
-  SetArrayLength(Captions, Count);
-  SetArrayLength(Ticks, Count);
-  for I := 0 to Count - 1 do
-  begin
-    Captions[I] := LibraryList.ItemCaption[I];
-    Ticks[I] := LibraryList.Checked[I];
-  end;
-  LibraryList.Items.Clear;
-  for I := 0 to Count - 1 do
-    if I <> Removed then
-      AddLibraryFolder(Captions[I], Ticks[I]);
+  Result := Trim(LibraryPage.Values[0]);
 end;
 
 function CleanComfyHost: String;
@@ -411,46 +367,14 @@ begin
 end;
 
 procedure CreateLibraryPage;
-var
-  Info: TNewStaticText;
-  Add, Remove: TNewButton;
 begin
-  LibraryPage := CreateCustomPage(PrereqPage.ID, 'Your library',
-    'Choose the folders that hold your images and videos.');
-
-  Info := TNewStaticText.Create(LibraryPage);
-  Info.Parent := LibraryPage.Surface;
-  Info.AutoSize := False;
-  Info.WordWrap := True;
-  Info.Width := LibraryPage.SurfaceWidth;
-  Info.Height := ScaleY(44);
-  Info.Caption := 'Metascan reads these folders and watches them for new files. It does not '
-    + 'move your files. Tick a folder to include its subfolders. You can change this '
-    + 'later in Config, Directories.';
-
-  LibraryList := TNewCheckListBox.Create(LibraryPage);
-  LibraryList.Parent := LibraryPage.Surface;
-  LibraryList.Top := Info.Top + Info.Height + ScaleY(4);
-  LibraryList.Width := LibraryPage.SurfaceWidth - ScaleX(92);
-  LibraryList.Height := ScaleY(150);
-
-  Add := TNewButton.Create(LibraryPage);
-  Add.Parent := LibraryPage.Surface;
-  Add.Caption := '&Add...';
-  Add.Left := LibraryPage.SurfaceWidth - ScaleX(84);
-  Add.Top := LibraryList.Top;
-  Add.Width := ScaleX(84);
-  Add.Height := ScaleY(25);
-  Add.OnClick := @LibraryAddClick;
-
-  Remove := TNewButton.Create(LibraryPage);
-  Remove.Parent := LibraryPage.Surface;
-  Remove.Caption := '&Remove';
-  Remove.Left := Add.Left;
-  Remove.Top := Add.Top + Add.Height + ScaleY(6);
-  Remove.Width := Add.Width;
-  Remove.Height := Add.Height;
-  Remove.OnClick := @LibraryRemoveClick;
+  LibraryPage := CreateInputDirPage(PrereqPage.ID, 'Your library',
+    'Choose the folder that holds your images and videos.',
+    'Metascan reads this folder and all its subfolders, and watches them for new files. '
+    + 'It does not move your files. Folders you choose for generated images and videos '
+    + 'go inside it. You can change it later in Config, Directories. Leave it empty to start '
+    + 'with an empty library.', False, '');
+  LibraryPage.Add('Library folder:');
 end;
 
 procedure CreateComfyPage;
@@ -490,7 +414,7 @@ begin
     'Where should the originals of upscaled files go?',
     'When you upscale an image or video, Metascan keeps the original here so you can compare '
     + 'or revert. Upscaled video originals can be large, so pick a drive with room. It must be '
-    + 'outside your library folders.', False, '');
+    + 'outside your library folder.', False, '');
   OriginalPage.Add('Original folder:');
 end;
 
@@ -520,7 +444,6 @@ end;
 procedure InitializeWizard;
 var
   Folders: TArrayOfString;
-  I: Integer;
 begin
   DetectPrerequisites;
   CreatePrereqPage;
@@ -530,9 +453,10 @@ begin
   CreateProvisionPage;
   ProvisionStop.OnClick := @ProvisionStopClick;
   RefreshPrereqPage;
+  { One folder; an older command line's list gives its first. }
   Folders := ParamList('LIBRARY');
-  for I := 0 to GetArrayLength(Folders) - 1 do
-    AddLibraryFolder(Folders[I], True);
+  if GetArrayLength(Folders) > 0 then
+    LibraryPage.Values[0] := Folders[0];
   OriginalPage.Values[0] := ExpandConstant('{param:ORIGINAL|}');
 end;
 
@@ -556,10 +480,41 @@ begin
       + ProvisionWarnings;
 end;
 
+function CheckLibraryFolder: Boolean;
+var
+  Path: String;
+begin
+  Result := False;
+  Path := LibraryFolder;
+  if Path = '' then
+  begin
+    Result := SuppressibleMsgBox('You have not chosen a folder, so Metascan will start with an '
+      + 'empty library. You can choose one later in Config, Directories.' + #13#10#13#10
+      + 'Continue?', mbConfirmation, MB_YESNO, IDYES) = IDYES;
+    Exit;
+  end;
+  if (Length(Path) < 3) or (Path[2] <> ':') and (Copy(Path, 1, 2) <> '\\') then
+  begin
+    MsgBox('Enter a full folder path, such as D:\Media.', mbError, MB_OK);
+    Exit;
+  end;
+  if not DirExists(Path) then
+  begin
+    MsgBox('That folder does not exist:' + #13#10 + Path, mbError, MB_OK);
+    Exit;
+  end;
+  if PathsOverlap(Path, DataFolder) then
+  begin
+    MsgBox('That folder overlaps Metascan''s own data folder:' + #13#10 + DataFolder + #13#10#13#10
+      + 'Choose a folder that holds only your media.', mbError, MB_OK);
+    Exit;
+  end;
+  Result := True;
+end;
+
 function CheckOriginalFolder: Boolean;
 var
   Path: String;
-  I: Integer;
 begin
   Result := False;
   Path := Trim(OriginalPage.Values[0]);
@@ -568,15 +523,14 @@ begin
     MsgBox('Enter a full folder path, such as D:\Metascan\Originals.', mbError, MB_OK);
     Exit;
   end;
-  for I := 0 to LibraryList.Items.Count - 1 do
-    if PathsOverlap(Path, LibraryList.ItemCaption[I]) then
-    begin
-      MsgBox('The Original folder overlaps your library folder:' + #13#10
-        + LibraryList.ItemCaption[I] + #13#10#13#10
-        + 'Originals must stay out of the library, or Metascan would import them.',
-        mbError, MB_OK);
-      Exit;
-    end;
+  if (LibraryFolder <> '') and PathsOverlap(Path, LibraryFolder) then
+  begin
+    MsgBox('The Original folder overlaps your library folder:' + #13#10
+      + LibraryFolder + #13#10#13#10
+      + 'Originals must stay out of the library, or Metascan would import them.',
+      mbError, MB_OK);
+    Exit;
+  end;
   if PathsOverlap(Path, DataFolder + '\storyboards') then
   begin
     MsgBox('That folder is where Metascan saves generated files. Choose another.', mbError, MB_OK);
@@ -617,10 +571,8 @@ begin
   Result := True;
   if CurPageID = wpSelectDir then
     Result := CheckInstallFolder
-  else if (CurPageID = LibraryPage.ID) and (LibraryList.Items.Count = 0) then
-    Result := SuppressibleMsgBox('You have not added a folder, so Metascan will start with an empty '
-      + 'library. You can add folders later in Config, Directories.' + #13#10#13#10 + 'Continue?',
-      mbConfirmation, MB_YESNO, IDYES) = IDYES
+  else if CurPageID = LibraryPage.ID then
+    Result := CheckLibraryFolder
   else if CurPageID = ComfyPage.ID then
   begin
     if (CleanComfyHost = '') or (ComfyPortValue < 1) or (ComfyPortValue > 65535) then
@@ -636,7 +588,6 @@ end;
 function UpdateReadyMemo(Space, NewLine, MemoUserInfoInfo, MemoDirInfo, MemoTypeInfo,
   MemoComponentsInfo, MemoGroupInfo, MemoTasksInfo: String): String;
 var
-  I: Integer;
   Install: String;
 begin
   Result := MemoDirInfo + NewLine + NewLine;
@@ -653,11 +604,11 @@ begin
     Result := Result + 'Update: your settings and library are kept.' + NewLine + NewLine
   else
   begin
-    Result := Result + 'Library folders:' + NewLine;
-    if LibraryList.Items.Count = 0 then
-      Result := Result + Space + '(none yet)' + NewLine;
-    for I := 0 to LibraryList.Items.Count - 1 do
-      Result := Result + Space + LibraryList.ItemCaption[I] + NewLine;
+    Result := Result + 'Library folder:' + NewLine;
+    if LibraryFolder = '' then
+      Result := Result + Space + '(none yet)' + NewLine
+    else
+      Result := Result + Space + LibraryFolder + NewLine;
     Result := Result + NewLine + 'ComfyUI:' + NewLine + Space + CleanComfyHost + ':'
       + IntToStr(ComfyPortValue) + NewLine + NewLine + 'Original folder:' + NewLine + Space
       + OriginalPage.Values[0] + NewLine + NewLine;
@@ -677,28 +628,15 @@ end;
 
 function WriteSettings(const Path: String): Boolean;
 var
-  Json, Original: String;
-  I: Integer;
+  Original: String;
   Rows: TArrayOfString;
 begin
-  Json := '';
-  for I := 0 to LibraryList.Items.Count - 1 do
-  begin
-    if I > 0 then
-      Json := Json + ',';
-    Json := Json + '{"filepath":' + JsonString(LibraryList.ItemCaption[I])
-      + ',"search_subfolders":';
-    if LibraryList.Checked[I] then
-      Json := Json + 'true}'
-    else
-      Json := Json + 'false}';
-  end;
   { The default stays "", so it follows the install if it ever moves. }
   Original := Trim(OriginalPage.Values[0]);
   if (Original = '') or (PathKey(Original) = PathKey(DefaultOriginal)) then
     Original := '';
   SetArrayLength(Rows, 1);
-  Rows[0] := '{"directories":[' + Json + '],"comfy_host":' + JsonString(CleanComfyHost)
+  Rows[0] := '{"library_root":' + JsonString(LibraryFolder) + ',"comfy_host":' + JsonString(CleanComfyHost)
     + ',"comfy_port":' + IntToStr(ComfyPortValue) + ',"original_root":' + JsonString(Original) + '}';
   Result := SaveStringsToUTF8File(Path, Rows, False);
 end;

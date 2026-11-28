@@ -20,7 +20,7 @@ const emit = defineEmits<{
 
 interface DirEntry {
   filepath: string
-  search_subfolders: boolean
+  search_subfolders?: boolean
 }
 
 type TabKey =
@@ -46,8 +46,13 @@ function openFullClean() {
   void scanStore.prepare()
 }
 
-const directories = ref<DirEntry[]>([])
-const newPath = ref('')
+// The one folder the library lives in (config.json `library_root`); every
+// subfolder is part of it. A config from before the single root may still
+// list several folders: they are scanned until a root is saved.
+const libraryRoot = ref('')
+const savedLibraryRoot = ref('')
+const legacyFolders = ref<string[]>([])
+const showLibraryPicker = ref(false)
 const loading = ref(true)
 
 // The comfy section carries more keys than the one we expose (in_flight,
@@ -68,7 +73,15 @@ onMounted(async () => {
   loading.value = true
   try {
     const config = await fetchConfig()
-    directories.value = (config.directories as DirEntry[]) || []
+    const legacy = Array.isArray(config.directories)
+      ? (config.directories as DirEntry[])
+          .map((d) => (typeof d?.filepath === 'string' ? d.filepath.trim() : ''))
+          .filter((p) => p)
+      : []
+    const root = typeof config.library_root === 'string' ? config.library_root.trim() : ''
+    libraryRoot.value = root || legacy[0] || ''
+    savedLibraryRoot.value = root || (legacy.length === 1 ? legacy[0] : '')
+    legacyFolders.value = root || legacy.length < 2 ? [] : legacy
     comfyRaw.value = (config.comfy as Record<string, unknown>) || {}
     comfyUrl.value = String(comfyRaw.value.base_url ?? 'http://127.0.0.1:8188')
     const upscale = await fetchUpscaleConfig()
@@ -80,30 +93,28 @@ onMounted(async () => {
   }
 })
 
-function addDirectory() {
-  const path = newPath.value.trim()
-  if (!path) return
-  if (directories.value.some((d) => d.filepath === path)) return
-  directories.value.push({ filepath: path, search_subfolders: true })
-  newPath.value = ''
-}
-
-function removeDirectory(idx: number) {
-  directories.value.splice(idx, 1)
-}
-
-function toggleSubfolders(idx: number) {
-  directories.value[idx].search_subfolders = !directories.value[idx].search_subfolders
+function onPickLibrary(path: string) {
+  libraryRoot.value = path
+  showLibraryPicker.value = false
 }
 
 async function saveDirectories() {
   const comfy = { ...comfyRaw.value, base_url: comfyUrl.value.trim().replace(/\/+$/, '') }
   saveError.value = null
   try {
-    await updateConfig({ directories: directories.value, comfy })
-    const root = originalRoot.value.trim()
-    if (root !== savedOriginalRoot.value) {
-      const { status } = await setOriginalFolder(root)
+    const root = libraryRoot.value.trim()
+    // `directories` mirrors the root so an older build still finds the
+    // library; this build reads `library_root` first.
+    await updateConfig({
+      library_root: root,
+      directories: root ? [{ filepath: root, search_subfolders: true }] : [],
+      comfy,
+    })
+    savedLibraryRoot.value = root
+    legacyFolders.value = []
+    const original = originalRoot.value.trim()
+    if (original !== savedOriginalRoot.value) {
+      const { status } = await setOriginalFolder(original)
       if (status === 'moving') {
         toast.show('Moving the originals: follow it in the background panel.', 'info', 5000)
       }
@@ -193,42 +204,36 @@ async function saveDirectories() {
         <div v-if="loading" class="muted">Loading...</div>
 
         <template v-else>
-          <h4>Scan Directories</h4>
-
-          <div class="dir-table">
-            <div v-for="(dir, idx) in directories" :key="idx" class="dir-row">
-              <label class="subfolder-toggle" title="Search subfolders">
-                <input
-                  type="checkbox"
-                  :checked="dir.search_subfolders"
-                  @change="toggleSubfolders(idx)"
-                />
-              </label>
-              <span class="dir-path" :title="dir.filepath">{{ dir.filepath }}</span>
-              <button class="remove-btn" @click="removeDirectory(idx)" title="Remove">
-                &times;
-              </button>
-            </div>
-
-            <div v-if="directories.length === 0" class="empty-msg">
-              No directories configured.
-            </div>
-          </div>
-
+          <h4>Library Folder</h4>
           <div class="add-row">
             <input
-              v-model="newPath"
+              v-model="libraryRoot"
               type="text"
-              placeholder="Enter directory path..."
+              placeholder="Choose the folder your media library lives in..."
               class="add-input"
-              @keydown.enter="addDirectory"
+              spellcheck="false"
             />
-            <button class="add-btn" @click="addDirectory" :disabled="!newPath.trim()">
-              Add
-            </button>
+            <button class="add-btn" @click="showLibraryPicker = true">Browse…</button>
           </div>
-
-          <p class="hint">Check the box to include subfolders when scanning.</p>
+          <p class="hint">
+            The root of the media library: every image and video in it and in
+            its subfolders is imported. The output folders for generated images
+            and videos (Text to Image and Video tabs) are chosen inside it.
+          </p>
+          <p
+            v-if="libraryRoot.trim() && savedLibraryRoot && libraryRoot.trim() !== savedLibraryRoot"
+            class="hint warn-hint"
+          >
+            Files outside the new folder leave the library. Generated-output
+            folders are read relative to it, so they move with it.
+          </p>
+          <div v-if="legacyFolders.length" class="hint warn-hint">
+            This library is scanned from several folders:
+            <ul class="legacy-list">
+              <li v-for="f in legacyFolders" :key="f">{{ f }}</li>
+            </ul>
+            Pick the one folder that holds them all; saving scans only it.
+          </div>
 
           <h4>Original Folder</h4>
           <div class="add-row">
@@ -260,6 +265,14 @@ async function saveDirectories() {
             URL of the ComfyUI server used for storyboard generation. Takes effect
             after a backend restart.
           </p>
+
+          <DirectoryPicker
+            v-if="showLibraryPicker"
+            title="Library folder"
+            :initial-path="libraryRoot"
+            @select="onPickLibrary"
+            @close="showLibraryPicker = false"
+          />
 
           <p v-if="saveError" class="save-error">{{ saveError }}</p>
           <div class="dialog-actions">
@@ -392,59 +405,6 @@ h4 { margin: 0 0 10px; font-size: 14px; color: var(--text-color); }
 
 .tab-panel { min-height: 240px; }
 
-.dir-table {
-  border: 1px solid var(--surface-border);
-  border-radius: 8px;
-  overflow: hidden;
-  margin-bottom: 12px;
-}
-
-.dir-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 8px 10px;
-  border-bottom: 1px solid var(--surface-border);
-}
-
-.dir-row:last-child { border-bottom: none; }
-
-.subfolder-toggle {
-  flex-shrink: 0;
-  cursor: pointer;
-}
-
-.subfolder-toggle input { accent-color: var(--primary-color); }
-
-.dir-path {
-  flex: 1;
-  font-size: 13px;
-  color: var(--text-color);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.remove-btn {
-  background: none;
-  border: none;
-  color: var(--text-color-secondary);
-  font-size: 18px;
-  cursor: pointer;
-  padding: 0 4px;
-  line-height: 1;
-  flex-shrink: 0;
-}
-
-.remove-btn:hover { color: var(--danger-color); }
-
-.empty-msg {
-  padding: 16px;
-  text-align: center;
-  color: var(--text-color-secondary);
-  font-size: 13px;
-}
-
 .add-row {
   display: flex;
   gap: 8px;
@@ -480,6 +440,9 @@ h4 { margin: 0 0 10px; font-size: 14px; color: var(--text-color); }
   color: var(--text-color-secondary);
   margin-bottom: 4px;
 }
+
+.warn-hint { color: var(--warn, #c90); }
+.legacy-list { margin: 4px 0; padding-left: 18px; font-family: monospace; }
 
 .dialog-actions { display: flex; gap: 10px; margin-top: 20px; }
 

@@ -51,15 +51,52 @@ def get_server_config() -> ServerConfig:
     )
 
 
+def _legacy_directories(config: dict) -> List[DirectoryConfig]:
+    """The pre-``library_root`` ``directories`` list, entries without a
+    path dropped."""
+    raw = config.get("directories")
+    rows: List[DirectoryConfig] = []
+    for d in raw if isinstance(raw, list) else []:
+        if not isinstance(d, dict):
+            continue
+        path = d.get("filepath")
+        if isinstance(path, str) and path.strip():
+            rows.append(
+                DirectoryConfig(
+                    filepath=path.strip(),
+                    search_subfolders=bool(d.get("search_subfolders", True)),
+                )
+            )
+    return rows
+
+
+def get_library_root(config: dict) -> Optional[str]:
+    """The one folder the media library lives in, or None when unset.
+
+    ``library_root`` in config.json. A config written before the key
+    existed is read from its ``directories`` list when that holds exactly
+    one folder; with several there is no single root until the owner picks
+    one (Configuration, Directories), and they keep being scanned as
+    before (``get_directories``)."""
+    root = config.get("library_root")
+    if isinstance(root, str) and root.strip():
+        return root.strip()
+    legacy = _legacy_directories(config)
+    if len(legacy) == 1:
+        return legacy[0].filepath
+    return None
+
+
 def get_directories(config: dict) -> List[DirectoryConfig]:
-    """Extract directory configurations from app config."""
-    return [
-        DirectoryConfig(
-            filepath=d["filepath"],
-            search_subfolders=d.get("search_subfolders", True),
-        )
-        for d in config.get("directories", [])
-    ]
+    """The folders the library is scanned from: the library root, with its
+    subfolders. A config with no ``library_root`` keeps its legacy
+    ``directories`` list, so nothing drops out of the library until the
+    owner saves a root (a folder that leaves the list is no longer
+    protected by the unavailable-folder checks)."""
+    root = config.get("library_root")
+    if isinstance(root, str) and root.strip():
+        return [DirectoryConfig(filepath=root.strip(), search_subfolders=True)]
+    return _legacy_directories(config)
 
 
 def get_ui_config(config: dict) -> dict:
@@ -291,7 +328,8 @@ def get_i2v_config(config: dict) -> dict:
             "default_megapixels": 0.75,
             "steps": [20, 25, 30, 35, 40],   # High quality only
             "default_steps": 25,
-            "output_root": "",           # "" = <comfy.output_root>/i2v/<image>/
+            "output_root": "",           # relative to get_library_root;
+                                         # "" = <comfy.output_root>/i2v/<image>/
             "output_prefix": "/%Y-%m-%d/i2v_",
             "max_batch_size": 20,        # batches per run, each >= 1
             "max_count_per_batch": 20,   # videos per batch, each >= 1
@@ -299,7 +337,9 @@ def get_i2v_config(config: dict) -> dict:
         }
 
     ``output_root`` + ``output_prefix`` place generated clips (see
-    metascan/core/i2v_output.py): the prefix is a strftime-expanded path
+    metascan/core/i2v_output.py). The root is written relative to the
+    library root (``metascan.core.library_paths``; an absolute value saved
+    before that rule still works as it is); the prefix is a strftime-expanded path
     relative to the root whose last component is the filename prefix.
 
     Output dimensions are derived from the source image's aspect ratio
@@ -398,7 +438,8 @@ def get_t2i_config(config: dict) -> dict:
 
     Shape:
         {
-            "output_root": "",           # "" = <comfy.output_root>/t2i
+            "output_root": "",           # relative to get_library_root;
+                                         # "" = <comfy.output_root>/t2i
             "output_prefix": "/%Y-%m-%d/t2i_",
             "megapixels": [0.5, 1.0, 1.5, 2.0],
             "default_megapixels": 1.0,
@@ -423,7 +464,8 @@ def get_t2i_config(config: dict) -> dict:
         }
 
     ``output_root`` + ``output_prefix`` place generated images the way the
-    i2v pair places clips (metascan/core/i2v_output.py). ``window`` and the
+    i2v pair places clips (metascan/core/i2v_output.py), the root relative
+    to the library root. ``window`` and the
     two limits are config-file-only; the config tab never writes them.
 
     Values are sanitised, not coerced: one of the wrong JSON type is

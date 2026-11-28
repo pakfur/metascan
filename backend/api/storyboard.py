@@ -22,7 +22,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from backend.config import load_app_config
+from backend.config import get_directories, load_app_config
 from backend.dependencies import (
     get_db,
     get_generation_process,
@@ -513,11 +513,7 @@ async def patch_storyboard(storyboard_id: int, body: StoryboardPatch) -> Dict[st
     if fields.get("video_output_dir") is not None:
         # Must be one of the configured library directories — the point of
         # the setting is that rendered clips land inside the library.
-        configured = {
-            str(d.get("filepath"))
-            for d in (load_app_config().get("directories") or [])
-            if isinstance(d, dict) and d.get("filepath")
-        }
+        configured = {d.filepath for d in get_directories(load_app_config())}
         if fields["video_output_dir"] not in configured:
             raise HTTPException(
                 status_code=400,

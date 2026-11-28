@@ -20,6 +20,7 @@ from backend.config import (
     get_comfy_config,
     get_directories,
     get_i2v_config,
+    get_library_root,
     get_t2i_config,
     load_app_config,
 )
@@ -514,14 +515,16 @@ def _full_clean_unfinished(data_dir: Path, full_clean: bool) -> bool:
 def _generated_output_roots(config: Dict[str, Any]) -> List[str]:
     """The folders generated output is written under, resolved as the
     runners resolve them, each once: T2I's (``t2i_output_root``: the
-    configured ``t2i.output_root``, else ``<comfy.output_root>/t2i``) and
+    configured ``t2i.output_root`` under the library root, else
+    ``<comfy.output_root>/t2i``) and
     I2V's (``i2v_output_root``: ``i2v.output_root``, else
     ``<comfy.output_root>/i2v``). The dated folders and I2V's folder per
     source image sit below them."""
     comfy_root = get_comfy_config(config)["output_root"]
+    library = get_library_root(config)
     roots = (
-        t2i_output_root(get_t2i_config(config)["output_root"], comfy_root),
-        i2v_output_root(get_i2v_config(config)["output_root"], comfy_root),
+        t2i_output_root(get_t2i_config(config)["output_root"], comfy_root, library),
+        i2v_output_root(get_i2v_config(config)["output_root"], comfy_root, library),
     )
     return list(dict.fromkeys(str(root) for root in roots))
 

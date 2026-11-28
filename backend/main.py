@@ -15,6 +15,7 @@ from fastapi.staticfiles import StaticFiles
 
 from backend.config import (
     get_comfy_config,
+    get_library_root,
     get_models_config,
     get_server_config,
     get_t2i_config,
@@ -682,6 +683,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         taste_examples=TasteExamplesService(get_db()).examples_for,
         # "adapter:<id>": the writer's llama-server serves the adapter.
         writer_adapter=get_writer_adapter_path,
+        get_library_root=lambda: get_library_root(load_app_config()),
     )
     t2i_runner.on_event(
         lambda channel, event, data: ws_manager.broadcast_sync(channel, event, data)

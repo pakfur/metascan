@@ -96,7 +96,8 @@ the root CLAUDE.md still applies.
   queued/running job for it), and each job tile has its own ✕. Tiles leave via the `comfy` channel's `job_update` →
   `cancelled`, and are also dropped on the POST succeeding so a missed WS
   frame cannot strand one.
-  **Clip placement is `i2v.output_root` + `i2v.output_prefix`**, resolved
+  **Clip placement is `i2v.output_root` (relative to the library root:
+  CLAUDE.md, "The library is one folder") + `i2v.output_prefix`**, resolved
   by the pure `metascan/core/i2v_output.py::resolve_output_target`. The
   prefix is a path RELATIVE to the root (a leading slash is cosmetic)
   whose last component is the filename prefix; it is split on `/` FIRST

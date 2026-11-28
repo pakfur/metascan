@@ -14,18 +14,27 @@ import logging
 import random
 import time
 from datetime import datetime
-from pathlib import Path
 from typing import Annotated, Any, Dict, List, Optional
 
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import AfterValidator, BaseModel, Field
 
-from backend.config import get_comfy_config, get_t2i_config, load_app_config
+from backend.config import (
+    get_comfy_config,
+    get_library_root,
+    get_t2i_config,
+    load_app_config,
+)
 from backend.api.categories import checked_category_ids
 from backend.api.errors import trash_failed_error
 from backend.dependencies import get_db, get_generation_process
 from backend.services.t2i_service import T2iService
 from backend.services.gpu_lock import GPU_FREE, gpu_busy_http_error
+from metascan.core.library_paths import (
+    output_root_problem,
+    relative_to_library,
+    resolve_under_library,
+)
 from metascan.core.comfy_bindings import BindingError
 from metascan.core.comfy_client import ComfyError, GpuBusyError, PresetNotFoundError
 from metascan.core.i2v_output import (
@@ -58,7 +67,6 @@ from metascan.core.writer_adapters import (
     WriterAdapterUnavailable,
     parse_adapter_writer_id,
 )
-from metascan.utils.path_utils import to_native_path
 
 logger = logging.getLogger(__name__)
 
@@ -240,7 +248,8 @@ def _csv_state(captions: CaptionStore) -> Dict[str, Any]:
 @router.get("/config")
 async def t2i_config() -> Dict[str, Any]:
     runner = _require_runner()
-    cfg = get_t2i_config(load_app_config())
+    config = load_app_config()
+    cfg = get_t2i_config(config)
     library_and_warnings = await asyncio.to_thread(runner.library.get)
     library, warnings = library_and_warnings
     cfg["models"] = [
@@ -252,6 +261,12 @@ async def t2i_config() -> Dict[str, Any]:
         }
         for profile in MODEL_PROFILES.values()
     ]
+    # The library folder, and the saved root as the form shows it: relative
+    # to it (null when a value saved before that rule lies outside it).
+    cfg["library_root"] = get_library_root(config)
+    cfg["output_root_relative"] = relative_to_library(
+        cfg["output_root"], cfg["library_root"]
+    )
     cfg["aspect_ratios"] = list(ASPECT_RATIOS)
     cfg["seed_policies"] = list(SEED_POLICIES)
     cfg["seed_max"] = SEED_MAX
@@ -549,16 +564,24 @@ def output_preview(root: str = "", prefix: str = "") -> Dict[str, Any]:
     tab's live preview. Always 200: a problem with the (unsaved, mid-edit)
     values is data for the form -- ``error`` -- not a failed request.
 
-    A blank ``root`` previews the default root, ``<comfy.output_root>/t2i``,
+    ``root`` is relative to the library root, as it is saved. A blank
+    ``root`` previews the default root, ``<comfy.output_root>/t2i``,
     which is created on demand and so is never checked for existence; a
     given one must be an existing directory, as at generation time. Sync on
     purpose (threadpool): it stats a possibly slow mount."""
     warnings = output_prefix_warnings(prefix)
     given = root.strip()
+    config = load_app_config()
     if given:
-        base = Path(to_native_path(given))
+        library_root = get_library_root(config)
+        problem = output_root_problem(given, library_root)
+        if problem:
+            return {"path": None, "error": problem, "warnings": warnings}
+        resolved = resolve_under_library(given, library_root)
+        assert resolved is not None  # given is not blank
+        base = resolved
     else:
-        base = default_output_root(get_comfy_config(load_app_config())["output_root"])
+        base = default_output_root(get_comfy_config(config)["output_root"])
     try:
         target = resolve_output_target(
             str(base), prefix, datetime.now(), int(time.time())

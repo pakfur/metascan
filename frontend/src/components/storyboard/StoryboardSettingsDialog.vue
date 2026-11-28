@@ -114,8 +114,11 @@ onMounted(async () => {
   }
   try {
     const config = await fetchConfig()
+    // The library root when one is set, else the legacy directory list
+    // (backend/config.py::get_directories reads them the same way).
+    const root = typeof config.library_root === 'string' ? config.library_root.trim() : ''
     const dirs = (config.directories as { filepath: string }[] | undefined) ?? []
-    libraryDirs.value = dirs.map((d) => d.filepath).filter(Boolean)
+    libraryDirs.value = root ? [root] : dirs.map((d) => d.filepath).filter(Boolean)
   } catch {
     // Non-fatal: the dir select falls back to "Default" + the existing value.
     libraryDirs.value = []

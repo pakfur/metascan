@@ -1110,6 +1110,18 @@ class TestValidation(ValidationCase):
         await self.rejects(T2iRequestError, "does not exist", self.manual())
         self.assertFalse(missing.exists())  # never auto-created
 
+    async def test_a_relative_output_root_is_read_under_the_library(self) -> None:
+        library = self.root / "library"
+        (library / "gen").mkdir(parents=True)
+        self.runner._get_library_root = lambda: str(library)
+        self.cfg = get_t2i_config({"t2i": {"output_root": "gen", "output_prefix": ""}})
+        root, _prefix = await self.runner._placement(self.cfg)
+        self.assertEqual(Path(root), library / "gen")
+        self.assertFalse((self.out_root / "t2i").exists())
+        # A relative root under a missing library folder is refused too.
+        self.runner._get_library_root = lambda: str(self.root / "gone")
+        await self.rejects(T2iRequestError, "does not exist", self.manual())
+
     async def test_an_output_prefix_that_climbs_out_is_refused(self) -> None:
         existing = self.root / "library"
         existing.mkdir()
@@ -3982,10 +3994,12 @@ class TestAccounting(AccountingCase):
         for job_id in (first, second):  # both finished just as the cancel went out
             self.outputs(job_id)
         await self.ingested()
-        for image_id, job_id in ((1, first), (2, second)):
-            row = self.db.get_t2i_image(image_id)
-            assert row is not None
-            self.assertEqual(row["file_path"], self.image(job_id))
+        # The two ingests run side by side, so the ids follow whichever
+        # finished first: match each row to its job by path, not by id.
+        rows = [self.db.get_t2i_image(image_id) for image_id in (1, 2)]
+        by_path = {row["file_path"]: row for row in rows if row is not None}
+        self.assertEqual(set(by_path), {self.image(first), self.image(second)})
+        for row in by_path.values():
             self.assertEqual(row["batch_id"], started.batch_id)
             self.assertIsNone(row["form_state"])  # the snapshot went with the cancel
         self.assertEqual(len(self.frames("t2i_images_changed")), 2)

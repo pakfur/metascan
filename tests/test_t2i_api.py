@@ -315,6 +315,8 @@ class TestConfig(T2iApiCase):
             sorted(
                 [
                     "output_root",
+                    "output_root_relative",
+                    "library_root",
                     "output_prefix",
                     "megapixels",
                     "default_megapixels",
@@ -1289,6 +1291,12 @@ class TestJobsCarryTheBatchId(T2iApiCase):
 
 
 class TestOutputPreview(T2iApiCase):
+    def setUp(self) -> None:
+        super().setUp()
+        # Output roots are written relative to the library root.
+        self.app_config["library_root"] = str(self.data_dir)
+        (self.data_dir / "out").mkdir()
+
     def get(self, **params: str) -> Dict[str, Any]:
         resp = self.client.get("/api/t2i/output-preview", params=params)
         self.assertEqual(resp.status_code, 200)  # always 200
@@ -1320,41 +1328,53 @@ class TestOutputPreview(T2iApiCase):
         self.assertEqual(path.parent.parts[-3:], ("data", "storyboards", "t2i"))
 
     def test_an_existing_directory(self) -> None:
-        body = self.get(root=str(self.data_dir), prefix="/shots/%Y/kite_")
+        body = self.get(root="out", prefix="/shots/%Y/kite_")
         self.assertIsNone(body["error"])
         path = Path(body["path"])
         self.assertEqual(
-            path.parent, self.data_dir / "shots" / datetime.now().strftime("%Y")
+            path.parent,
+            self.data_dir / "out" / "shots" / datetime.now().strftime("%Y"),
         )
         self.assertRegex(path.name, r"^kite_\d+\.png$")
 
     def test_a_directory_that_does_not_exist_is_an_error_not_a_path(self) -> None:
-        body = self.get(root=str(self.data_dir / "nowhere"), prefix="x_")
+        body = self.get(root="nowhere", prefix="x_")
         self.assertIsNone(body["path"])
         self.assertIn("does not exist", body["error"])
 
     def test_a_prefix_that_climbs_out_is_an_error(self) -> None:
-        body = self.get(root=str(self.data_dir), prefix="../evil_")
+        body = self.get(root="out", prefix="../evil_")
         self.assertIsNone(body["path"])
         self.assertIn("..", body["error"])
         body = self.get(root="", prefix="/../evil_")  # the default root too
         self.assertIsNone(body["path"])
         self.assertIn("..", body["error"])
 
-    def test_a_relative_configured_root_is_an_error(self) -> None:
-        body = self.get(root="relative/dir", prefix="x_")
+    def test_an_absolute_configured_root_is_an_error(self) -> None:
+        body = self.get(root=str(self.data_dir / "out"), prefix="x_")
         self.assertIsNone(body["path"])
-        self.assertTrue(body["error"])
+        self.assertIn("inside the library", body["error"])
+
+    def test_a_root_that_leaves_the_library_is_an_error(self) -> None:
+        body = self.get(root="../elsewhere", prefix="x_")
+        self.assertIsNone(body["path"])
+        self.assertIn("..", body["error"])
+
+    def test_a_root_needs_a_library(self) -> None:
+        del self.app_config["library_root"]
+        body = self.get(root="out", prefix="x_")
+        self.assertIsNone(body["path"])
+        self.assertIn("library folder", body["error"])
 
     def test_warnings_are_always_returned(self) -> None:
-        body = self.get(root=str(self.data_dir), prefix="/%Y-%M-%d/t2i_")
+        body = self.get(root="out", prefix="/%Y-%M-%d/t2i_")
         self.assertEqual(len(body["warnings"]), 1)
         self.assertIn("%m", body["warnings"][0])
-        broken = self.get(root=str(self.data_dir / "nowhere"), prefix="/%Y-%M-%d/t2i_")
+        broken = self.get(root="nowhere", prefix="/%Y-%M-%d/t2i_")
         self.assertEqual(len(broken["warnings"]), 1)  # even with an error
         blank = self.get(root="", prefix="/%Y-%M-%d/t2i_")
         self.assertEqual(len(blank["warnings"]), 1)  # and for the default root
-        climbing = self.get(root=str(self.data_dir), prefix="/../%Y-%M-%d/t2i_")
+        climbing = self.get(root="out", prefix="/../%Y-%M-%d/t2i_")
         self.assertIn("..", climbing["error"])
         self.assertEqual(len(climbing["warnings"]), 1)  # and when the prefix is refused
 

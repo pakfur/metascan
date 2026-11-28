@@ -12,13 +12,12 @@ import asyncio
 import logging
 import time
 from datetime import datetime
-from pathlib import Path
 from typing import Annotated, Any, Dict, List, Literal, Optional, Tuple
 
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import AfterValidator, BaseModel, Field
 
-from backend.config import get_i2v_config, load_app_config
+from backend.config import get_i2v_config, get_library_root, load_app_config
 from backend.api.categories import checked_category_ids
 from backend.api.errors import trash_failed_error
 from backend.dependencies import get_db, get_generation_process
@@ -50,7 +49,11 @@ from metascan.core.i2v_templates import (
     I2vTemplateNotFound,
     get_i2v_template,
 )
-from metascan.utils.path_utils import to_native_path
+from metascan.core.library_paths import (
+    output_root_problem,
+    relative_to_library,
+    resolve_under_library,
+)
 from metascan.core.vlm_client import VlmError
 from metascan.core.vlm_select import VlmSelectError
 from metascan.core.writer_adapters import (
@@ -287,6 +290,15 @@ def _checked_form(
     return cfg, preset_id, template
 
 
+def _resolved_output_root(cfg: Dict[str, Any]) -> Optional[str]:
+    """``i2v.output_root`` as the absolute folder it names below the library
+    root (the runner takes a resolved root), or None for the default
+    layout under ``comfy.output_root``."""
+    library_root = get_library_root(load_app_config())
+    resolved = resolve_under_library(cfg["output_root"], library_root)
+    return str(resolved) if resolved is not None else None
+
+
 @router.post("/batches", dependencies=GPU_FREE)
 async def start_batch(body: BatchRequestBody) -> Dict[str, Any]:
     runner = _require_runner()
@@ -319,7 +331,7 @@ async def start_batch(body: BatchRequestBody) -> Dict[str, Any]:
         writer=body.writer,
         steps=body.steps,
         template_id=body.template_id,
-        output_root=cfg["output_root"] or None,
+        output_root=_resolved_output_root(cfg),
         output_prefix=cfg["output_prefix"],
         category_ids=category_ids,
         writer_id=body.writer_id,
@@ -462,11 +474,17 @@ def output_preview(root: str = "", prefix: str = "") -> Dict[str, Any]:
     values is data for the form -- ``error`` -- not a failed request.
     ``path`` is null both on error and for a blank root (the default
     layout under comfy.output_root, which depends on the source image).
+    ``root`` is relative to the library root, as it is saved.
     Sync on purpose (threadpool): it stats a possibly slow mount."""
     warnings = output_prefix_warnings(prefix)
     if not root.strip():
         return {"path": None, "error": None, "warnings": warnings}
-    native = Path(to_native_path(root.strip()))
+    library_root = get_library_root(load_app_config())
+    problem = output_root_problem(root, library_root)
+    if problem:
+        return {"path": None, "error": problem, "warnings": warnings}
+    native = resolve_under_library(root, library_root)
+    assert native is not None  # root is not blank
     try:
         target = resolve_output_target(
             str(native), prefix, datetime.now(), int(time.time())
@@ -488,7 +506,14 @@ def output_preview(root: str = "", prefix: str = "") -> Dict[str, Any]:
 
 @router.get("/config")
 async def i2v_config() -> Dict[str, Any]:
-    cfg = get_i2v_config(load_app_config())
+    config = load_app_config()
+    cfg = get_i2v_config(config)
+    # The library folder, and the saved root as the form shows it: relative
+    # to it (null when a value saved before that rule lies outside it).
+    cfg["library_root"] = get_library_root(config)
+    cfg["output_root_relative"] = relative_to_library(
+        cfg["output_root"], cfg["library_root"]
+    )
     # Whether the Steps selector can actually drive the configured High
     # quality preset -- the dialog disables it (with a hint) when not.
     cfg["quality_steps_supported"] = await _service().preset_supports_steps(
