@@ -7,6 +7,7 @@ import pytest
 from installer import apply_settings
 from installer.apply_settings import (
     comfy_base_url,
+    library_root,
     merge_settings,
     scan_directories,
 )
@@ -47,6 +48,37 @@ def test_scan_directories_drop_blanks_and_repeats():
     assert rows == [{"filepath": "D:/Media", "search_subfolders": True}]
 
 
+@pytest.mark.parametrize(
+    "settings, expected",
+    [
+        ({"library_root": " D:\\Media\\ "}, "D:/Media"),
+        ({"library_root": "E:\\"}, "E:/"),
+        ({"library_root": ""}, ""),
+        ({"library_root": 5}, ""),
+        ({}, ""),
+        # A settings file from an older wizard, which asked for a list.
+        ({"directories": [{"filepath": " "}, {"filepath": "D:\\A"}]}, "D:/A"),
+        ({"library_root": "D:/Lib", "directories": [{"filepath": "D:/A"}]}, "D:/Lib"),
+    ],
+)
+def test_library_root(settings, expected):
+    assert library_root(settings) == expected
+
+
+def test_the_library_root_is_mirrored_into_directories():
+    merged = merge_settings({}, {"library_root": "D:\\Media"}, None)
+    assert merged["library_root"] == "D:/Media"
+    assert merged["directories"] == [
+        {"filepath": "D:/Media", "search_subfolders": True}
+    ]
+
+
+def test_no_library_folder_means_an_empty_library():
+    merged = merge_settings({"directories": [{"filepath": "D:/Old"}]}, {}, None)
+    assert merged["library_root"] == ""
+    assert merged["directories"] == []
+
+
 def test_merge_keeps_every_other_key():
     config = {
         "theme": "dark",
@@ -57,7 +89,7 @@ def test_merge_keeps_every_other_key():
     merged = merge_settings(
         config,
         {
-            "directories": [{"filepath": "D:\\Media"}],
+            "library_root": "D:\\Media",
             "comfy_host": "gpu-box",
             "comfy_port": 9000,
             "original_root": "E:\\Originals",
@@ -65,6 +97,7 @@ def test_merge_keeps_every_other_key():
         "large",
     )
     assert merged["theme"] == "dark"
+    assert merged["library_root"] == "D:/Media"
     assert merged["directories"] == [
         {"filepath": "D:/Media", "search_subfolders": True}
     ]
@@ -99,7 +132,7 @@ def test_main_reads_the_wizards_bom_and_writes_the_config(
     original = tmp_path / "originals"
     settings = tmp_path / "wizard.json"
     payload = {
-        "directories": [{"filepath": "D:\\Médias"}],
+        "library_root": "D:\\Médias",
         "comfy_host": "127.0.0.1",
         "comfy_port": 8188,
         "original_root": str(original),
@@ -110,6 +143,7 @@ def test_main_reads_the_wizards_bom_and_writes_the_config(
 
     saved = json.loads(config_path.read_text(encoding="utf-8"))
     assert saved["theme"] == "dark"
+    assert saved["library_root"] == "D:/Médias"
     assert saved["directories"][0]["filepath"] == "D:/Médias"
     assert saved["similarity"]["clip_model"] == "medium"
     assert original.is_dir()

@@ -67,6 +67,7 @@ from metascan.core.judgments import (
 )
 from metascan.core.comfy_bindings import Bindings, GenerationParams, resolve_bindings
 from metascan.core.generation_categories import tag_generated_media
+from metascan.core.library_paths import resolve_under_library
 from metascan.core.i2v_output import I2vOutputError, resolve_output_target
 from metascan.core.t2i_captions import CaptionPicker, CaptionRow, CaptionStore
 from metascan.core.t2i_directions import (
@@ -488,15 +489,19 @@ def default_output_root(comfy_output_root: Any) -> Path:
     return Path(os.path.abspath(base / "t2i"))
 
 
-def t2i_output_root(configured: Any, comfy_output_root: Any) -> Path:
+def t2i_output_root(
+    configured: Any, comfy_output_root: Any, library_root: Any = None
+) -> Path:
     """The folder every T2I image is written under: the configured
-    ``t2i.output_root`` when it is set, else :func:`default_output_root`.
+    ``t2i.output_root`` when it is set -- relative to ``library_root``
+    (``library_paths.resolve_under_library``; an absolute value saved
+    before that rule is used as is) -- else :func:`default_output_root`.
     The dated folders of ``t2i.output_prefix`` sit below it. One place for
     both readers: the runner places each batch here (``_placement``), and a
     full clean's re-ingest checks it for a drive that is not mounted."""
-    text = str(configured or "").strip()
-    if text:
-        return Path(to_native_path(text))
+    resolved = resolve_under_library(configured, library_root)
+    if resolved is not None:
+        return resolved
     return default_output_root(comfy_output_root)
 
 
@@ -755,6 +760,9 @@ class T2iRunner:
         get_all_vlms: Optional[Callable[[], List[Any]]] = None,
         taste_examples: Optional[TasteExamplesFn] = None,
         writer_adapter: Optional[Callable[[int], Optional[Path]]] = None,
+        # The library folder a configured ``t2i.output_root`` is relative to
+        # (backend.config.get_library_root, read per batch); None = none.
+        get_library_root: Optional[Callable[[], Optional[str]]] = None,
         vlm_activity_hold: Optional[Callable[[str], ContextManager[None]]] = None,
     ) -> None:
         self.db = db
@@ -764,6 +772,7 @@ class T2iRunner:
         # Adapter id -> its GGUF when the writer's llama-server serves it
         # (``VlmRoles.adapter_path``); None: no adapter can be used.
         self.writer_adapter = writer_adapter
+        self._get_library_root = get_library_root or (lambda: None)
         self.comfy = comfy
         # The prompt-writer client; ``get_all_vlms`` lists every distinct
         # VLM client (writer and general roles) -- unloading for ComfyUI
@@ -1431,7 +1440,8 @@ class T2iRunner:
         """
         configured = str(cfg["output_root"]).strip()
         prefix = str(cfg["output_prefix"])
-        root = t2i_output_root(configured, self.output_root)
+        library_root = self._get_library_root() if configured else None
+        root = t2i_output_root(configured, self.output_root, library_root)
         if configured:
             if not await asyncio.to_thread(root.is_dir):
                 raise T2iRequestError(

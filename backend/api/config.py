@@ -7,15 +7,61 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, HTTPException
 
-from backend.config import load_app_config, save_app_config
+from backend.config import get_library_root, load_app_config, save_app_config
 from backend.dependencies import get_db
 from backend.services import upscale_folders
+from metascan.core.library_paths import (
+    is_absolute_text,
+    is_within,
+    output_root_problem,
+    relative_to_library,
+)
+from metascan.utils.path_utils import to_native_path
 
 router = APIRouter(prefix="/api", tags=["config"])
 
 
 # The sections the library's folders are read from.
-_LIBRARY_KEYS = frozenset({"directories", "comfy", "i2v", "t2i", "upscale"})
+_LIBRARY_KEYS = frozenset(
+    {"library_root", "directories", "comfy", "i2v", "t2i", "upscale"}
+)
+
+
+def _check_library_paths(current: Dict[str, Any], body: Dict[str, Any]) -> None:
+    """Refuse a library root that is not an existing absolute folder, and an
+    output root (T2I / I2V) that is not a folder written relative to it.
+    Only a value this save changes is checked: an absolute output root
+    saved before the rule keeps working and must not block other saves."""
+    merged = {**current, **body}
+    if "library_root" in body:
+        root = body["library_root"]
+        if not isinstance(root, str):
+            raise HTTPException(status_code=400, detail="library_root must be text")
+        if root.strip():
+            native = Path(to_native_path(root.strip()))
+            if not native.is_absolute():
+                raise HTTPException(
+                    status_code=400,
+                    detail="The library folder must be an absolute path.",
+                )
+            if not native.is_dir():
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"The library folder does not exist: {native}",
+                )
+    library_root = get_library_root(merged)
+    for section in ("t2i", "i2v"):
+        if section not in body or not isinstance(body[section], dict):
+            continue
+        new = body[section].get("output_root", "")
+        old = (current.get(section) or {}).get("output_root", "")
+        if new == old and "library_root" not in body:
+            continue
+        if new == old and is_absolute_text(str(new or "")):
+            continue  # a legacy absolute root, unchanged
+        problem = output_root_problem(new, library_root)
+        if problem:
+            raise HTTPException(status_code=400, detail=problem)
 
 
 def _check_original_folder(current: Dict[str, Any], body: Dict[str, Any]) -> None:
@@ -52,6 +98,7 @@ async def update_config(body: dict):
     """Update the application configuration."""
     current = load_app_config()
     if _LIBRARY_KEYS.intersection(body):
+        await asyncio.to_thread(_check_library_paths, current, body)
         await asyncio.to_thread(_check_original_folder, current, body)
     current.update(body)
     save_app_config(current)
@@ -95,7 +142,9 @@ def _list_dirs(path: Path) -> List[Dict[str, str]]:
 
 
 @router.get("/config/browse")
-def browse_directories(path: Optional[str] = None) -> Dict[str, Any]:
+def browse_directories(
+    path: Optional[str] = None, within: Optional[str] = None
+) -> Dict[str, Any]:
     """One level of the SERVER's directory tree, for the directory picker.
 
     A browser cannot hand the backend a filesystem path (an
@@ -104,16 +153,36 @@ def browse_directories(path: Optional[str] = None) -> Dict[str, Any]:
     Directories only -- no files are listed and nothing is read. No path
     starts at the server user's home directory.
 
+    ``within`` keeps the walk inside one folder (the library root, for the
+    T2I / I2V output roots): no path starts there, a relative ``path`` is
+    read below it, a path outside it is refused (400), its ``parent`` is
+    null at the top, and each listing also carries ``relative``, the path
+    written relative to it.
+
     Deliberately a sync route: FastAPI runs it in the threadpool, keeping
     stat/scandir on a slow mount (WSL2 /mnt/<drive>) off the event loop.
     """
+    base: Optional[Path] = None
+    if within is not None and within.strip():
+        base = Path(to_native_path(within.strip()))
+        if not base.is_absolute():
+            raise HTTPException(status_code=400, detail="within must be absolute")
+        base = base.resolve()
+        if not base.is_dir():
+            raise HTTPException(status_code=404, detail=f"No such directory: {base}")
     if path is None or not path.strip():
-        target = Path.home()
+        target = base if base is not None else Path.home()
     else:
-        target = Path(path.strip())
+        target = Path(to_native_path(path.strip()))
         if not target.is_absolute():
-            raise HTTPException(status_code=400, detail="path must be absolute")
+            if base is None:
+                raise HTTPException(status_code=400, detail="path must be absolute")
+            target = base / target
     target = target.resolve()
+    if base is not None and not is_within(str(target), str(base)):
+        raise HTTPException(
+            status_code=400, detail=f"Not inside the library folder: {target}"
+        )
     if not target.exists():
         raise HTTPException(status_code=404, detail=f"No such directory: {target}")
     if not target.is_dir():
@@ -125,8 +194,12 @@ def browse_directories(path: Optional[str] = None) -> Dict[str, Any]:
             status_code=403, detail=f"Permission denied: {target}"
         ) from exc
     parent = target.parent
-    return {
+    at_top = parent == target or (base is not None and target == base)
+    listing: Dict[str, Any] = {
         "path": str(target),
-        "parent": str(parent) if parent != target else None,
+        "parent": None if at_top else str(parent),
         "dirs": dirs,
     }
+    if base is not None:
+        listing["relative"] = relative_to_library(str(target), str(base)) or ""
+    return listing

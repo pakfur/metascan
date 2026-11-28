@@ -15,9 +15,9 @@ Run the Setup file. If Windows SmartScreen warns about it, choose **More info**,
 |---|---|
 | Install location | Default: `%LOCALAPPDATA%\Programs\Metascan`. Your database, thumbnails and models live here too, so pick a local NTFS drive with room (about 12 GB to start). Your media can stay on any drive |
 | Prerequisites | Python 3.11, FFmpeg and ExifTool. Anything already on this PC is greyed out. Setup installs the rest through winget, and ExifTool shows a Windows permission prompt. Also whether to download the search model now |
-| Your library | The folders that hold your media. Tick a folder to include its subfolders |
+| Your library | The one folder that holds your media. Metascan reads it and all its subfolders, and the folders you choose for generated images and videos go inside it. Leave it empty to start with an empty library |
 | ComfyUI | Host and port, with a **Test connection** button. Keep the defaults if ComfyUI runs on this PC |
-| Original folder | Where the originals of upscaled files go. It must be outside your library folders |
+| Original folder | Where the originals of upscaled files go. It must be outside your library folder |
 | Shortcuts | Desktop shortcut, and starting Metascan in the tray when you sign in |
 
 Setup then copies the files and installs Python packages and models, which takes 10
@@ -108,7 +108,7 @@ stop signal off stdin too: a thread blocked reading it hangs the server's child 
 For an unattended install:
 
 ```powershell
-Setup.exe /VERYSILENT /SUPPRESSMSGBOXES /DIR="D:\Metascan" /LIBRARY="D:\Media;E:\Renders" /COMFYHOST=127.0.0.1 /COMFYPORT=8188 /ORIGINAL="D:\Originals"
+Setup.exe /VERYSILENT /SUPPRESSMSGBOXES /DIR="D:\Metascan" /LIBRARY="D:\Media" /COMFYHOST=127.0.0.1 /COMFYPORT=8188 /ORIGINAL="D:\Originals"
 ```
 
 `/NOPREREQS`, `/NOCLIP` and `/CPUTORCH=1` skip the prerequisites, skip the search model and

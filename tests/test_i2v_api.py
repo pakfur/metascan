@@ -302,23 +302,35 @@ class TestI2vApi(_I2vApiBase):
         resp = self.client.post("/api/i2v/lint", json={"prompt": "x", "duration_s": 0})
         self.assertEqual(resp.status_code, 400)
 
+    def _library_config(self):
+        """Output roots are written relative to the library root."""
+        self._config_patch.stop()
+        self._config_patch = patch(
+            "backend.api.i2v.load_app_config",
+            return_value={"library_root": str(self.data_dir), "i2v": {}},
+        )
+        self._config_patch.start()
+        (self.data_dir / "out").mkdir(exist_ok=True)
+
     def test_output_preview(self):
+        self._library_config()
         resp = self.client.get(
             "/api/i2v/output-preview",
-            params={"root": str(self.data_dir), "prefix": "/%Y-%M-%d/minimax_"},
+            params={"root": "out", "prefix": "/%Y-%M-%d/minimax_"},
         )
         self.assertEqual(resp.status_code, 200)
         body = resp.json()
-        self.assertTrue(body["path"].startswith(str(self.data_dir)))
+        self.assertTrue(body["path"].startswith(str(self.data_dir / "out")))
         self.assertTrue(body["path"].endswith(".mp4"))
         self.assertIn("minimax_", body["path"])
         self.assertEqual(len(body["warnings"]), 1)  # %M is minutes
         self.assertIsNone(body["error"])
 
     def test_output_preview_reports_problems_without_failing(self):
+        self._library_config()
         resp = self.client.get(
             "/api/i2v/output-preview",
-            params={"root": str(self.data_dir), "prefix": "../x_"},
+            params={"root": "out", "prefix": "../x_"},
         )
         self.assertEqual(resp.status_code, 200)
         self.assertIsNone(resp.json()["path"])
@@ -326,9 +338,15 @@ class TestI2vApi(_I2vApiBase):
 
         resp = self.client.get(
             "/api/i2v/output-preview",
-            params={"root": str(self.data_dir / "missing"), "prefix": "x_"},
+            params={"root": "missing", "prefix": "x_"},
         )
         self.assertIn("does not exist", resp.json()["error"])
+
+        resp = self.client.get(
+            "/api/i2v/output-preview",
+            params={"root": str(self.data_dir / "out"), "prefix": "x_"},
+        )
+        self.assertIn("inside the library", resp.json()["error"])
 
     def test_output_preview_blank_root_describes_the_default(self):
         resp = self.client.get("/api/i2v/output-preview", params={"root": ""})

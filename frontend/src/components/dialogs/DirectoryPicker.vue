@@ -1,12 +1,34 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { browseDirectories, type DirectoryListing } from '../../api/config'
 
 // Server-side directory picker. A browser file input cannot produce a
 // path the backend can use, so this walks the SERVER's tree through
 // GET /api/config/browse (directories only).
-const props = defineProps<{ initialPath?: string; title?: string }>()
+//
+// With `within` (the library root) the walk stays inside that folder, the
+// path box takes and shows paths relative to it, and `select` emits the
+// relative path. `allowRoot: false` keeps `within` itself unselectable.
+const props = defineProps<{
+  initialPath?: string
+  title?: string
+  within?: string
+  allowRoot?: boolean
+}>()
 const emit = defineEmits<{ select: [path: string]; close: [] }>()
+
+const scoped = computed(() => !!props.within)
+const shownPath = computed(() =>
+  scoped.value ? (listing.value?.relative ?? '') : (listing.value?.path ?? ''),
+)
+const canSelect = computed(
+  () => !!listing.value && (!scoped.value || props.allowRoot || !!listing.value.relative),
+)
+
+function choose() {
+  if (!listing.value || !canSelect.value) return
+  emit('select', scoped.value ? (listing.value.relative ?? '') : listing.value.path)
+}
 
 const listing = ref<DirectoryListing | null>(null)
 const pathText = ref('')
@@ -17,9 +39,9 @@ async function go(path?: string) {
   loading.value = true
   error.value = ''
   try {
-    const res = await browseDirectories(path)
+    const res = await browseDirectories(path, props.within || undefined)
     listing.value = res
-    pathText.value = res.path
+    pathText.value = props.within ? (res.relative ?? '') : res.path
   } catch (e) {
     // Keep the last good listing on screen; only the message changes.
     error.value = e instanceof Error ? e.message : String(e)
@@ -51,7 +73,12 @@ onMounted(async () => {
           :disabled="!listing?.parent || loading"
           @click="go(listing?.parent ?? undefined)"
         >↑ Up</button>
-        <input v-model="pathText" spellcheck="false" placeholder="/absolute/path" />
+        <span v-if="scoped" class="scope" :title="within">Library /</span>
+        <input
+          v-model="pathText"
+          spellcheck="false"
+          :placeholder="scoped ? 'folder/inside/the/library' : '/absolute/path'"
+        />
         <button type="submit" class="btn" :disabled="loading">Go</button>
       </form>
       <p v-if="error" class="picker-error">⚠ {{ error }}</p>
@@ -69,12 +96,15 @@ onMounted(async () => {
       </ul>
 
       <footer class="picker-footer">
-        <span class="chosen" :title="listing?.path">{{ listing?.path }}</span>
+        <span class="chosen" :title="listing?.path">{{
+          scoped ? `Library / ${shownPath}` : shownPath
+        }}</span>
         <button class="btn" @click="emit('close')">Cancel</button>
         <button
           class="btn primary"
-          :disabled="!listing"
-          @click="listing && emit('select', listing.path)"
+          :disabled="!canSelect"
+          :title="canSelect ? '' : 'Pick a folder inside the library'"
+          @click="choose"
         >Select this directory</button>
       </footer>
     </div>
@@ -124,6 +154,13 @@ onMounted(async () => {
   border: 1px solid var(--surface-border);
   border-radius: 6px;
   padding: 6px 8px;
+}
+.scope {
+  align-self: center;
+  font-family: monospace;
+  font-size: 12px;
+  color: var(--text-color-secondary);
+  white-space: nowrap;
 }
 .picker-error { margin: 0; font-size: 12px; color: #c33; }
 .dir-list {

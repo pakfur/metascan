@@ -34,15 +34,23 @@ def comfy_base_url(host: str, port: int) -> str:
     return f"http://{host}:{port}"
 
 
+def library_folder(path: Any) -> str:
+    """A folder path as config.json keeps it: trimmed, in the docs' form on
+    Windows (forward slashes, ``D:/Media``), no trailing slash below a drive
+    root. Blank or not text is ``""``."""
+    text = path.strip().replace("\\", "/") if isinstance(path, str) else ""
+    if len(text) > 3:
+        text = text.rstrip("/")
+    return text
+
+
 def scan_directories(folders: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """The config's directory rows. Scan folders are used exactly as written,
-    and the docs' form on Windows is forward slashes: ``D:/Media``."""
+    """The legacy directory rows, cleaned (``library_folder``), blanks and
+    repeats dropped. Read only for a settings file from an older wizard."""
     rows: List[Dict[str, Any]] = []
     seen = set()
     for folder in folders:
-        path = str(folder.get("filepath") or "").strip().replace("\\", "/")
-        if len(path) > 3:
-            path = path.rstrip("/")
+        path = library_folder(folder.get("filepath"))
         if not path or path.casefold() in seen:
             continue
         seen.add(path.casefold())
@@ -53,6 +61,16 @@ def scan_directories(folders: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
             }
         )
     return rows
+
+
+def library_root(settings: Dict[str, Any]) -> str:
+    """The wizard's library folder: ``library_root``, else (a settings file
+    from an older wizard, which asked for a list) its first folder."""
+    root = library_folder(settings.get("library_root"))
+    if root:
+        return root
+    rows = scan_directories(settings.get("directories") or [])
+    return rows[0]["filepath"] if rows else ""
 
 
 def recommended_clip_model() -> Optional[str]:
@@ -77,7 +95,13 @@ def merge_settings(
 ) -> Dict[str, Any]:
     """``config`` with the wizard's answers in, its other keys untouched."""
     merged = dict(config)
-    merged["directories"] = scan_directories(settings.get("directories") or [])
+    root = library_root(settings)
+    merged["library_root"] = root
+    # Mirrored as the Configuration panel does, so a build that predates
+    # library_root still finds the library.
+    merged["directories"] = (
+        [{"filepath": root, "search_subfolders": True}] if root else []
+    )
     merged["comfy"] = {
         **(config.get("comfy") or {}),
         "base_url": comfy_base_url(

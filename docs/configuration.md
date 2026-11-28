@@ -6,12 +6,7 @@ Configuration is stored in `config.json` in the application directory.
 
 ```json
 {
-  "directories": [
-    {
-      "filepath": "/path/to/your/ai/images",
-      "search_subfolders": true
-    }
-  ],
+  "library_root": "/path/to/your/ai/images",
   "watch_directories": true,
   "thumbnail_size": [200, 200],
   "cache_size_mb": 500,
@@ -46,7 +41,8 @@ Configuration is stored in `config.json` in the application directory.
 
 ## Top-Level Options
 
-- **`directories`** — list of scan directories with subfolder toggle
+- **`library_root`** — the one folder the media library lives in, set in **Config → Directories** (Library Folder). Every image and video in it and in its subfolders is imported, and the [`t2i`](#t2i) and [`i2v`](#i2v) output roots are folders inside it, written relative to it. It must be an existing absolute folder. Saving it from the Configuration panel also writes `directories` as a one-entry list, so an older build still finds the library.
+- **`directories`** — the legacy list of scan folders, read only while `library_root` is unset: a list of one folder counts as the library root; several keep being scanned as before, with no root for the output folders, until a root is saved (then only the root is scanned).
 - **`watch_directories`** — enable always-on import of new and moved files in the scan directories (default on)
 - **`thumbnail_size`** — thumbnail dimensions `[width, height]` in pixels
 - **`cache_size_mb`** — maximum thumbnail cache size in megabytes
@@ -133,8 +129,8 @@ Read by `backend.config.get_i2v_config` and served to the frontend by `GET /api/
 - **`default_megapixels`** — which budget the dialog opens with. Falls back to the first entry if it isn't in `megapixels`.
 - **`steps`** — sampler step counts offered in the dialog's Steps selector. Non-positive entries are dropped; junk or empty falls back to the default ladder. The selector is enabled only for **High quality**, and only reaches a preset whose workflow has an `MS_STEPS` node; Fast (turbo) presets always keep their baked-in count.
 - **`default_steps`** — which entry the selector opens with. Falls back to the first entry if it isn't in `steps`.
-- **`output_root`** — absolute directory generated clips are saved under, chosen with the **Browse…** directory picker (it walks the *server's* filesystem). Empty keeps the default layout, `<comfy.output_root>/i2v/<image name>/`. The directory must already exist — a generate against a missing one returns 400 rather than creating it.
-- **`output_prefix`** — a path *relative to `output_root`* whose last component is the file name prefix; a unique number (epoch seconds) and the extension are appended. `strftime` date tokens expand at generate time: `%Y` year, `%m` month, `%d` day, `%H` hour, `%M` **minute**, `%S` second. With root `/mnt/d/Media/images` and prefix `/%Y-%m-%d/minimax_`, a clip lands at `/mnt/d/Media/images/2026-09-20/minimax_1789930000.mp4`. A leading slash is cosmetic (never the filesystem root), missing subdirectories are created, `..` is rejected, and characters illegal in file names become `-`. An existing file is never overwritten — a `_2`, `_3`… tail is added instead. Ignored while `output_root` is empty. The config tab shows a live preview of the resolved path and warns about `%M` used without `%H` (almost always a typo for `%m`).
+- **`output_root`** — the folder generated clips are saved under, written **relative to `library_root`** (for example `generated/i2v`), chosen with the **Browse…** picker, which walks only the library folder on the *server*. An absolute path, `..` or the library root itself is refused on save. A root saved as an absolute path before this rule keeps working; the tab shows its relative form when it lies in the library. Empty keeps the default layout, `<comfy.output_root>/i2v/<image name>/`. The directory must already exist — a generate against a missing one returns 400 rather than creating it.
+- **`output_prefix`** — a path *relative to `output_root`* whose last component is the file name prefix; a unique number (epoch seconds) and the extension are appended. `strftime` date tokens expand at generate time: `%Y` year, `%m` month, `%d` day, `%H` hour, `%M` **minute**, `%S` second. With the library at `/mnt/d/Media`, root `images` and prefix `/%Y-%m-%d/minimax_`, a clip lands at `/mnt/d/Media/images/2026-09-20/minimax_1789930000.mp4`. A leading slash is cosmetic (never the filesystem root), missing subdirectories are created, `..` is rejected, and characters illegal in file names become `-`. An existing file is never overwritten — a `_2`, `_3`… tail is added instead. Ignored while `output_root` is empty. The config tab shows a live preview of the resolved path and warns about `%M` used without `%H` (almost always a typo for `%m`).
 - **`max_batch_size`** / **`max_count_per_batch`** — the ceilings for the dialog's **Batch** (prompts per run) and **Count** (videos per prompt) fields, which the batch endpoint enforces. Defaults `20` and `20`, floored at `1`; config-file only.
 - **`window`** — how many unfinished jobs one run keeps inside ComfyClient's queue at once; the rest wait in the run. Default `4`, floored at `1`; config-file only.
 
@@ -160,7 +156,7 @@ Read by `backend.config.get_t2i_config` and served to the frontend by `GET /api/
 }
 ```
 
-- **`output_root`** — absolute directory generated images are saved under (the **Browse…** picker walks the *server's* filesystem). Empty means `<comfy.output_root>/t2i`, created on demand. A configured directory must already exist — starting a batch against a missing one returns 400.
+- **`output_root`** — the folder generated images are saved under, written **relative to `library_root`**, with the same picker and rules as the [`i2v`](#i2v) root. Empty means `<comfy.output_root>/t2i`, created on demand. A configured directory must already exist — starting a batch against a missing one returns 400.
 - **`output_prefix`** — a path *relative to `output_root`* whose last component is the file name prefix; a unique number and the extension are appended. Same `strftime` tokens, `..` rule, and never-overwrite behaviour as the [`i2v`](#i2v) prefix. Default `"/%Y-%m-%d/t2i_"`.
 - **`megapixels`** / **`default_megapixels`** — size choices as a pixel budget, and the entry the dialog opens with (first entry if the default is not in the list). Width and height are derived from the budget and the aspect ratio and land on a multiple of the model's grid (16, or 64 for SDXL).
 - **`default_model`** — `krea2`, `qwen`, `sd`, `zimage` or `moss`; anything else falls back to `krea2`.

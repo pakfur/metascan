@@ -13,7 +13,7 @@ import {
   rawSection,
   type T2iContentMode,
 } from '../../utils/t2iConfigForm'
-import DirectoryPicker from './DirectoryPicker.vue'
+import LibraryFolderField from './LibraryFolderField.vue'
 import PresetRegistrationDialog from '../storyboard/PresetRegistrationDialog.vue'
 
 const loading = ref(true)
@@ -33,9 +33,10 @@ const defaultMegapixels = ref(1)
 const contentMode = ref<T2iContentMode>('uncensored')
 // Must match backend/config.py::T2I_DEFAULT_OUTPUT_PREFIX.
 const DEFAULT_OUTPUT_PREFIX = '/%Y-%m-%d/t2i_'
+// Relative to the library root (libraryRoot); '' = the default location.
 const outputRoot = ref('')
+const libraryRoot = ref<string | null>(null)
 const outputPrefix = ref(DEFAULT_OUTPUT_PREFIX)
-const showPicker = ref(false)
 const preview = ref<T2iOutputPreview>({ path: null, error: null, warnings: [] })
 const presets = ref<WorkflowPreset[]>([])
 const showRegister = ref(false)
@@ -84,11 +85,6 @@ onBeforeUnmount(() => {
   if (previewTimer) clearTimeout(previewTimer)
 })
 
-function onPickRoot(path: string) {
-  outputRoot.value = path
-  showPicker.value = false
-}
-
 async function load() {
   loading.value = true
   loadError.value = null
@@ -108,7 +104,11 @@ async function load() {
     megapixelsText.value = cfg.megapixels.join(', ')
     defaultMegapixels.value = cfg.default_megapixels
     contentMode.value = cfg.content_mode
-    outputRoot.value = cfg.output_root
+    libraryRoot.value = cfg.library_root
+    // A root saved before the library-relative rule may be absolute: show
+    // its relative form when it lies in the library, else as saved (the
+    // preview then says to pick a folder inside the library).
+    outputRoot.value = cfg.output_root_relative ?? cfg.output_root
     // An explicit '' is a saved choice; only a missing value gets the default.
     outputPrefix.value =
       typeof cfg.output_prefix === 'string' ? cfg.output_prefix : DEFAULT_OUTPUT_PREFIX
@@ -159,26 +159,18 @@ async function onRegistered() {
     <template v-else>
       <h4>Output files</h4>
       <p class="muted">
-        Where generated images are saved. Leave the directory empty to use the
-        default location, a t2i folder under the ComfyUI output root.
+        Where generated images are saved: a folder inside the library folder.
+        Leave it empty to use the default location, a t2i folder under the
+        ComfyUI output root.
       </p>
       <label class="row">
         <span>Root directory</span>
-        <span class="root-row">
-          <input
-            v-model="outputRoot"
-            spellcheck="false"
-            placeholder="(default — t2i folder in the ComfyUI output root)"
-          />
-          <button type="button" class="btn" @click="showPicker = true">Browse…</button>
-          <button
-            type="button"
-            class="btn"
-            title="Back to the default location"
-            :disabled="!outputRoot"
-            @click="outputRoot = ''"
-          >Clear</button>
-        </span>
+        <LibraryFolderField
+          v-model="outputRoot"
+          :library-root="libraryRoot"
+          picker-title="Root directory for generated images"
+          placeholder="(default — t2i folder in the ComfyUI output root)"
+        />
       </label>
       <label class="row">
         <span>File prefix</span>
@@ -267,14 +259,6 @@ async function onRegistered() {
       </div>
     </template>
 
-    <DirectoryPicker
-      v-if="showPicker"
-      title="Root directory for generated images"
-      :initial-path="outputRoot"
-      @select="onPickRoot"
-      @close="showPicker = false"
-    />
-
     <PresetRegistrationDialog
       v-if="showRegister"
       kind="t2i"
@@ -302,8 +286,6 @@ async function onRegistered() {
   padding: 6px 8px;
   box-sizing: border-box;
 }
-.root-row { flex: 1; display: flex; gap: 6px; min-width: 0; }
-.root-row input { min-width: 0; font-family: monospace; font-size: 12px; }
 .hint { margin: 0; font-size: 12px; }
 .hint code, .preview-path { font-family: monospace; font-size: 12px; color: var(--text-color); }
 .preview-path { word-break: break-all; }

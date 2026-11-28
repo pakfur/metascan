@@ -34,7 +34,13 @@ export interface T2iDirectionsConfig {
 
 /** GET /api/t2i/config: the sanitised `t2i` config section plus server-derived facts. */
 export interface T2iConfig {
+  // Relative to library_root ('' = the default under comfy.output_root; a
+  // root saved before that rule may still be absolute).
   output_root: string
+  // The library folder, null while none is set.
+  library_root: string | null
+  // output_root written relative to library_root; null when blank or outside it.
+  output_root_relative: string | null
   output_prefix: string
   megapixels: number[]
   default_megapixels: number

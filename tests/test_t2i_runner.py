@@ -1110,6 +1110,18 @@ class TestValidation(ValidationCase):
         await self.rejects(T2iRequestError, "does not exist", self.manual())
         self.assertFalse(missing.exists())  # never auto-created
 
+    async def test_a_relative_output_root_is_read_under_the_library(self) -> None:
+        library = self.root / "library"
+        (library / "gen").mkdir(parents=True)
+        self.runner._get_library_root = lambda: str(library)
+        self.cfg = get_t2i_config({"t2i": {"output_root": "gen", "output_prefix": ""}})
+        root, _prefix = await self.runner._placement(self.cfg)
+        self.assertEqual(Path(root), library / "gen")
+        self.assertFalse((self.out_root / "t2i").exists())
+        # A relative root under a missing library folder is refused too.
+        self.runner._get_library_root = lambda: str(self.root / "gone")
+        await self.rejects(T2iRequestError, "does not exist", self.manual())
+
     async def test_an_output_prefix_that_climbs_out_is_refused(self) -> None:
         existing = self.root / "library"
         existing.mkdir()

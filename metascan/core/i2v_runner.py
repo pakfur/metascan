@@ -36,6 +36,7 @@ from typing import (
 
 from metascan.core.comfy_bindings import GenerationParams, resolve_bindings
 from metascan.core.generation_categories import tag_generated_media
+from metascan.core.library_paths import resolve_under_library
 from metascan.core.i2v_compiler import (
     assemble_i2v_prompt,
     build_i2v_user_prompt,
@@ -110,16 +111,21 @@ def render_seconds(
     return round(span, 1) if span >= 0 else None
 
 
-def i2v_output_root(configured: Optional[str], comfy_output_root: Any) -> Path:
+def i2v_output_root(
+    configured: Optional[str], comfy_output_root: Any, library_root: Any = None
+) -> Path:
     """The folder every I2V clip is written under: the configured
-    ``i2v.output_root`` when it is set (each clip in the dated folder its
+    ``i2v.output_root`` when it is set -- relative to ``library_root``
+    (``library_paths.resolve_under_library``; an absolute value saved
+    before that rule is used as is) -- (each clip in the dated folder its
     ``i2v.output_prefix`` names below it), else ``<comfy.output_root>/i2v``
     (one folder per source image below it). One place for both readers:
     the runner places each clip here (``_output_placement``), and a full
-    clean's re-ingest checks it for a drive that is not mounted."""
-    text = str(configured or "").strip()
-    if text:
-        return Path(to_native_path(text))
+    clean's re-ingest checks it for a drive that is not mounted. The route
+    hands the runner the resolved, absolute root."""
+    resolved = resolve_under_library(configured, library_root)
+    if resolved is not None:
+        return resolved
     return Path(comfy_output_root) / "i2v"
 
 

@@ -137,7 +137,13 @@ export interface I2vConfig {
   steps: number[]
   default_steps: number
   // Clip placement: '' root = the default layout under comfy.output_root.
+  // A set root is relative to the library root (one saved before that rule
+  // may still be absolute).
   output_root: string
+  // The library folder, null while none is set.
+  library_root: string | null
+  // output_root written relative to library_root; null when blank or outside it.
+  output_root_relative: string | null
   output_prefix: string
   // Run limits: batches per run, videos per batch, batches in flight.
   max_batch_size: number
