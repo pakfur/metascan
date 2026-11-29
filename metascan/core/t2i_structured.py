@@ -47,7 +47,7 @@ from metascan.core.t2i_prompt import (
     strip_parentheses,
 )
 from metascan.core.t2i_models import T2iModelProfile
-from metascan.utils.app_paths import get_data_dir
+from metascan.utils.app_paths import get_global_data_dir
 
 SYSTEM_KEY = "T2I_STRUCTURED_SYSTEM"
 # Enough for four people with long clothing lists and the free sentences.
@@ -184,7 +184,7 @@ def visual_lexicon() -> FrozenSet[str]:
     try:
         from metascan.core import vocabulary
 
-        vocab_dir = get_data_dir() / "vocabulary"
+        vocab_dir = get_global_data_dir() / "vocabulary"
         terms = list(
             vocabulary._read_open_images(vocab_dir / vocabulary.OPEN_IMAGES_FILENAME)
         ) + list(vocabulary._read_lines(vocab_dir / vocabulary.IMAGENET_FILENAME))

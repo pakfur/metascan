@@ -10,6 +10,7 @@ kind, and legacy ``favorite`` / ``pass`` events carrying ``score_shown``.
 
 import json
 import logging
+import os
 import re
 import sqlite3
 import subprocess
@@ -964,4 +965,8 @@ def test_lifespan_stops_on_migration_error(monkeypatch, caplog):
     ]
     # Nothing was opened half-way: no singleton, database still v5.
     assert dependencies._db_singleton is None
-    _assert_untouched_v5(db_file, before)
+    # The first start moved the old data folder's library into "Default"
+    # (metascan/core/libraries.py) before the migration refused.
+    moved = Path(os.environ["METASCAN_HOME"]) / "libraries" / "Default" / "metascan.db"
+    assert not db_file.exists()
+    _assert_untouched_v5(moved, before)

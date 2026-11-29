@@ -4,6 +4,7 @@ import { useRouter } from 'vue-router'
 import { useModelsStore } from '../../stores/models'
 import { useTrainingStore } from '../../stores/training'
 import ActivityPill from '../background/ActivityPill.vue'
+import LibrarySwitcher from './LibrarySwitcher.vue'
 
 const emit = defineEmits<{
   refresh: []
@@ -31,6 +32,7 @@ function openStoryboards() {
 
 <template>
   <div class="content-search-bar">
+    <LibrarySwitcher />
     <ActivityPill />
     <button
       v-if="training.chipText"

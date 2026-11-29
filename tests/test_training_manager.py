@@ -1169,7 +1169,7 @@ async def test_lifespan_installs_the_lock_and_recovers(db, tmp_path, dataset):
         gpu_guard.set_gpu_reservation(None)
     finally:
         hindsight_briefs.set_briefs_job(None)
-    src = inspect.getsource(main.lifespan)
+    src = inspect.getsource(main._library_services)
     assert "await _install_training(training_manager)" in src
     assert "await _uninstall_training(training_manager)" in src
 
@@ -1845,7 +1845,7 @@ def test_lifespan_recovers_training_before_preloading_models():
 
     from backend import main
 
-    src = inspect.getsource(main.lifespan)
+    src = inspect.getsource(main._library_services)
     install = src.index("await _install_training(training_manager)")
     for spawn in (
         "asyncio.create_task(_preload())",

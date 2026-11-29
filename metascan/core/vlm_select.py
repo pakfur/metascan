@@ -57,13 +57,13 @@ def vlm_model_installed(model_id: str) -> bool:
     against, and the client will say what is wrong.
     """
     from metascan.core.vlm_models import REGISTRY
-    from metascan.utils.app_paths import get_data_dir
+    from metascan.utils.app_paths import get_global_data_dir
     from metascan.utils.llama_server import binary_path
 
     spec = REGISTRY.get(model_id)
     if spec is None:
         return True
-    vlm_dir = get_data_dir() / "models" / "vlm"
+    vlm_dir = get_global_data_dir() / "models" / "vlm"
     return (
         (vlm_dir / spec.gguf_filename).exists()
         and (vlm_dir / spec.mmproj_filename).exists()

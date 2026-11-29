@@ -133,9 +133,9 @@ def asset_paths(
 
         config = load_app_config()
     if data_dir is None:
-        from metascan.utils.app_paths import get_data_dir
+        from metascan.utils.app_paths import get_global_data_dir
 
-        data_dir = get_data_dir()
+        data_dir = get_global_data_dir()
     models = config.get("models") or {}
     if not isinstance(models, dict):
         models = {}

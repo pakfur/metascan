@@ -531,9 +531,9 @@ def default_writer_training_paths() -> WriterTrainingPaths:
         default_converter_script,
         train_base_dir,
     )
-    from metascan.utils.app_paths import get_data_dir
+    from metascan.utils.app_paths import get_global_data_dir
 
-    data_dir = get_data_dir()
+    data_dir = get_global_data_dir()
     return WriterTrainingPaths(
         python=sys.executable,
         base_dir=train_base_dir(data_dir, DEFAULT_WRITER_TRAIN_REPO),

@@ -340,7 +340,7 @@ def test_t2i_uses_writer_tagging_uses_general() -> None:
 
     import backend.main as main
 
-    source = inspect.getsource(main.lifespan)
+    source = inspect.getsource(main._library_services)
     t2i = source[source.index("T2iRunner(") : source.index("t2i_runner.on_event")]
     i2v = source[source.index("I2vRunner(") : source.index("i2v_runner.on_event")]
     sb = source[

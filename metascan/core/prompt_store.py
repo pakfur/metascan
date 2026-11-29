@@ -21,7 +21,7 @@ from typing import Any, Callable, Dict, Iterator, List, Optional
 
 import yaml  # type: ignore[import-untyped]
 
-from metascan.utils.app_paths import get_data_dir
+from metascan.utils.app_paths import get_global_data_dir
 
 logger = logging.getLogger(__name__)
 
@@ -240,7 +240,7 @@ class PromptStore:
 
 
 def _default_path() -> Path:
-    return get_data_dir() / DEFAULT_FILENAME
+    return get_global_data_dir() / DEFAULT_FILENAME
 
 
 _singleton: Optional[PromptStore] = None

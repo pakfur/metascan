@@ -355,6 +355,22 @@ _faiss_reload_seq = 0
 _faiss_installed_seq = 0
 
 
+def reset_for_library_switch() -> None:
+    """Forget the closed library's index, queue and pending renames (the
+    library switch, ``backend/services/library_host.py``; the embedding
+    queue is shut down and no worker runs by then). A reload still in
+    flight for the old index is dropped: the sequence moves past it."""
+    global _faiss_manager, _embedding_queue, _faiss_installed_seq, _faiss_reload_seq
+    with _faiss_swap_lock:
+        _faiss_reload_seq += 1
+        _faiss_installed_seq = _faiss_reload_seq
+        _faiss_manager = None
+    _embedding_queue = None
+    _last_embedding_progress.clear()
+    with _rename_lock:
+        _pending_map.clear()
+
+
 def _wait_for_the_next_second() -> None:
     """Sleep until the next whole second (at most one). A file's embedding
     mark is stored to the second, and an index counts as evidence for a
