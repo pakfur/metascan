@@ -1,7 +1,6 @@
 import logging
 from typing import Set, Dict, Any, Tuple, Optional
 from pathlib import Path
-import json
 import sys
 
 from metascan.utils.app_paths import get_nltk_data_dir
@@ -109,16 +108,13 @@ class PromptTokenizer:
         )
 
     def _load_config(self) -> Dict[str, Any]:
-        from metascan.utils.app_paths import get_config_path
+        from metascan.core.libraries import load_effective_config
 
-        config = {}
-        config_path = get_config_path()
-        if config_path.exists():
-            try:
-                with open(config_path, "r") as f:
-                    config = json.load(f)
-            except Exception as e:
-                logger.warning(f"Failed to load config: {e}")
+        config: Dict[str, Any] = {}
+        try:
+            config = load_effective_config()
+        except Exception as e:
+            logger.warning(f"Failed to load config: {e}")
         return config
 
     def _calculate_comma_density(self, prompt: str) -> float:

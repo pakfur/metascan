@@ -57,7 +57,7 @@ def test_build_command_is_text_only_and_sizes_context(tmp_path, monkeypatch):
     gguf.parent.mkdir(parents=True)
     gguf.write_text("")
     monkeypatch.setattr(server_mod, "binary_path", lambda: binary)
-    monkeypatch.setattr(server_mod, "get_data_dir", lambda: tmp_path)
+    monkeypatch.setattr(server_mod, "get_global_data_dir", lambda: tmp_path)
 
     cmd = build_command("qwen3vl-30b-a3b", 9999, parallel=16, ctx_per_slot=6144)
 
@@ -72,7 +72,7 @@ def test_build_command_is_text_only_and_sizes_context(tmp_path, monkeypatch):
 
 def test_build_command_rejects_unknown_model_and_missing_files(tmp_path, monkeypatch):
     monkeypatch.setattr(server_mod, "binary_path", lambda: tmp_path / "nope")
-    monkeypatch.setattr(server_mod, "get_data_dir", lambda: tmp_path)
+    monkeypatch.setattr(server_mod, "get_global_data_dir", lambda: tmp_path)
     with pytest.raises(ServerError, match="unknown model"):
         build_command("no-such-model", 1, 1, 1)
     with pytest.raises(ServerError, match="missing"):

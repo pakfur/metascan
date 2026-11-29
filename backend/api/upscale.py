@@ -60,6 +60,11 @@ def upscale_active() -> bool:
     return bool(_runner is not None and _runner.active_batches())
 
 
+def originals_moving() -> bool:
+    """The Original folder is being moved (a library switch waits for it)."""
+    return bool(_originals is not None and _originals.active())
+
+
 def _require_runner() -> Any:
     if _runner is None:
         raise HTTPException(status_code=503, detail="upscaling is not running")

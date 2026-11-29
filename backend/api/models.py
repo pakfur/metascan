@@ -33,7 +33,7 @@ from metascan.core.hardware import (
     report_to_dict,
     writer_training_gate,
 )
-from metascan.utils.app_paths import get_data_dir, get_nltk_data_dir
+from metascan.utils.app_paths import get_global_data_dir, get_nltk_data_dir
 
 logger = logging.getLogger(__name__)
 
@@ -168,7 +168,7 @@ def _vlm_status_rows(preload: List[str]) -> List[Dict[str, Any]]:
         {r: vlm_roles.model_id(r) for r in ROLES} if vlm_roles is not None else {}
     )
     rows: List[Dict[str, Any]] = []
-    vlm_dir = get_data_dir() / "models" / "vlm"
+    vlm_dir = get_global_data_dir() / "models" / "vlm"
     binary_present = binary_path().exists()
     for mid, spec in REGISTRY.items():
         gguf = vlm_dir / spec.gguf_filename
@@ -521,11 +521,11 @@ async def delete_model(model_id: str) -> Dict[str, Any]:
             ),
         )
     from metascan.core.vlm_models import REGISTRY as _VLM_REGISTRY
-    from metascan.utils.app_paths import get_data_dir
+    from metascan.utils.app_paths import get_global_data_dir
 
     if model_id in _VLM_REGISTRY:
         spec = _VLM_REGISTRY[model_id]
-        vlm_dir = get_data_dir() / "models" / "vlm"
+        vlm_dir = get_global_data_dir() / "models" / "vlm"
         for filename in (spec.gguf_filename, spec.mmproj_filename):
             target = vlm_dir / filename
             if target.exists():

@@ -29,6 +29,29 @@ _db_lock = Lock()
 _thumbnail_cache_singleton: Optional[ThumbnailCache] = None
 _thumbnail_cache_lock = Lock()
 
+# True while no library is open (between closing one and opening the next:
+# backend/services/library_host.py). A request arriving then must not open
+# a database of its own: it gets 503 until the switch is done.
+_library_closed = False
+
+
+def set_library_closed(closed: bool) -> None:
+    global _library_closed
+    _library_closed = closed
+
+
+def _refuse_while_closed() -> None:
+    if _library_closed:
+        from fastapi import HTTPException
+
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "code": "library_switching",
+                "message": "The library is being switched; try again in a moment.",
+            },
+        )
+
 
 def get_db() -> DatabaseManager:
     """Process-wide DatabaseManager singleton.
@@ -43,6 +66,7 @@ def get_db() -> DatabaseManager:
         return _db_singleton
     with _db_lock:
         if _db_singleton is None:
+            _refuse_while_closed()
             _db_singleton = DatabaseManager(get_data_dir())
     return _db_singleton
 
@@ -54,6 +78,7 @@ def get_thumbnail_cache() -> ThumbnailCache:
         return _thumbnail_cache_singleton
     with _thumbnail_cache_lock:
         if _thumbnail_cache_singleton is None:
+            _refuse_while_closed()
             config = load_app_config()
             size = tuple(config.get("thumbnail_size", [256, 256]))
             _thumbnail_cache_singleton = ThumbnailCache(

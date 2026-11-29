@@ -19,7 +19,7 @@ from typing import Optional
 # Add project to path for imports
 sys.path.insert(0, str(Path(__file__).parent))
 
-from metascan.utils.app_paths import get_data_dir, get_nltk_data_dir
+from metascan.utils.app_paths import get_global_data_dir, get_nltk_data_dir
 
 # Handle SSL certificate issues. Not on Windows: there Python reads the system
 # certificates, and this module fetches executables the app then runs.
@@ -79,7 +79,7 @@ def resolve_vlm_targets(model_id: str) -> list[DownloadTarget]:
 
     spec = REGISTRY[model_id]
     repo = resolve_repo(model_id, _load_vlm_repo_overrides())
-    vlm_dir = get_data_dir() / "models" / "vlm"
+    vlm_dir = get_global_data_dir() / "models" / "vlm"
 
     rpt = detect_hardware()
     targets = [

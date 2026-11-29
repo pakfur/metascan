@@ -7,7 +7,8 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
 from metascan.core.t2i_directions import DirectionSettings
-from metascan.utils.app_paths import get_config_path
+from metascan.core.libraries import effective_config, read_json_config
+from metascan.utils.app_paths import get_config_path, get_library_config_path
 
 
 @dataclass
@@ -24,18 +25,28 @@ class ServerConfig:
     cors_origins: List[str] = field(default_factory=lambda: ["*"])
 
 
+def load_global_config() -> dict:
+    """The global config.json alone (every library's defaults)."""
+    return read_json_config(get_config_path())
+
+
 def load_app_config() -> dict:
-    """Load the metascan config.json file."""
-    config_path = get_config_path()
-    if config_path.exists():
-        with open(config_path) as f:
-            return json.load(f)
-    return {}
+    """The configuration the active library runs with: its own
+    ``$METASCAN_LIBRARY_HOME/config.json`` over the global config.json, the
+    library-scoped keys (``library_root``, ``directories``,
+    ``watch_directories``, the upscale folders) from the library's file only
+    (metascan/core/libraries.py). Before any library exists, the global
+    config.json as it is."""
+    library_path = get_library_config_path()
+    library = read_json_config(library_path) if library_path is not None else None
+    return effective_config(load_global_config(), library)
 
 
 def save_app_config(config: dict) -> None:
-    """Save the metascan config.json file."""
-    config_path = get_config_path()
+    """Save the configuration: into the active library's config.json (every
+    setting a library saves is its own override), or the global config.json
+    before any library exists."""
+    config_path = get_library_config_path() or get_config_path()
     config_path.parent.mkdir(parents=True, exist_ok=True)
     with open(config_path, "w") as f:
         json.dump(config, f, indent=2)
@@ -179,6 +190,17 @@ def get_taste_config(config: dict) -> dict:
     }
 
 
+def default_comfy_output_root() -> str:
+    """Where ComfyUI output lands when ``comfy.output_root`` is unset: the
+    library's own ``storyboards`` folder (kept when the library is removed:
+    metascan/core/libraries.py MEDIA_SUBDIRS). Before any library exists,
+    the old default ``data/storyboards``."""
+    from metascan.utils.app_paths import get_active_library_home
+
+    home = get_active_library_home()
+    return str(home / "storyboards") if home is not None else "data/storyboards"
+
+
 def get_comfy_config(config: dict) -> dict:
     """Return the ``comfy`` section with defaults filled in.
 
@@ -187,7 +209,7 @@ def get_comfy_config(config: dict) -> dict:
             "base_url": "http://127.0.0.1:8188",
             "in_flight": 2,                  # jobs held inside ComfyUI at once
             "unload_vlm_during_generation": True,
-            "output_root": "data/storyboards",
+            "output_root": "<library data dir>/storyboards",
             "request_timeout_s": 30.0,
             "transfer_timeout_s": 600.0,     # one upload or download
         }
@@ -199,7 +221,7 @@ def get_comfy_config(config: dict) -> dict:
         "unload_vlm_during_generation": bool(
             raw.get("unload_vlm_during_generation", True)
         ),
-        "output_root": str(raw.get("output_root") or "data/storyboards"),
+        "output_root": str(raw.get("output_root") or default_comfy_output_root()),
         "request_timeout_s": float(raw.get("request_timeout_s") or 30.0),
         "transfer_timeout_s": float(raw.get("transfer_timeout_s") or 600.0),
     }
@@ -216,6 +238,7 @@ def get_upscale_config(config: dict) -> dict:
     Shape:
         {
             "original_root": "",             # "" = <data dir>/_original
+            "staging_root": "",              # "" = <data dir>/upscale_candidates
             "default_image_preset_id": None,
             "default_video_preset_id": None,
             "max_count": 8,                  # results one run may make
@@ -295,8 +318,11 @@ def get_upscale_config(config: dict) -> dict:
         default_max_size = 2560 if 2560 in sizes else sizes[0]
     original_root = raw.get("original_root")
     original_root = original_root.strip() if isinstance(original_root, str) else ""
+    staging_root = raw.get("staging_root")
+    staging_root = staging_root.strip() if isinstance(staging_root, str) else ""
     return {
         "original_root": original_root,
+        "staging_root": staging_root,
         "default_image_preset_id": preset_id("default_image_preset_id"),
         "default_video_preset_id": preset_id("default_video_preset_id"),
         "max_count": limit("max_count", 8),

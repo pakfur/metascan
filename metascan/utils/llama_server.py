@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Optional
 
 from metascan.core.hardware import HardwareReport, detect_hardware
-from metascan.utils.app_paths import get_data_dir
+from metascan.utils.app_paths import get_global_data_dir
 
 # Pinned upstream release. Bump only deliberately — model compatibility and
 # command-line flags evolve between releases. b10456 (2026-08-17) is pinned
@@ -57,7 +57,7 @@ def binary_path() -> Path:
     bundled-asset download — see ``docs/build-llama-server.md``.
     """
     name = binary_filename()
-    base = get_data_dir() / "bin"
+    base = get_global_data_dir() / "bin"
     local = base / "local" / name
     if local.exists():
         return local

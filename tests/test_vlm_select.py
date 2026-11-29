@@ -26,7 +26,7 @@ class VlmModelInstalledTests(unittest.TestCase):
         self.data = Path(self._tmp.name)
         self.binary = self.data / "bin" / "llama-server"
         for target, value in (
-            ("metascan.utils.app_paths.get_data_dir", self.data),
+            ("metascan.utils.app_paths.get_global_data_dir", self.data),
             ("metascan.utils.llama_server.binary_path", self.binary),
         ):
             patcher = mock.patch(target, return_value=value)

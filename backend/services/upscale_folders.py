@@ -27,8 +27,17 @@ def original_root(config: Dict[str, Any]) -> Path:
     return Path(configured) if configured else get_data_dir() / DEFAULT_ORIGINALS
 
 
-def staging_root() -> Path:
-    return get_data_dir() / STAGING
+def staging_root(config: Optional[Dict[str, Any]] = None) -> Path:
+    """Where upscale candidates are rendered: ``upscale.staging_root`` (set
+    for the library the first start made from the old data folder, whose
+    candidates the database names by absolute path), else
+    ``<library data dir>/upscale_candidates``."""
+    if config is None:
+        from backend.config import load_app_config
+
+        config = load_app_config()
+    configured = get_upscale_config(config)["staging_root"]
+    return Path(configured) if configured else get_data_dir() / STAGING
 
 
 def _library_folders(config: Dict[str, Any]) -> List[str]:

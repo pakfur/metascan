@@ -35,7 +35,7 @@ APP_ROOT = Path(__file__).resolve().parent.parent
 if str(APP_ROOT) not in sys.path:
     sys.path.insert(0, str(APP_ROOT))
 
-from metascan.utils.app_paths import get_data_dir  # noqa: E402
+from metascan.utils.app_paths import get_global_data_dir  # noqa: E402
 from metascan.utils.log_files import rotating_file_handler  # noqa: E402
 from installer.serve_protocol import LAUNCHER_PID_ENV, STOP_EVENT_ENV  # noqa: E402
 
@@ -345,7 +345,7 @@ def main(argv: Optional[Iterable[str]] = None) -> int:
     parser.add_argument("--background", action="store_true")
     args = parser.parse_args(list(argv) if argv is not None else None)
 
-    state_path = get_data_dir() / STATE_FILE
+    state_path = get_global_data_dir() / STATE_FILE
     if not _hold_mutex():
         if not args.background:
             _open_running_instance(state_path)

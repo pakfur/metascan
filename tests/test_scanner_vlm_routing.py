@@ -29,8 +29,10 @@ def test_workstation_returns_true_only_with_binary_and_weights_present(
     from backend.services import scan_dispatch
     from backend.services.scan_dispatch import should_tag_with_vlm
 
-    monkeypatch.setattr("metascan.utils.llama_server.get_data_dir", lambda: tmp_path)
-    monkeypatch.setattr(scan_dispatch, "get_data_dir", lambda: tmp_path)
+    monkeypatch.setattr(
+        "metascan.utils.llama_server.get_global_data_dir", lambda: tmp_path
+    )
+    monkeypatch.setattr(scan_dispatch, "get_global_data_dir", lambda: tmp_path)
 
     assert should_tag_with_vlm(_report(cuda_gb=16.0)) is False
 
@@ -102,8 +104,10 @@ def test_preferred_falls_back_to_installed_30b_when_qwen38_recommended_but_missi
         should_tag_with_vlm,
     )
 
-    monkeypatch.setattr("metascan.utils.llama_server.get_data_dir", lambda: tmp_path)
-    monkeypatch.setattr(scan_dispatch, "get_data_dir", lambda: tmp_path)
+    monkeypatch.setattr(
+        "metascan.utils.llama_server.get_global_data_dir", lambda: tmp_path
+    )
+    monkeypatch.setattr(scan_dispatch, "get_global_data_dir", lambda: tmp_path)
     _touch_binary(tmp_path)
     _touch_weights(tmp_path / "models" / "vlm", "qwen3vl-30b-a3b")
 
@@ -122,8 +126,10 @@ def test_preferred_prefers_recommended_qwen38_when_both_installed(
     from backend.services import scan_dispatch
     from backend.services.scan_dispatch import preferred_vlm_model_id
 
-    monkeypatch.setattr("metascan.utils.llama_server.get_data_dir", lambda: tmp_path)
-    monkeypatch.setattr(scan_dispatch, "get_data_dir", lambda: tmp_path)
+    monkeypatch.setattr(
+        "metascan.utils.llama_server.get_global_data_dir", lambda: tmp_path
+    )
+    monkeypatch.setattr(scan_dispatch, "get_global_data_dir", lambda: tmp_path)
     _touch_binary(tmp_path)
     vlm_dir = tmp_path / "models" / "vlm"
     _touch_weights(vlm_dir, "qwen3vl-30b-a3b")
@@ -136,8 +142,10 @@ def test_preferred_none_when_no_weights_installed(monkeypatch, tmp_path):
     from backend.services import scan_dispatch
     from backend.services.scan_dispatch import should_tag_with_vlm
 
-    monkeypatch.setattr("metascan.utils.llama_server.get_data_dir", lambda: tmp_path)
-    monkeypatch.setattr(scan_dispatch, "get_data_dir", lambda: tmp_path)
+    monkeypatch.setattr(
+        "metascan.utils.llama_server.get_global_data_dir", lambda: tmp_path
+    )
+    monkeypatch.setattr(scan_dispatch, "get_global_data_dir", lambda: tmp_path)
     _touch_binary(tmp_path)
 
     assert should_tag_with_vlm(_report(cuda_gb=32.0)) is False
@@ -151,8 +159,10 @@ def test_preferred_none_on_cpu_only_even_with_weights_installed(monkeypatch, tmp
     from backend.services import scan_dispatch
     from backend.services.scan_dispatch import preferred_vlm_model_id
 
-    monkeypatch.setattr("metascan.utils.llama_server.get_data_dir", lambda: tmp_path)
-    monkeypatch.setattr(scan_dispatch, "get_data_dir", lambda: tmp_path)
+    monkeypatch.setattr(
+        "metascan.utils.llama_server.get_global_data_dir", lambda: tmp_path
+    )
+    monkeypatch.setattr(scan_dispatch, "get_global_data_dir", lambda: tmp_path)
     _touch_binary(tmp_path)
     _touch_weights(tmp_path / "models" / "vlm", "qwen3vl-2b")
 

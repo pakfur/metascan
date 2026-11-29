@@ -273,9 +273,9 @@ def default_store() -> RefinePromptStore:
     """The store for ``<data dir>/upscale_refine_prompts.yml``, made again
     when the data dir changes (tests point it elsewhere)."""
     global _default_store
-    from metascan.utils.app_paths import get_data_dir
+    from metascan.utils.app_paths import get_global_data_dir
 
-    path = get_data_dir() / FILENAME
+    path = get_global_data_dir() / FILENAME
     with _default_lock:
         if _default_store is None or _default_store.path != path:
             _default_store = RefinePromptStore(path)
