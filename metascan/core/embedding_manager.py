@@ -55,6 +55,12 @@ ENCODE_BATCH_FRAMES: Dict[str, int] = {"cuda": 64, "mps": 32, "cpu": 16}
 # factor of the target, then resamples with Lanczos.
 DOWNSIZE_REDUCING_GAP = 3.0
 
+# Videos up to this long (seconds) have their pHash frame and keyframes
+# read in one ffmpeg run that decodes the whole clip (generated clips are a
+# few seconds); a longer one gets a seek per frame, which decodes only from
+# the keyframe before each.
+ONE_PASS_MAX_S = 30.0
+
 
 @dataclass
 class PreparedMedia:
@@ -185,6 +191,36 @@ def extract_frame(
         return None
 
 
+def keyframe_times(num_frames: int, duration: float) -> List[float]:
+    """Evenly-spaced keyframe timestamps (none for an unknown duration)."""
+    if duration <= 0:
+        return []
+    return [duration * i / (num_frames + 1) for i in range(1, num_frames + 1)]
+
+
+def extract_frames(
+    video_path: str,
+    timestamps: List[float],
+    width: int,
+    height: int,
+    notes: Optional[List[Tuple[int, str]]] = None,
+) -> Optional[List[np.ndarray]]:
+    """The frames ``extract_frame`` gives at ``timestamps`` (ascending,
+    distinct), from one ffmpeg run; None when that run cannot give one
+    frame per timestamp (the caller then grabs them one by one)."""
+    from metascan.utils.ffmpeg_utils import extract_frames_with_timeout
+
+    out = extract_frames_with_timeout(video_path, timestamps, width, height)
+    if out is None:
+        _note(
+            notes,
+            logging.DEBUG,
+            f"One-pass frame extraction fell back to seeks for {video_path}",
+        )
+        return None
+    return [np.frombuffer(b, np.uint8).reshape(height, width, 3) for b in out]
+
+
 def keyframes(
     video_path: str,
     num_frames: int,
@@ -201,7 +237,7 @@ def keyframes(
             return [first]
         timestamps = [0.0]
     else:
-        timestamps = [duration * i / (num_frames + 1) for i in range(1, num_frames + 1)]
+        timestamps = keyframe_times(num_frames, duration)
     frames: List[np.ndarray] = []
     for ts in timestamps:
         frame = extract_frame(video_path, ts, width, height, notes)
@@ -283,9 +319,21 @@ class MediaPreparer:
                 return prepared
             width, height, duration = probe
 
+            # A short video: the pHash frame and the keyframes from one
+            # ffmpeg run (one process, not one per frame); else, or when
+            # that run fails, a seek per frame as before.
             first: Optional[np.ndarray] = None
-            if want_phash:
+            frames: Optional[List[np.ndarray]] = None
+            times = keyframe_times(num_keyframes, duration)
+            if times and duration <= ONE_PASS_MAX_S:
+                wanted = ([0.0] if want_phash else []) + times
+                got = extract_frames(video_path, wanted, width, height, notes)
+                if got is not None:
+                    first = got[0] if want_phash else None
+                    frames = got[1:] if want_phash else got
+            if want_phash and frames is None:
                 first = extract_frame(video_path, 0.0, width, height, notes)
+            if want_phash:
                 if first is not None:
                     try:
                         _ensure_imagehash()
@@ -298,9 +346,10 @@ class MediaPreparer:
                             f"Failed to compute video pHash for {video_path}: {e}",
                         )
 
-            frames = keyframes(
-                video_path, num_keyframes, width, height, duration, first, notes
-            )
+            if frames is None:
+                frames = keyframes(
+                    video_path, num_keyframes, width, height, duration, first, notes
+                )
             if not frames:
                 _note(
                     notes, logging.WARNING, f"No keyframes extracted from {video_path}"
