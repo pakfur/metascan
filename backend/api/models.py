@@ -366,6 +366,47 @@ async def set_preload(body: PreloadUpdate) -> Dict[str, Any]:
     return {"preload_at_startup": preload}
 
 
+class TagImageSizeBody(BaseModel):
+    max_edge: int
+
+
+@router.get("/tag-image-size")
+async def get_tag_image_size() -> Dict[str, Any]:
+    """The longest side (px) of an image sent to the VLM for tagging, and
+    the sizes the owner may pick."""
+    from backend.config import get_tag_image_max_edge
+    from metascan.core.vlm_models import (
+        TAG_IMAGE_MAX_EDGE_DEFAULT,
+        TAG_IMAGE_MAX_EDGES,
+    )
+
+    return {
+        "max_edge": get_tag_image_max_edge(load_app_config()),
+        "choices": list(TAG_IMAGE_MAX_EDGES),
+        "default": TAG_IMAGE_MAX_EDGE_DEFAULT,
+    }
+
+
+@router.post("/tag-image-size")
+async def set_tag_image_size(body: TagImageSizeBody) -> Dict[str, Any]:
+    """Store ``models.tag_image_max_edge`` (422 for a size not offered).
+    The next tag request uses it; images already tagged keep their tags."""
+    from metascan.core.vlm_models import TAG_IMAGE_MAX_EDGES
+
+    if body.max_edge not in TAG_IMAGE_MAX_EDGES:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "invalid_tag_image_size",
+                "choices": list(TAG_IMAGE_MAX_EDGES),
+            },
+        )
+    config = load_app_config()
+    config.setdefault("models", {})["tag_image_max_edge"] = body.max_edge
+    await asyncio.to_thread(save_app_config, config)
+    return await get_tag_image_size()
+
+
 @router.get("/hf-token")
 async def get_hf_token_status() -> Dict[str, Any]:
     models_cfg = get_models_config(load_app_config())

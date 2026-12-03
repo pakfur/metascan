@@ -7,7 +7,7 @@ to prevent hangs on corrupted or incomplete media files.
 import logging
 import subprocess
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional, Sequence
 
 from metascan.cache.thumbnail import get_ffmpeg_path
 
@@ -18,6 +18,13 @@ FFPROBE_TIMEOUT = 30
 
 # Default timeout for ffmpeg frame extraction (seconds)
 FFMPEG_FRAME_TIMEOUT = 60
+
+# Decoder threads for a frame grab. ffmpeg's default is one per core (49 on
+# a 48-thread CPU), and H.264 frame threading then decodes that many frames
+# ahead of the one wanted: on a many-core machine, with frame grabs running
+# side by side (the embedding worker's decode pool), that is mostly thread
+# start-up and wasted decoding. Decoded pixels are identical either way.
+FRAME_DECODE_THREADS = 1
 
 
 def probe_with_timeout(
@@ -89,7 +96,7 @@ def extract_frame_with_timeout(
         import ffmpeg
 
         process = (
-            ffmpeg.input(file_path, ss=ss)
+            ffmpeg.input(file_path, ss=ss, threads=FRAME_DECODE_THREADS)
             .output("pipe:", format="rawvideo", pix_fmt="rgb24", vframes=1)
             .run_async(pipe_stdout=True, pipe_stderr=True, quiet=True)
         )
@@ -115,6 +122,89 @@ def extract_frame_with_timeout(
     except Exception as e:
         logger.debug(f"Failed to extract frame from {file_path} at {ss}s: {e}")
         return None
+
+
+def _select_expression(timestamps: Sequence[float]) -> str:
+    """An ffmpeg ``select`` expression keeping, for each timestamp, the first
+    frame at or after it -- what ``-ss <ts>`` (an accurate input seek) gives.
+    ``timestamps`` ascending and distinct."""
+    terms = [
+        f"gte(t,{ts:.6f})*(isnan(prev_selected_t)+lt(prev_selected_t,{ts:.6f}))"
+        for ts in timestamps
+    ]
+    return "+".join(terms)
+
+
+def extract_frames_with_timeout(
+    file_path: str,
+    timestamps: Sequence[float],
+    width: int,
+    height: int,
+    timeout: int = FFMPEG_FRAME_TIMEOUT,
+) -> Optional[List[bytes]]:
+    """Several raw RGB24 frames from ONE ffmpeg run: the video is decoded
+    once, front to back, and the first frame at or after each of
+    ``timestamps`` (ascending, distinct) is kept -- the frames
+    ``extract_frame_with_timeout`` gives one process each.
+
+    For short videos: a long one is decoded whole, where a seek per frame
+    decodes only from the keyframe before it. None on any failure, and when
+    the frames that came back are not one per timestamp (two timestamps on
+    one frame, or past the end): the caller then grabs them one by one.
+    """
+    stamps = list(timestamps)
+    if not stamps or any(b <= a for a, b in zip(stamps, stamps[1:])):
+        return None
+    cmd = [
+        "ffmpeg",
+        "-v",
+        "error",
+        "-threads",
+        str(FRAME_DECODE_THREADS),
+        "-i",
+        str(file_path),
+        "-map",
+        "0:v:0",
+        "-an",
+        "-sn",
+        "-vf",
+        f"select='{_select_expression(stamps)}'",
+        # Only the selected frames: never fill the gaps between them with
+        # copies. (-vsync: older ffmpeg builds lack -fps_mode; a build that
+        # refuses it fails the run, and the caller seeks per frame.)
+        "-vsync",
+        "passthrough",
+        "-f",
+        "rawvideo",
+        "-pix_fmt",
+        "rgb24",
+        "pipe:",
+    ]
+    try:
+        result = subprocess.run(cmd, capture_output=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        logger.warning(
+            f"ffmpeg frame extraction timed out after {timeout}s for {file_path}"
+        )
+        return None
+    except Exception as e:
+        logger.debug(f"Failed to extract frames from {file_path}: {e}")
+        return None
+    if result.returncode != 0:
+        err = result.stderr[:500] if result.stderr else b"unknown error"
+        logger.debug(
+            f"ffmpeg exited with code {result.returncode} for {file_path}: {err!r}"
+        )
+        return None
+    size = width * height * 3
+    out = result.stdout
+    if size <= 0 or len(out) != size * len(stamps):
+        logger.debug(
+            f"ffmpeg returned {len(out)} bytes for {len(stamps)} frames of "
+            f"{width}x{height} from {file_path}"
+        )
+        return None
+    return [bytes(out[i * size : (i + 1) * size]) for i in range(len(stamps))]
 
 
 def extract_last_frame(video_path: Path, out_png: Path) -> None:

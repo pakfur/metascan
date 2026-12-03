@@ -41,6 +41,7 @@ from metascan.core.embedding_manager import FaissIndexManager
 from metascan.core.media import Media
 from metascan.utils.path_utils import to_posix_path
 from metascan.workers import embedding_worker as ew
+from tests._fake_clip_batching import PerFileBatching
 
 DIM = 32
 MODEL = "small"
@@ -60,7 +61,7 @@ def _bytes_vector(path: str) -> np.ndarray:
     return _unit(int.from_bytes(digest[:4], "little"))
 
 
-class FakeClip:
+class FakeClip(PerFileBatching):
     """Stands in for EmbeddingManager: no model, a file's vector is a pure
     function of its bytes, and every image embedded is recorded."""
 

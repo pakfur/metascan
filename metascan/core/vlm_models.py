@@ -11,6 +11,7 @@ in ``setup_models.py``.
 
 from __future__ import annotations
 
+import dataclasses
 from dataclasses import dataclass
 from typing import Optional
 
@@ -48,6 +49,10 @@ class VlmModelSpec:
       - ``hf_train_repo``: the HF safetensors repo the GGUF was quantized
         from -- the weights writer LoRA training runs on (the GGUF repo's
         ``base_model``). None for models adapters are never trained on.
+      - ``large_vram_slots`` / ``large_vram_extra_gb``: on a CUDA GPU with
+        at least ``LARGE_VRAM_GB``, serve this many slots (each keeping its
+        per-slot context), which costs this much more VRAM; see
+        ``serving_spec``. None keeps ``parallel_slots`` everywhere.
     """
 
     model_id: str
@@ -65,6 +70,8 @@ class VlmModelSpec:
     mmproj_repo_filename: str = "mmproj-F16.gguf"
     writer_allowed: bool = True
     hf_train_repo: Optional[str] = None
+    large_vram_slots: Optional[int] = None
+    large_vram_extra_gb: float = 0.0
 
 
 # The prompt-writer role's default model (taste learning: adapters are
@@ -129,6 +136,10 @@ REGISTRY: dict[str, VlmModelSpec] = {
         parallel_slots=4,
         extra_args=("--cache-type-k", "q8_0", "--cache-type-v", "q8_0"),
         cuda_gate_vram_gb=24.0,
+        # Measured on an RTX 5090 (tagging, generated images): 4 -> 8 slots
+        # 1.57 -> 2.10 img/s, VRAM 20.9 -> 22.5 GB.
+        large_vram_slots=8,
+        large_vram_extra_gb=1.6,
     ),
     "qwen38-27b": VlmModelSpec(
         model_id="qwen38-27b",
@@ -141,6 +152,10 @@ REGISTRY: dict[str, VlmModelSpec] = {
         min_vram_gb=20.0,
         parallel_slots=4,
         ctx_size=65536,
+        # Measured on an RTX 5090 (tagging, generated images): 4 -> 8 slots
+        # 0.74 -> 0.95 img/s, VRAM 21.2 -> 25.8 GB.
+        large_vram_slots=8,
+        large_vram_extra_gb=4.6,
         # Hybrid Gated DeltaNet model: KV cache is ~64 KB/token (only 16 of
         # 64 layers are full attention), so 65536 ctx costs ~4 GB. Reasoning
         # MUST stay disabled: llama.cpp grammar enforcement is inactive
@@ -190,3 +205,44 @@ __all__ = [
     "writer_allowed",
     "writer_missing_hint",
 ]
+
+
+# A CUDA GPU with at least this much VRAM serves ``large_vram_slots``.
+LARGE_VRAM_GB = 30.0
+
+# The longest side (px) of an image sent to the VLM for tagging: the owner's
+# choice (``models.tag_image_max_edge``). Measured on an RTX 5090, 8 slots:
+# 1024 -> 512 px is 1.7x (27B) to 2.5x (30B-A3B) the images per second; a
+# smaller image may tag fine detail worse.
+TAG_IMAGE_MAX_EDGES = (512, 640, 768, 896, 1024)
+TAG_IMAGE_MAX_EDGE_DEFAULT = 1024
+
+
+def serving_spec(spec: VlmModelSpec, vram_gb: Optional[float]) -> VlmModelSpec:
+    """``spec`` as llama-server serves it on a GPU with ``vram_gb`` of CUDA
+    VRAM (None: unknown, or not CUDA): with ``large_vram_slots`` slots on a
+    large GPU -- ``ctx_size`` grown to keep each slot's context, and
+    ``approx_vram_gb`` by what they cost -- else unchanged."""
+    slots = spec.large_vram_slots
+    if slots is None or vram_gb is None or vram_gb < LARGE_VRAM_GB:
+        return spec
+    if slots <= spec.parallel_slots:
+        return spec
+    return dataclasses.replace(
+        spec,
+        parallel_slots=slots,
+        ctx_size=spec.ctx_size // spec.parallel_slots * slots,
+        approx_vram_gb=spec.approx_vram_gb + spec.large_vram_extra_gb,
+    )
+
+
+def detected_cuda_vram_gb() -> Optional[float]:
+    """This machine's CUDA VRAM in GB, or None (no CUDA, or detection
+    failed). ``detect_hardware`` is cached."""
+    try:
+        from metascan.core.hardware import detect_hardware
+
+        cuda = getattr(detect_hardware(), "cuda", None)
+        return float(cuda.vram_gb) if cuda is not None else None
+    except Exception:
+        return None

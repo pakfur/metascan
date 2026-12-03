@@ -877,7 +877,9 @@ async def test_an_eviction_during_a_request_is_retried() -> None:
 
     calls: List[int] = []
 
-    async def impl(path: Any, *, timeout: float = 60.0) -> List[str]:
+    async def impl(
+        path: Any, *, timeout: float = 60.0, image_max_edge: Any = None
+    ) -> List[str]:
         calls.append(1)
         if len(calls) == 1:
             await client.evict()  # forced swap while the request ran
@@ -1210,7 +1212,9 @@ async def test_a_request_begun_before_an_explicit_unload_never_respawns(
     client._state = STATE_READY
     calls: List[int] = []
 
-    async def impl(path: Any, *, timeout: float = 60.0) -> List[str]:
+    async def impl(
+        path: Any, *, timeout: float = 60.0, image_max_edge: Any = None
+    ) -> List[str]:
         calls.append(1)
         await client.shutdown()  # ComfyUI unload lands mid-request ...
         client._evictions += 1  # ... and so does a forced eviction
@@ -1453,7 +1457,9 @@ async def test_a_request_whose_re_ensure_was_evicted_after_ready_retries() -> No
     client.start = start  # type: ignore[method-assign]
     calls: List[str] = []
 
-    async def impl(path: Any, *, timeout: float = 60.0) -> List[str]:
+    async def impl(
+        path: Any, *, timeout: float = 60.0, image_max_edge: Any = None
+    ) -> List[str]:
         calls.append(client.state)
         if client.state != STATE_READY:
             raise RuntimeError(f"VlmClient not ready (state={client.state})")

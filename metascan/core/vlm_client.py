@@ -39,7 +39,12 @@ from typing import (
 import httpx
 
 from metascan.core.gpu_guard import GPU_BUSY_MESSAGE, gpu_reserved
-from metascan.core.vlm_models import VlmModelSpec, get_spec
+from metascan.core.vlm_models import (
+    VlmModelSpec,
+    detected_cuda_vram_gb,
+    get_spec,
+    serving_spec,
+)
 from metascan.utils.app_paths import get_global_data_dir
 from metascan.utils.llama_server import binary_path
 
@@ -364,7 +369,8 @@ class VlmClient:
         ):
             raise VlmNotReady("VLM was unloaded; not bringing it back")
 
-        self._spec = get_spec(model_id)
+        # On a large GPU the big models serve more slots (serving_spec).
+        self._spec = serving_spec(get_spec(model_id), detected_cuda_vram_gb())
         self._model_id = model_id
         self._last_error = None
         self._last_progress = {}
@@ -978,11 +984,22 @@ class VlmClient:
         image_path: Path,
         *,
         timeout: float = 60.0,
+        image_max_edge: Optional[int] = None,
     ) -> list[str]:
-        """Tag a single image (see ``_generate_tags_impl``)."""
+        """Tag a single image (see ``_generate_tags_impl``). The image is
+        sent with its longest side at most ``image_max_edge`` px
+        (``_IMAGE_MAX_EDGE`` when None)."""
         return await self._resident_request(
-            lambda: self._generate_tags_impl(image_path, timeout=timeout)
+            lambda: self._generate_tags_impl(
+                image_path, timeout=timeout, image_max_edge=image_max_edge
+            )
         )
+
+    @property
+    def parallel_slots(self) -> Optional[int]:
+        """The slots the running (or last spawned) server serves, or None
+        before the first spawn."""
+        return self._spec.parallel_slots if self._spec is not None else None
 
     async def generate_text(
         self,
@@ -1058,6 +1075,7 @@ class VlmClient:
         image_path: Path,
         *,
         timeout: float = 60.0,
+        image_max_edge: Optional[int] = None,
     ) -> list[str]:
         """Tag a single image. Returns a normalized, deduped tag list.
 
@@ -1085,7 +1103,9 @@ class VlmClient:
             logger.debug("skipping non-image %s", image_path)
             return []
 
-        image_b64 = await asyncio.to_thread(self._encode_image_b64, image_path)
+        image_b64 = await asyncio.to_thread(
+            self._encode_image_b64, image_path, image_max_edge
+        )
         body = {
             "messages": [
                 {"role": "system", "content": TAGGING_SYSTEM_PROMPT},
@@ -1384,11 +1404,12 @@ class VlmClient:
         return path.suffix.lower() in cls._SUPPORTED_IMAGE_EXTS
 
     @classmethod
-    def _encode_image_b64(cls, path: Path) -> str:
+    def _encode_image_b64(cls, path: Path, max_edge: Optional[int] = None) -> str:
         """Resize + base64-encode an image for inline submission to llama-server.
 
         Reads with Pillow (so HEIC/AVIF/WebP all work via the project's
-        existing decoders), downscales to ``_IMAGE_MAX_EDGE``, and re-encodes
+        existing decoders), downscales to ``max_edge`` (``_IMAGE_MAX_EDGE``
+        when None), and re-encodes
         as JPEG. Animated/multi-frame inputs collapse to the first frame.
         """
         import base64
@@ -1401,9 +1422,10 @@ class VlmClient:
             if im.mode not in ("RGB", "L"):
                 im = im.convert("RGB")
             w, h = im.size
-            max_edge = max(w, h)
-            if max_edge > cls._IMAGE_MAX_EDGE:
-                scale = cls._IMAGE_MAX_EDGE / max_edge
+            limit = max_edge or cls._IMAGE_MAX_EDGE
+            longest = max(w, h)
+            if longest > limit:
+                scale = limit / longest
                 im = im.resize(
                     (int(w * scale), int(h * scale)), Image.Resampling.LANCZOS
                 )

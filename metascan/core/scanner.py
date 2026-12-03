@@ -1,5 +1,6 @@
 from pathlib import Path
-from typing import Dict, List, Optional, Callable, Tuple, Any
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
+from typing import Dict, List, Optional, Callable, Set, Tuple, Any
 from queue import Queue
 from threading import Thread
 import logging
@@ -32,6 +33,14 @@ except ImportError:
     HAS_FFMPEG_PYTHON = False
 
 logger = logging.getLogger(__name__)
+
+# Files a folder scan ingests at a time (Scanner.scan_directory). A file's
+# ingest is mostly waiting on the disk and on the ExifTool / ffprobe /
+# ffmpeg processes it starts (measured: ~185 / 50 / 80 ms each to start on
+# Windows), so a handful of threads overlap it without loading the CPU.
+SCAN_INGEST_WORKERS = 8
+# Files handed out ahead per worker.
+SCAN_IN_FLIGHT_PER_WORKER = 2
 
 
 def _photo_exposure_to_media(src: PhotoExifExposure) -> "MediaPhotoExposure":
@@ -78,7 +87,18 @@ class Scanner:
         recursive: bool = True,
         progress_callback: Optional[Callable] = None,
         full_scan: bool = False,
+        ingest_workers: Optional[int] = None,
     ) -> int:
+        """Ingest the folder's media files (only those not in the database
+        unless ``full_scan``) and return how many were saved.
+
+        ``ingest_workers`` files are ingested at a time (default
+        ``SCAN_INGEST_WORKERS``; 1 is one after another). Most of a file's
+        ingest is waiting -- on the disk, and on the ExifTool / ffprobe /
+        ffmpeg processes it starts -- so threads overlap it.
+        ``progress_callback(current, total, path)`` is called, on this
+        thread, before each file is handed out; False stops handing out
+        files, and the ones already started finish."""
         dir_path = Path(directory)
         if not dir_path.exists():
             raise ValueError(f"Directory does not exist: {directory}")
@@ -99,27 +119,74 @@ class Scanner:
                 )
 
         total_files = len(media_files)
-        processed_count = 0
 
         logger.info(f"Processing {total_files} new/updated media files in {directory}")
 
-        for i, file_path in enumerate(media_files):
-            try:
-                # Progress callback and cancellation check
-                if progress_callback:
-                    should_continue = progress_callback(i + 1, total_files, file_path)
-                    if should_continue is False:
-                        logger.info("Scanning cancelled by user")
-                        break
-
-                if self.ingest_file(file_path) is not None:
-                    processed_count += 1
-
-            except Exception as e:
-                logger.error(f"Failed to process {file_path}: {e}")
+        processed_count = self._ingest_files(
+            media_files, progress_callback, ingest_workers
+        )
 
         logger.info(f"Successfully processed {processed_count} new/updated media files")
         return processed_count
+
+    def _ingest_files(
+        self,
+        media_files: List[Path],
+        progress_callback: Optional[Callable],
+        workers: Optional[int],
+    ) -> int:
+        """``ingest_file`` over ``media_files``, ``workers`` at a time; the
+        number saved. A file that raises is logged and skipped."""
+        total = len(media_files)
+        n_workers = max(1, min(workers or SCAN_INGEST_WORKERS, total or 1))
+
+        def one(file_path: Path) -> bool:
+            try:
+                return self.ingest_file(file_path) is not None
+            except Exception as e:
+                logger.error(f"Failed to process {file_path}: {e}")
+                return False
+
+        def go_on(i: int, file_path: Path) -> bool:
+            if progress_callback is None:
+                return True
+            try:
+                if progress_callback(i + 1, total, file_path) is False:
+                    logger.info("Scanning cancelled by user")
+                    return False
+            except Exception as e:
+                logger.error(f"Failed to process {file_path}: {e}")
+            return True
+
+        processed = 0
+        if n_workers == 1:
+            for i, file_path in enumerate(media_files):
+                if not go_on(i, file_path):
+                    break
+                processed += one(file_path)
+            return processed
+
+        # At most a few files per worker handed out ahead: a cancel stops
+        # soon, and the progress shown stays close to the work done.
+        max_in_flight = n_workers * SCAN_IN_FLIGHT_PER_WORKER
+        in_flight: "Set[Future[bool]]" = set()
+        with ThreadPoolExecutor(
+            max_workers=n_workers, thread_name_prefix="scan-ingest"
+        ) as pool:
+            try:
+                for i, file_path in enumerate(media_files):
+                    while len(in_flight) >= max_in_flight:
+                        finished, in_flight = wait(
+                            in_flight, return_when=FIRST_COMPLETED
+                        )
+                        processed += sum(f.result() for f in finished)
+                    if not go_on(i, file_path):
+                        break
+                    in_flight.add(pool.submit(one, file_path))
+            finally:
+                for future in in_flight:
+                    processed += future.result()
+        return processed
 
     def ingest_file(self, file_path: Path) -> Optional[Media]:
         """Process, persist, hash, and thumbnail one media file.

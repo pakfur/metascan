@@ -152,7 +152,10 @@ async def tag_one(body: TagRequest) -> Dict[str, List[str]]:
     else:
         await client.ensure_started(client.model_id)
 
-    tags: List[str] = await client.generate_tags(p)
+    from backend.config import get_tag_image_max_edge, load_app_config
+
+    edge = get_tag_image_max_edge(await asyncio.to_thread(load_app_config))
+    tags: List[str] = await client.generate_tags(p, image_max_edge=edge)
 
     db = get_db()
     try:

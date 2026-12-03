@@ -25,6 +25,7 @@ from metascan.core.faiss_renames import apply_pending_renames
 from metascan.core.media import Media
 from metascan.utils.path_utils import to_posix_path
 from metascan.workers import embedding_worker as ew
+from tests._fake_clip_batching import PerFileBatching
 
 DIM = 32
 MODEL = "small"
@@ -389,7 +390,7 @@ def test_the_worker_applies_renames_at_its_start_without_re_embedding(env, monke
     queue.mkdir()
     calls: List[str] = []
 
-    class FakeClip:
+    class FakeClip(PerFileBatching):
         def __init__(self, model_key=MODEL, device="auto") -> None:
             self.model_config = {"name": "fake", "pretrained": "fake"}
 
@@ -491,7 +492,7 @@ def _worker_env(env, monkeypatch, on_embed=None):
     queue = env["lib"] / "queue"
     queue.mkdir(exist_ok=True)
 
-    class FakeClip:
+    class FakeClip(PerFileBatching):
         def __init__(self, model_key=MODEL, device="auto") -> None:
             self.model_config = {"name": "fake", "pretrained": "fake"}
 

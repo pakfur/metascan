@@ -35,6 +35,7 @@ from backend.services.scan_dispatch import preferred_vlm_model_id
 from backend.services.vlm_tag_pump import VlmTagPump
 from metascan.core.hardware import detect_hardware
 from metascan.core.vlm_models import REGISTRY as VLM_REGISTRY
+from metascan.core.vlm_models import detected_cuda_vram_gb, serving_spec
 from metascan.core.vlm_select import vlm_model_installed
 
 logger = logging.getLogger(__name__)
@@ -50,6 +51,18 @@ _PHASE_CLIP_ONLY = "clip_only"
 
 # (general client, its ``_explicit_stops``) as captured when a scan started.
 ScanStops = Optional[Tuple[Any, int]]
+
+
+def _tag_image_max_edge() -> Optional[int]:
+    """The owner's tag image size; None (the client's default) when the
+    config can't be read."""
+    try:
+        from backend.config import get_tag_image_max_edge, load_app_config
+
+        return get_tag_image_max_edge(load_app_config())
+    except Exception:
+        logger.exception("Could not read models.tag_image_max_edge")
+        return None
 
 
 class TaggingProcess:
@@ -354,12 +367,19 @@ class TaggingProcess:
                 since: Optional[int] = scan_stops[1]
             else:
                 since = self._stops(client)
+            # One lane per slot the server will serve (more on a large GPU).
+            slots = (
+                serving_spec(spec, detected_cuda_vram_gb()).parallel_slots
+                if spec is not None
+                else 2
+            )
             pump = VlmTagPump(
                 client=client,
                 db=self._get_db(),
                 model_id=mid,
-                concurrency=spec.parallel_slots if spec is not None else 2,
+                concurrency=slots,
                 unless_stopped_since=since,
+                image_max_edge=await asyncio.to_thread(_tag_image_max_edge),
             )
             self._pump = pump
             if self._suspended():
