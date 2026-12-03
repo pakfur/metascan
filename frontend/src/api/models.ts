@@ -91,6 +91,21 @@ export function setPreload(id: string, enabled: boolean): Promise<{ preload_at_s
   return post('/models/preload', { id, enabled })
 }
 
+export interface TagImageSize {
+  max_edge: number
+  choices: number[]
+  default: number
+}
+
+/** Longest side (px) of an image sent to the VLM for tagging. */
+export function fetchTagImageSize(): Promise<TagImageSize> {
+  return get<TagImageSize>('/models/tag-image-size')
+}
+
+export function setTagImageSize(maxEdge: number): Promise<TagImageSize> {
+  return post<TagImageSize>('/models/tag-image-size', { max_edge: maxEdge })
+}
+
 export function fetchHfTokenStatus(): Promise<{ set: boolean }> {
   return get('/models/hf-token')
 }

@@ -61,12 +61,16 @@ class VlmTagPump:
         model_id: str,
         concurrency: int = 2,
         unless_stopped_since: Optional[int] = None,
+        image_max_edge: Optional[int] = None,
     ) -> None:
         """``unless_stopped_since``: the client's ``_explicit_stops`` when
         the work was requested (scan start). A drain is a background
         re-ensure: if an explicit unload (ComfyUI render, /unload) landed
         since, it must not bring the VLM back -- the batch stays queued."""
         self._unless_stopped_since = unless_stopped_since
+        # The owner's tag image size (``models.tag_image_max_edge``); None
+        # leaves the client's default.
+        self._image_max_edge = image_max_edge
         self._client = client
         self._db = db
         self._model_id = model_id
@@ -149,7 +153,13 @@ class VlmTagPump:
                     return
                 attempted.add(p)
                 try:
-                    tags = await self._client.generate_tags(to_native_path_object(p))
+                    path = to_native_path_object(p)
+                    if self._image_max_edge is None:
+                        tags = await self._client.generate_tags(path)
+                    else:
+                        tags = await self._client.generate_tags(
+                            path, image_max_edge=self._image_max_edge
+                        )
                     if not tags and _client_unavailable(self._client):
                         # generate_tags answers [] for a request that died
                         # with the server: keep the row.

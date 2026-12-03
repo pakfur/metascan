@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useModelsStore } from '../../stores/models'
-import type { ModelGroup, ModelRow } from '../../api/models'
+import type { ModelGroup, ModelRow, TagImageSize } from '../../api/models'
+import { fetchTagImageSize, setTagImageSize } from '../../api/models'
 import { TIER_COLOR, TIER_LABEL } from '../../types/hardware'
 import { startRetag } from '../../api/vlm'
 import { useTrainingStore, trainingErrorText } from '../../stores/training'
@@ -16,7 +17,24 @@ const hfBusy = ref(false)
 
 const loading = ref(true)
 
+// Smaller images tag faster (less prefill per image) and may miss fine detail.
+const tagImageSize = ref<TagImageSize | null>(null)
+const tagImageSizeError = ref<string | null>(null)
+
+async function onTagImageSizeChange(ev: Event) {
+  const value = Number((ev.target as HTMLSelectElement).value)
+  tagImageSizeError.value = null
+  try {
+    tagImageSize.value = await setTagImageSize(value)
+  } catch (e) {
+    tagImageSizeError.value = e instanceof Error ? e.message : String(e)
+  }
+}
+
 onMounted(async () => {
+  fetchTagImageSize()
+    .then((v) => { tagImageSize.value = v })
+    .catch(() => { tagImageSize.value = null })
   try {
     await models.loadStatus()
   } finally {
@@ -391,6 +409,21 @@ async function onRetagLibrary() {
           </select>
           <span class="role-state" :class="`role-state-${roleStateLabel('general')}`" data-testid="role-general-state">{{ roleStateLabel('general') }}</span>
         </label>
+        <label v-if="tagImageSize" class="role-row">
+          <span class="role-label">Tag image size</span>
+          <select
+            class="role-select"
+            data-testid="tag-image-size"
+            :value="tagImageSize.max_edge"
+            @change="onTagImageSizeChange"
+          >
+            <option v-for="c in tagImageSize.choices" :key="c" :value="c">
+              {{ c }} px{{ c === tagImageSize.default ? ' (default)' : '' }}
+            </option>
+          </select>
+        </label>
+        <div v-if="tagImageSize" class="muted role-hint">Longest side of each image the tagger sees. Smaller tags faster but may miss fine detail.</div>
+        <div v-if="tagImageSizeError" class="err-text" data-testid="tag-image-size-error">{{ tagImageSizeError }}</div>
         <div v-if="vlmRoles?.shared" class="muted role-hint">Sharing one model</div>
         <div v-for="n in vlmRoles?.notes ?? []" :key="n" class="muted role-hint" data-testid="role-note">{{ n }}</div>
         <div v-if="models.vlmRolesError" class="err-text" data-testid="role-error">{{ models.vlmRolesError }}</div>

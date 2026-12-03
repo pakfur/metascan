@@ -206,7 +206,14 @@ the root CLAUDE.md still applies.
   resize previously blew past the 8K context budget on 2K SDXL renders
   (`HTTP 400 the request exceeds the available context size`). Tagging
   doesn't need fine-print readability — bumping the cap only makes sense
-  alongside a `--ctx-size` bump in `_build_command`.
+  alongside a `--ctx-size` bump in `_build_command`. The background tagger
+  and `POST /api/vlm/tag` send a smaller size when the owner picks one:
+  `models.tag_image_max_edge` (`get_tag_image_max_edge`, one of
+  `TAG_IMAGE_MAX_EDGES` = 512 … 1024, default 1024; anything else reads as
+  the default), passed as `generate_tags(path, image_max_edge=...)`; Config →
+  Models "Tag image size", `GET` / `POST /api/models/tag-image-size` (422
+  `invalid_tag_image_size`). Measured on an RTX 5090: 512 px roughly doubles
+  tagging throughput (most of a request is image prefill).
 - **GBNF grammar gotcha.** `\-` is not a valid GBNF escape; bad
   grammars crash `llama-server` with SIGSEGV inside
   `llama_grammar_init_impl`, triggering an infinite respawn loop on every
@@ -286,9 +293,15 @@ the root CLAUDE.md still applies.
   serializes concurrent tagging tasks and triggers the `heartbeat:
   event loop stalled` warnings.
 - **Per-request VLM concurrency must match `parallel_slots`.** The
-  pipeline uses a `Semaphore(spec.parallel_slots)` keyed off the
-  registry entry for the active model id (`REGISTRY[mid].parallel_slots`).
-  Going below it leaves GPU slots idle in `llama-server`'s
+  tag pump runs one lane per slot (`concurrency`), keyed off the
+  spec the server was started with: `serving_spec(REGISTRY[mid],
+  detected_cuda_vram_gb())`. On a CUDA GPU with >= `LARGE_VRAM_GB` (30) the
+  models with `large_vram_slots` (30B-A3B and 27B: 8) get that many slots,
+  `ctx_size` grown so each slot keeps its context and `approx_vram_gb` raised
+  by `large_vram_extra_gb` (measured: +1.6 / +4.6 GB; +28-34 % img/s);
+  `VlmClient.start`, the Tagging process and `VlmRoles.co_resident` (CUDA VRAM
+  only, `cuda_vram_gb`) all use it. Other `parallel_slots` readers (T2I,
+  storyboard) keep the registry value. Going below it leaves GPU slots idle in `llama-server`'s
   `--parallel`; going above it forces the server to queue requests and
   removes the overlap benefit.
 - **LoRA adapter serving (prompt-writer adapters).** `VlmClient(lora_paths=...)`

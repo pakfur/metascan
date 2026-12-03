@@ -143,6 +143,25 @@ def get_models_config(config: dict) -> dict:
     }
 
 
+def get_tag_image_max_edge(config: dict) -> int:
+    """``models.tag_image_max_edge``: the longest side (px) of an image sent
+    to the VLM for tagging, one of ``TAG_IMAGE_MAX_EDGES``; the default
+    when unset or not one of them."""
+    from metascan.core.vlm_models import (
+        TAG_IMAGE_MAX_EDGE_DEFAULT,
+        TAG_IMAGE_MAX_EDGES,
+    )
+
+    raw = (config.get("models", {}) or {}).get("tag_image_max_edge")
+    if (
+        isinstance(raw, int)
+        and not isinstance(raw, bool)
+        and raw in TAG_IMAGE_MAX_EDGES
+    ):
+        return raw
+    return TAG_IMAGE_MAX_EDGE_DEFAULT
+
+
 def get_vlm_roles_config(config: dict) -> dict:
     """Return the configured VLM role models, ``None`` where unset.
 

@@ -57,6 +57,7 @@ from metascan.core.vlm_client import is_background_vlm_work
 from metascan.core.writer_adapters import AdapterFile
 from metascan.core.vlm_models import (
     REGISTRY,
+    serving_spec,
     WRITER_DEFAULT_MODEL,
     writer_allowed,
     writer_missing_hint,
@@ -227,6 +228,7 @@ class VlmRoles:
         save_model: Optional[Callable[[Role, str], None]] = None,
         installed: Optional[Callable[[str], bool]] = None,
         vram_gb: Optional[float] = None,
+        cuda_vram_gb: Optional[float] = None,
         idle_timeout_s: float = IDLE_TIMEOUT_S,
         swap_grace_s: float = SWAP_GRACE_S,
         load_timeout_s: float = LOAD_TIMEOUT_S,
@@ -245,6 +247,9 @@ class VlmRoles:
         self._save = save_model
         self._installed: Callable[[str], bool] = installed or (lambda _mid: True)
         self._vram_gb = vram_gb
+        # CUDA VRAM alone decides how many slots a model is served with
+        # (VlmClient: serving_spec), so its VRAM as served here.
+        self._cuda_vram_gb = cuda_vram_gb
         self._idle_timeout_s = idle_timeout_s
         self._swap_grace_s = swap_grace_s
         self._load_timeout_s = load_timeout_s
@@ -305,10 +310,14 @@ class VlmRoles:
             general = _general_default()
 
         vram: Optional[float] = None
+        cuda_vram: Optional[float] = None
         try:
             from metascan.core.hardware import detect_hardware
 
-            vram = vram_budget_gb(detect_hardware())
+            report = detect_hardware()
+            vram = vram_budget_gb(report)
+            cuda = getattr(report, "cuda", None)
+            cuda_vram = float(cuda.vram_gb) if cuda is not None else None
         except Exception:
             logger.exception("Could not read the VRAM budget for the VLM roles")
 
@@ -319,6 +328,7 @@ class VlmRoles:
             save_model=save_model,
             installed=vlm_model_installed,
             vram_gb=vram,
+            cuda_vram_gb=cuda_vram,
             adapter_source=adapter_source,
         )
 
@@ -365,7 +375,12 @@ class VlmRoles:
             return True
         if self._vram_gb is None:
             return False
-        need = REGISTRY[writer].approx_vram_gb + REGISTRY[general].approx_vram_gb
+        # As served here: a large GPU gives the big models more slots, and
+        # their VRAM with them (serving_spec).
+        need = (
+            serving_spec(REGISTRY[writer], self._cuda_vram_gb).approx_vram_gb
+            + serving_spec(REGISTRY[general], self._cuda_vram_gb).approx_vram_gb
+        )
         return need <= self._vram_gb - VRAM_HEADROOM_GB
 
     def distinct_clients(self) -> List[Any]:

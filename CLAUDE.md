@@ -196,7 +196,8 @@ Defaults to OpenFreeMap liberty if absent. Override to point MapLibre GL at any 
     "huggingface_token": "",                 // masked in UI; injected as HF_TOKEN env for subprocesses
     "writer_train_repo": "",                 // optional: HF repo for the writer LoRA training weights (default: the 8B writer's `hf_train_repo`)
     "llama_cpp_dir": "",                     // optional: your llama.cpp checkout (LoRA converter); unset = data/llama.cpp, downloadable
-    "writer_train_python": ""                // optional: interpreter for the training worker; unset = the server's own Python
+    "writer_train_python": "",               // optional: interpreter for the training worker; unset = the server's own Python
+    "tag_image_max_edge": 1024               // longest side (px) of an image sent for tagging: 512, 640, 768, 896 or 1024
   }
 }
 ```
