@@ -11,11 +11,14 @@ before registration so the main process stays alive.
 
 from __future__ import annotations
 
+import io
 import logging
 import subprocess
 import sys
 import textwrap
 from functools import lru_cache
+from pathlib import Path
+from typing import Tuple
 
 logger = logging.getLogger(__name__)
 
@@ -142,3 +145,46 @@ def register_heif_opener() -> None:
     _register()
     _REGISTERED = True
     logger.debug("pillow-heif registered.")
+
+
+# Browsers other than Safari cannot show HEIC/HEIF in an <img>, so the
+# full-size stream converts these files (``browser_image``).
+HEIF_EXTENSIONS = frozenset({".heic", ".heif"})
+
+# Quality of the JPEG a HEIC/HEIF file is served as: close to the source.
+BROWSER_JPEG_QUALITY = 92
+
+
+def is_heif_path(path: str | Path) -> bool:
+    """True for a file the browser cannot display as is (HEIC/HEIF)."""
+    return Path(path).suffix.lower() in HEIF_EXTENSIONS
+
+
+def browser_image(path: str | Path) -> Tuple[bytes, str]:
+    """Decode a HEIC/HEIF file into bytes a browser can show.
+
+    Returns ``(data, media_type)``: a JPEG, or a PNG when the image has
+    transparency. The EXIF orientation is applied (as the thumbnail does)
+    and the ICC profile kept, so colours match the original (iPhone photos
+    are Display P3). EXIF is not copied: the pixels are already upright.
+
+    Raises whatever Pillow raises for a file it cannot decode, including
+    when HEIF support is unavailable (the decode probe failed).
+    """
+    from PIL import Image, ImageOps
+
+    register_heif_opener()
+    with Image.open(path) as raw:
+        img = ImageOps.exif_transpose(raw)
+        icc = raw.info.get("icc_profile")
+        has_alpha = img.mode in ("RGBA", "LA", "PA") or (
+            img.mode == "P" and "transparency" in img.info
+        )
+        out = io.BytesIO()
+        if has_alpha:
+            img.convert("RGBA").save(out, "PNG", icc_profile=icc)
+            return out.getvalue(), "image/png"
+        img.convert("RGB").save(
+            out, "JPEG", quality=BROWSER_JPEG_QUALITY, icc_profile=icc
+        )
+        return out.getvalue(), "image/jpeg"
