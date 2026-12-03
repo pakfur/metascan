@@ -3,8 +3,10 @@
 import asyncio
 import logging
 import mimetypes
+import threading
+from collections import OrderedDict
 from pathlib import Path
-from typing import Dict, Optional
+from typing import Dict, Optional, Tuple
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, Response, StreamingResponse
@@ -12,6 +14,7 @@ from fastapi.responses import FileResponse, Response, StreamingResponse
 from backend.dependencies import get_db, get_thumbnail_cache
 from backend.services.media_service import MediaService
 from metascan.core.scorecard_blind import blind_media_detail
+from metascan.utils.heic import browser_image, is_heif_path
 
 logger = logging.getLogger(__name__)
 
@@ -131,12 +134,79 @@ def _not_modified(request: Request, headers: Dict[str, str]) -> Optional[Respons
     return None
 
 
+# Recent HEIC/HEIF conversions, keyed by (path, mtime_ns, size): the viewer
+# and its neighbours ask for the same file more than once. Bounded by bytes.
+CONVERTED_CACHE_BYTES = 64 * 1024 * 1024
+_converted: "OrderedDict[Tuple[str, int, int], Tuple[bytes, str]]" = OrderedDict()
+_converted_bytes = 0
+_converted_lock = threading.Lock()
+
+
+def _browser_image_cached(path: Path, mtime_ns: int, size: int) -> Tuple[bytes, str]:
+    global _converted_bytes
+    key = (str(path), mtime_ns, size)
+    with _converted_lock:
+        hit = _converted.get(key)
+        if hit is not None:
+            _converted.move_to_end(key)
+            return hit
+    result = browser_image(path)
+    with _converted_lock:
+        if key not in _converted and len(result[0]) <= CONVERTED_CACHE_BYTES:
+            _converted[key] = result
+            _converted_bytes += len(result[0])
+            while _converted_bytes > CONVERTED_CACHE_BYTES:
+                _, (data, _type) = _converted.popitem(last=False)
+                _converted_bytes -= len(data)
+    return result
+
+
+async def _converted_response(path: Path, request: Request) -> Optional[Response]:
+    """A HEIC/HEIF file as a JPEG (or PNG) a browser can show.
+
+    Chrome, Edge and Firefox cannot decode ``image/heic`` in an ``<img>``:
+    sent as is, the viewer shows a broken image while the grid's JPEG
+    thumbnail looks fine. The ETag differs from the raw file's, so a
+    browser holding the old HEIC bytes revalidates to the new image rather
+    than a 304. A Range request gets the whole image (a 200 is a valid
+    answer to one). None when the file can't be converted: the caller
+    serves it as is (Safari still shows it).
+    """
+    st = path.stat()
+    headers = {
+        "Cache-Control": "no-cache",
+        "ETag": f'"browser-1-{st.st_mtime_ns:x}-{st.st_size:x}"',
+    }
+    unchanged = _not_modified(request, headers)
+    if unchanged is not None:
+        return unchanged
+    try:
+        data, media_type = await asyncio.to_thread(
+            _browser_image_cached, path, st.st_mtime_ns, st.st_size
+        )
+    except Exception as exc:
+        logger.warning(
+            "Could not convert %s for the browser (%s); serving it as is",
+            path.name,
+            type(exc).__name__,
+        )
+        return None
+    return Response(content=data, media_type=media_type, headers=headers)
+
+
 @router.get("/stream/{file_path:path}")
 async def stream_file(file_path: str, request: Request):
-    """Serve a media file with HTTP Range support for streaming."""
+    """Serve a media file with HTTP Range support for streaming.
+
+    HEIC/HEIF images are served converted (``_converted_response``)."""
     path = Path(file_path)
     if not path.exists():
         raise HTTPException(status_code=404, detail="File not found")
+
+    if is_heif_path(path):
+        converted = await _converted_response(path, request)
+        if converted is not None:
+            return converted
 
     file_size = path.stat().st_size
     content_type = mimetypes.guess_type(str(path))[0] or "application/octet-stream"
