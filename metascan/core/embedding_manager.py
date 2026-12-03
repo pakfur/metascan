@@ -51,6 +51,10 @@ CLIP_MODELS: Dict[str, Dict[str, Any]] = {
 # instead of paying a kernel launch round trip per image.
 ENCODE_BATCH_FRAMES: Dict[str, int] = {"cuda": 64, "mps": 32, "cpu": 16}
 
+# Pillow's resize shrinks by a whole factor (box reduction) until within this
+# factor of the target, then resamples with Lanczos.
+DOWNSIZE_REDUCING_GAP = 3.0
+
 
 @dataclass
 class PreparedMedia:
@@ -62,6 +66,9 @@ class PreparedMedia:
     path: str
     frames: List[Any] = field(default_factory=list)
     phash: Optional[str] = None
+    # (logging level, message) for the caller to log: a decode process has
+    # no log file of its own.
+    notes: List[Tuple[int, str]] = field(default_factory=list)
 
 
 # Heavy imports loaded lazily
@@ -88,6 +95,234 @@ def _ensure_heavy_imports() -> None:
     _imagehash = imagehash
     _faiss = faiss
     _heavy_imports_done = True
+
+
+def _ensure_imagehash() -> None:
+    """Import imagehash alone (a decode process needs no CLIP or FAISS)."""
+    global _imagehash
+    if _imagehash is None:
+        import imagehash
+
+        _imagehash = imagehash
+
+
+def _note(notes: Optional[List[Tuple[int, str]]], level: int, message: str) -> None:
+    """A message for the caller to log (``notes`` given: a decode process
+    has no log file of its own), or logged here."""
+    if notes is None:
+        logger.log(level, message)
+    else:
+        notes.append((level, message))
+
+
+def downsize(image: Image.Image, max_size: int = 512) -> Image.Image:
+    """``image`` with its longest side at most ``max_size``.
+
+    CLIP preprocesses to 224x224 anyway, so there's no quality benefit to
+    keeping a 4096x4096 image. ``reducing_gap`` lets Pillow shrink by a
+    whole factor first (a cheap box reduction), then resample the rest
+    with Lanczos: much faster, and visually the same at CLIP's size.
+    """
+    w, h = image.size
+    if max(w, h) > max_size:
+        scale = max_size / max(w, h)
+        image = image.resize(
+            (int(w * scale), int(h * scale)),
+            Image.Resampling.LANCZOS,
+            reducing_gap=DOWNSIZE_REDUCING_GAP,
+        )
+    return image
+
+
+def probe_video(
+    video_path: str, notes: Optional[List[Tuple[int, str]]] = None
+) -> Optional[Tuple[int, int, float]]:
+    """``(width, height, duration)`` of a video's first video stream
+    (duration 0 when unknown), or None when it has none or ffprobe fails."""
+    from metascan.utils.ffmpeg_utils import probe_with_timeout
+
+    probe = probe_with_timeout(video_path)
+    if not probe:
+        _note(notes, logging.WARNING, f"ffprobe failed for {video_path}")
+        return None
+    video_stream = next(
+        (s for s in probe["streams"] if s["codec_type"] == "video"), None
+    )
+    if not video_stream:
+        _note(notes, logging.WARNING, f"No video stream found in {video_path}")
+        return None
+    duration = float(video_stream.get("duration", 0))
+    if duration <= 0:
+        # Try container-level duration
+        duration = float(probe.get("format", {}).get("duration", 0))
+    width = int(video_stream.get("width", 224))
+    height = int(video_stream.get("height", 224))
+    return width, height, duration
+
+
+def extract_frame(
+    video_path: str,
+    ts: float,
+    width: int,
+    height: int,
+    notes: Optional[List[Tuple[int, str]]] = None,
+) -> Optional[np.ndarray]:
+    """The RGB frame at ``ts`` seconds, or None."""
+    from metascan.utils.ffmpeg_utils import extract_frame_with_timeout
+
+    out = extract_frame_with_timeout(video_path, ts, width, height)
+    if not out:
+        _note(
+            notes,
+            logging.DEBUG,
+            f"Frame extraction returned no data at {ts:.1f}s for {video_path}",
+        )
+        return None
+    try:
+        return np.frombuffer(out, np.uint8).reshape(height, width, 3)
+    except ValueError as e:
+        _note(notes, logging.DEBUG, f"Frame reshape failed at {ts}s: {e}")
+        return None
+
+
+def keyframes(
+    video_path: str,
+    num_frames: int,
+    width: int,
+    height: int,
+    duration: float,
+    first: Optional[np.ndarray] = None,
+    notes: Optional[List[Tuple[int, str]]] = None,
+) -> List[np.ndarray]:
+    """Evenly-spaced keyframes; just the first frame when the duration is
+    unknown (``first``, when the caller already has it)."""
+    if duration <= 0:
+        if first is not None:
+            return [first]
+        timestamps = [0.0]
+    else:
+        timestamps = [duration * i / (num_frames + 1) for i in range(1, num_frames + 1)]
+    frames: List[np.ndarray] = []
+    for ts in timestamps:
+        frame = extract_frame(video_path, ts, width, height, notes)
+        if frame is not None:
+            frames.append(frame)
+    return frames
+
+
+class MediaPreparer:
+    """The CPU half of an embedding: decode a file once, take its pHash and
+    preprocess its CLIP frames into numpy arrays. Holds only the CLIP
+    preprocessing transform (no model), so it pickles: a decode process
+    gets one through its pool's initializer. Never logs: what went wrong
+    travels in ``PreparedMedia.notes`` for the caller to log.
+
+    ``half``: frames as float16 -- lossless where the model runs under fp16
+    autocast (CUDA, MPS) and half the bytes between processes."""
+
+    def __init__(self, preprocess: Any, half: bool = False) -> None:
+        self.preprocess = preprocess
+        self.half = half
+
+    def _frame(self, image: Image.Image) -> np.ndarray:
+        array: np.ndarray = self.preprocess(image).numpy()
+        return array.astype(np.float16) if self.half else array
+
+    def prepare_image(self, image_path: str, want_phash: bool = False) -> PreparedMedia:
+        """Decode the file once, take its pHash from the full-size image
+        (exactly what ``EmbeddingManager.compute_phash`` gives, since move
+        detection compares pHashes for equality), then downsize and
+        preprocess it. A file that cannot be read gives no frames."""
+        prepared = PreparedMedia(path=image_path)
+        notes = prepared.notes
+        try:
+            with Image.open(image_path) as raw:
+                image = ImageOps.exif_transpose(raw).convert("RGB")
+        except Exception as e:
+            _note(
+                notes,
+                logging.ERROR,
+                f"Failed to compute image embedding for {image_path}: {e}",
+            )
+            return prepared
+        if want_phash:
+            try:
+                _ensure_imagehash()
+                assert _imagehash is not None
+                prepared.phash = str(_imagehash.phash(image))
+            except Exception as e:
+                _note(
+                    notes,
+                    logging.ERROR,
+                    f"Failed to compute pHash for {image_path}: {e}",
+                )
+        try:
+            prepared.frames = [self._frame(downsize(image))]
+        except Exception as e:
+            _note(
+                notes,
+                logging.ERROR,
+                f"Failed to compute image embedding for {image_path}: {e}",
+            )
+        return prepared
+
+    def prepare_video(
+        self, video_path: str, num_keyframes: int = 4, want_phash: bool = False
+    ) -> PreparedMedia:
+        """One ffprobe for the keyframes and the pHash (the first frame, as
+        ``EmbeddingManager.compute_video_phash``), the keyframes
+        preprocessed. A video that cannot be read gives no frames."""
+        prepared = PreparedMedia(path=video_path)
+        notes = prepared.notes
+        try:
+            probe = probe_video(video_path, notes)
+            if probe is None:
+                _note(
+                    notes, logging.WARNING, f"No keyframes extracted from {video_path}"
+                )
+                return prepared
+            width, height, duration = probe
+
+            first: Optional[np.ndarray] = None
+            if want_phash:
+                first = extract_frame(video_path, 0.0, width, height, notes)
+                if first is not None:
+                    try:
+                        _ensure_imagehash()
+                        assert _imagehash is not None
+                        prepared.phash = str(_imagehash.phash(Image.fromarray(first)))
+                    except Exception as e:
+                        _note(
+                            notes,
+                            logging.ERROR,
+                            f"Failed to compute video pHash for {video_path}: {e}",
+                        )
+
+            frames = keyframes(
+                video_path, num_keyframes, width, height, duration, first, notes
+            )
+            if not frames:
+                _note(
+                    notes, logging.WARNING, f"No keyframes extracted from {video_path}"
+                )
+                return prepared
+            prepared.frames = [
+                self._frame(Image.fromarray(frame).convert("RGB")) for frame in frames
+            ]
+        except Exception as e:
+            _note(
+                notes,
+                logging.ERROR,
+                f"Failed to compute video embedding for {video_path}: {e}",
+            )
+            prepared.frames = []
+        return prepared
+
+
+def log_notes(prepared: PreparedMedia, log: Optional[logging.Logger] = None) -> None:
+    """Log what a ``MediaPreparer`` noted, in the caller's process."""
+    for level, message in prepared.notes:
+        (log or logger).log(level, message)
 
 
 class EmbeddingManager:
@@ -311,26 +546,15 @@ class EmbeddingManager:
 
     @staticmethod
     def _downsize(image: Image.Image, max_size: int = 512) -> Image.Image:
-        """``image`` with its longest side at most ``max_size``.
-
-        CLIP preprocesses to 224x224 anyway, so there's no quality benefit
-        to keeping a 4096x4096 image. Downsizing first avoids excessive
-        RAM usage and speeds up preprocessing significantly on CPU.
-        """
-        w, h = image.size
-        if max(w, h) > max_size:
-            scale = max_size / max(w, h)
-            image = image.resize(
-                (int(w * scale), int(h * scale)), Image.Resampling.LANCZOS
-            )
-        return image
+        """``downsize``."""
+        return downsize(image, max_size)
 
     @staticmethod
     def _load_and_downsize(image_path: str, max_size: int = 512) -> Image.Image:
         """Load an image (EXIF orientation applied) and downsize it."""
         with Image.open(image_path) as raw:
             image = ImageOps.exif_transpose(raw).convert("RGB")
-        return EmbeddingManager._downsize(image, max_size)
+        return downsize(image, max_size)
 
     def _encode_batch_frames(self) -> int:
         """How many frames go to the model in one forward pass."""
@@ -340,79 +564,39 @@ class EmbeddingManager:
                 return size
         return ENCODE_BATCH_FRAMES["cpu"]
 
-    def prepare_image(self, image_path: str, want_phash: bool = False) -> PreparedMedia:
-        """The CPU half of an image's embedding: decode the file once, take
-        its pHash from the full-size image (exactly what ``compute_phash``
-        gives, since move detection compares pHashes for equality), then
-        downsize and preprocess it for CLIP.
+    def pin_cpu_threads_for_gpu(self) -> bool:
+        """With the model on a GPU, give torch's CPU ops one thread: the
+        decode threads each run a few small torch ops (preprocessing), and a
+        machine-wide intra-op pool behind every one of them made them fight
+        (8 decode threads, ViT-H on CUDA: 220 -> 268 img/s). A CPU model
+        keeps every thread. True when pinned."""
+        self._ensure_model_loaded()
+        if self._device in (None, "cpu"):
+            return False
+        assert _torch is not None
+        _torch.set_num_threads(1)
+        return True
 
-        Safe to call from several threads once the model is loaded. A file
-        that cannot be read gives no frames (logged), never an exception.
-        """
-        prepared = PreparedMedia(path=image_path)
-        try:
-            assert self._preprocess is not None, "load the model first"
-            with Image.open(image_path) as raw:
-                image = ImageOps.exif_transpose(raw).convert("RGB")
-        except Exception as e:
-            logger.error(f"Failed to compute image embedding for {image_path}: {e}")
-            return prepared
-        if want_phash:
-            try:
-                _ensure_heavy_imports()
-                assert _imagehash is not None
-                prepared.phash = str(_imagehash.phash(image))
-            except Exception as e:
-                logger.error(f"Failed to compute pHash for {image_path}: {e}")
-        try:
-            prepared.frames = [self._preprocess(self._downsize(image))]
-        except Exception as e:
-            logger.error(f"Failed to compute image embedding for {image_path}: {e}")
-        return prepared
+    def media_preparer(self) -> Optional[MediaPreparer]:
+        """The picklable CPU half for this model (loaded first): float16
+        frames where the model runs under autocast."""
+        self._ensure_model_loaded()
+        assert self._preprocess is not None
+        return MediaPreparer(self._preprocess, half=self._device != "cpu")
+
+    def prepare_image(self, image_path: str, want_phash: bool = False) -> PreparedMedia:
+        """``MediaPreparer.prepare_image`` (notes not logged)."""
+        preparer = self.media_preparer()
+        assert preparer is not None
+        return preparer.prepare_image(image_path, want_phash)
 
     def prepare_video(
         self, video_path: str, num_keyframes: int = 4, want_phash: bool = False
     ) -> PreparedMedia:
-        """The CPU half of a video's embedding: one ffprobe for the keyframes
-        and the pHash (its first frame, as ``compute_video_phash``), the
-        keyframes preprocessed for CLIP. Thread-safe once the model is
-        loaded; a video that cannot be read gives no frames (logged)."""
-        prepared = PreparedMedia(path=video_path)
-        try:
-            assert self._preprocess is not None, "load the model first"
-            probe = self._probe_video(video_path)
-            if probe is None:
-                logger.warning(f"No keyframes extracted from {video_path}")
-                return prepared
-            width, height, duration = probe
-
-            first: Optional[np.ndarray] = None
-            if want_phash:
-                first = self._extract_frame(video_path, 0.0, width, height)
-                if first is not None:
-                    try:
-                        _ensure_heavy_imports()
-                        assert _imagehash is not None
-                        prepared.phash = str(_imagehash.phash(Image.fromarray(first)))
-                    except Exception as e:
-                        logger.error(
-                            f"Failed to compute video pHash for {video_path}: {e}"
-                        )
-
-            frames = self._keyframes(
-                video_path, num_keyframes, width, height, duration, first
-            )
-            if not frames:
-                logger.warning(f"No keyframes extracted from {video_path}")
-                return prepared
-            prepared.frames = [
-                self._preprocess(Image.fromarray(frame).convert("RGB"))
-                for frame in frames
-            ]
-        except Exception as e:
-            logger.error(f"Failed to compute video embedding for {video_path}: {e}")
-            prepared.frames = []
-        return prepared
+        """``MediaPreparer.prepare_video`` (notes not logged)."""
+        preparer = self.media_preparer()
+        assert preparer is not None
+        return preparer.prepare_video(video_path, num_keyframes, want_phash)
 
     def encode_prepared(
         self, items: Sequence[PreparedMedia]
@@ -432,8 +616,8 @@ class EmbeddingManager:
         step = self._encode_batch_frames()
         chunks: List[np.ndarray] = []
         for start in range(0, len(flat), step):
-            batch = _torch.stack([frame for _, frame in flat[start : start + step]])
-            batch = batch.to(self._device)
+            stacked = np.stack([frame for _, frame in flat[start : start + step]])
+            batch = _torch.from_numpy(stacked).to(self._device, dtype=_torch.float32)
             with _torch.no_grad(), _torch.amp.autocast(
                 device_type=self._device if self._device != "cpu" else "cpu",
                 enabled=self._device != "cpu",
@@ -465,8 +649,9 @@ class EmbeddingManager:
         Returns an L2-normalized embedding vector, or None on error.
         """
         try:
-            self._ensure_model_loaded()
-            [embedding] = self.encode_prepared([self.prepare_image(image_path)])
+            prepared = self.prepare_image(image_path)
+            log_notes(prepared)
+            [embedding] = self.encode_prepared([prepared])
             return embedding
         except Exception as e:
             logger.error(f"Failed to compute image embedding for {image_path}: {e}")
@@ -512,8 +697,8 @@ class EmbeddingManager:
         for each, and returns the L2-normalized average.
         """
         try:
-            self._ensure_model_loaded()
             prepared = self.prepare_video(video_path, num_keyframes)
+            log_notes(prepared)
             [embedding] = self.encode_prepared([prepared])
             return embedding
         except Exception as e:
@@ -522,81 +707,23 @@ class EmbeddingManager:
 
     @staticmethod
     def _probe_video(video_path: str) -> Optional[Tuple[int, int, float]]:
-        """``(width, height, duration)`` of a video's first video stream
-        (duration 0 when unknown), or None when it has none or ffprobe
-        fails."""
-        from metascan.utils.ffmpeg_utils import probe_with_timeout
-
-        probe = probe_with_timeout(video_path)
-        if not probe:
-            logger.warning(f"ffprobe failed for {video_path}")
-            return None
-        video_stream = next(
-            (s for s in probe["streams"] if s["codec_type"] == "video"), None
-        )
-        if not video_stream:
-            logger.warning(f"No video stream found in {video_path}")
-            return None
-        duration = float(video_stream.get("duration", 0))
-        if duration <= 0:
-            # Try container-level duration
-            duration = float(probe.get("format", {}).get("duration", 0))
-        width = int(video_stream.get("width", 224))
-        height = int(video_stream.get("height", 224))
-        return width, height, duration
+        """``probe_video``."""
+        return probe_video(video_path)
 
     @staticmethod
     def _extract_frame(
         video_path: str, ts: float, width: int, height: int
     ) -> Optional[np.ndarray]:
-        """The RGB frame at ``ts`` seconds, or None."""
-        from metascan.utils.ffmpeg_utils import extract_frame_with_timeout
-
-        out = extract_frame_with_timeout(video_path, ts, width, height)
-        if not out:
-            logger.debug(
-                f"Frame extraction returned no data at {ts:.1f}s for {video_path}"
-            )
-            return None
-        try:
-            return np.frombuffer(out, np.uint8).reshape(height, width, 3)
-        except ValueError as e:
-            logger.debug(f"Frame reshape failed at {ts}s: {e}")
-            return None
-
-    def _keyframes(
-        self,
-        video_path: str,
-        num_frames: int,
-        width: int,
-        height: int,
-        duration: float,
-        first: Optional[np.ndarray] = None,
-    ) -> List[np.ndarray]:
-        """Evenly-spaced keyframes; just the first frame when the duration
-        is unknown (``first``, when the caller already has it)."""
-        if duration <= 0:
-            if first is not None:
-                return [first]
-            timestamps = [0.0]
-        else:
-            timestamps = [
-                duration * i / (num_frames + 1) for i in range(1, num_frames + 1)
-            ]
-        frames: List[np.ndarray] = []
-        for ts in timestamps:
-            frame = self._extract_frame(video_path, ts, width, height)
-            if frame is not None:
-                frames.append(frame)
-        return frames
+        """``extract_frame``."""
+        return extract_frame(video_path, ts, width, height)
 
     def _extract_keyframes(self, video_path: str, num_frames: int) -> List[np.ndarray]:
         """Extract evenly-spaced keyframes from a video using ffmpeg."""
         try:
-            probe = self._probe_video(video_path)
+            probe = probe_video(video_path)
             if probe is None:
                 return []
-            return self._keyframes(video_path, num_frames, *probe)
+            return keyframes(video_path, num_frames, *probe)
         except Exception as e:
             logger.error(f"Failed to extract keyframes from {video_path}: {e}")
             return []

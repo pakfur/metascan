@@ -11,6 +11,12 @@ _VIDEO = (".mp4", ".webm", ".mov")
 
 
 class PerFileBatching:
+    def media_preparer(self) -> None:
+        return None  # no picklable preparer: the worker decodes on threads
+
+    def pin_cpu_threads_for_gpu(self) -> bool:
+        return False
+
     def prepare_image(self, path: str, want_phash: bool = False) -> PreparedMedia:
         return PreparedMedia(path=path, frames=[path])
 

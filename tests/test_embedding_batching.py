@@ -6,7 +6,7 @@ import json
 import sqlite3
 import time
 from pathlib import Path
-from typing import List
+from typing import Any, List
 
 import numpy as np
 import pytest
@@ -38,6 +38,15 @@ from tests.test_faiss_vector_replacement import (  # noqa: F401
 DIM_IN = 3 * 8 * 8
 
 
+def tiny_preprocess(image: Image.Image) -> Any:
+    """A CLIP preprocessing stand-in (module level: it pickles into a decode
+    process)."""
+    import torch
+
+    small = np.asarray(image.convert("RGB").resize((8, 8)), dtype=np.float32)
+    return torch.from_numpy(small / 255.0).permute(2, 0, 1).contiguous()
+
+
 def _stub_manager() -> EmbeddingManager:
     """An EmbeddingManager with a tiny linear "model" on the CPU: no CLIP
     weights, the real decode, pHash, batching and combining code."""
@@ -53,12 +62,8 @@ def _stub_manager() -> EmbeddingManager:
         def encode_image(self, batch: "torch.Tensor") -> "torch.Tensor":
             return batch.reshape(batch.shape[0], -1) @ weights
 
-    def preprocess(image: Image.Image) -> "torch.Tensor":
-        small = np.asarray(image.convert("RGB").resize((8, 8)), dtype=np.float32)
-        return torch.from_numpy(small / 255.0).permute(2, 0, 1).contiguous()
-
     mgr._model = Linear()  # type: ignore[assignment]
-    mgr._preprocess = preprocess  # type: ignore[assignment]
+    mgr._preprocess = tiny_preprocess  # type: ignore[assignment]
     mgr._device = "cpu"
     return mgr
 
@@ -102,7 +107,11 @@ def test_a_batch_encodes_like_one_file_at_a_time(tmp_path, monkeypatch):
         np.testing.assert_allclose(vec, mgr.compute_image_embedding(p), atol=1e-6)
         assert np.isclose(np.linalg.norm(vec), 1.0)
     assert batched[5] is None
-    raw = [mgr._model.encode_image(f[None]).numpy()[0] for f in frames]
+    import torch
+
+    raw = [
+        mgr._model.encode_image(torch.from_numpy(f[None])).numpy()[0] for f in frames
+    ]
     expected = np.mean(raw, axis=0)
     expected /= np.linalg.norm(expected)
     np.testing.assert_allclose(batched[6], expected, atol=1e-6)
@@ -195,7 +204,7 @@ def test_the_phash_from_the_shared_decode_is_stored(env, monkeypatch):
     assert env["db"].get_unembedded_file_paths() == []
 
 
-def _run_with_phash(env, paths):
+def _run_with_phash(env, paths, **extra):
     task = {
         "model_key": "small",
         "device": "cpu",
@@ -205,6 +214,8 @@ def _run_with_phash(env, paths):
         "compute_phash": True,
         "video_keyframes": 4,
         "tag_with_vlm": False,
+        "decode_workers": 2,
+        **extra,
     }
     (env["queue"] / "embedding_task.json").write_text(json.dumps(task))
     ew.EmbeddingWorker(env["queue"]).run()
@@ -274,3 +285,103 @@ def test_decode_worker_count(requested, expected):
         assert 1 <= count <= ew.MAX_DECODE_WORKERS
     else:
         assert count == expected
+
+
+# ---------------------------------------------------------------------------
+# Decode processes
+# ---------------------------------------------------------------------------
+
+
+def _vector_from_frames(frames) -> np.ndarray:
+    v = np.asarray(frames[0], dtype=np.float32).reshape(-1)[:32] + 1e-3
+    return v / np.linalg.norm(v)
+
+
+class ProcessClip(FakeClip):
+    """A fake whose CPU half is a real, picklable MediaPreparer: the worker
+    decodes in processes, and each vector is a function of the decoded
+    pixels (so it proves the frames came back)."""
+
+    preparer_cls = em.MediaPreparer
+
+    def media_preparer(self):
+        return self.preparer_cls(tiny_preprocess)
+
+    def prepare_image(self, path, want_phash=False):  # the thread fallback
+        return em.MediaPreparer(tiny_preprocess).prepare_image(path, want_phash)
+
+    def encode_prepared(self, items):
+        return [_vector_from_frames(i.frames) if i.frames else None for i in items]
+
+
+class CrashingPreparer(em.MediaPreparer):
+    """Ends its decode process on a file named ``crash*``."""
+
+    def prepare_image(self, image_path, want_phash=False):
+        if Path(image_path).name.startswith("crash"):
+            import os
+
+            os._exit(3)
+        return super().prepare_image(image_path, want_phash)
+
+
+def _images(env, names) -> List[str]:
+    paths = []
+    for k, name in enumerate(names):
+        p = _rotated_jpeg(env["lib"] / name, k)
+        env["db"].save_media(_media(p))
+        paths.append(p)
+    return paths
+
+
+def test_files_decoded_in_processes_come_back_whole(env, monkeypatch, caplog):
+    monkeypatch.setattr(ew, "EmbeddingManager", ProcessClip)
+    monkeypatch.setattr(ew, "FILES_PER_BATCH", 4)
+    caplog.set_level("INFO", logger="embedding_worker")
+    paths = _images(env, [f"p{k}.jpg" for k in range(6)])
+    _run_with_phash(env, paths, decode_processes=True)
+
+    assert any("in 2 processes" in r.getMessage() for r in caplog.records)
+    expected = em.MediaPreparer(tiny_preprocess)
+    for p in paths:
+        frames = expected.prepare_image(p).frames
+        np.testing.assert_allclose(
+            _index_vector(env, p), _vector_from_frames(frames), atol=1e-6
+        )
+    stored = {Path(k).name: v for k, v in env["db"].get_all_phashes().items()}
+    assert stored == {Path(p).name: EmbeddingManager.compute_phash(p) for p in paths}
+
+
+def test_a_decode_process_that_dies_falls_back_to_threads(env, monkeypatch, caplog):
+    monkeypatch.setattr(ProcessClip, "preparer_cls", CrashingPreparer)
+    monkeypatch.setattr(ew, "EmbeddingManager", ProcessClip)
+    caplog.set_level("INFO", logger="embedding_worker")
+    paths = _images(env, ["a.jpg", "crash.jpg", "c.jpg"])
+    _run_with_phash(env, paths, decode_processes=True)
+
+    messages = [r.getMessage() for r in caplog.records]
+    assert any("decoding the remaining files on threads" in m for m in messages)
+    # The thread fallback decodes with the fake's own (non-crashing) path.
+    on_disk = _on_disk(env)
+    assert all(on_disk.has_file(p) for p in paths)
+
+
+def test_downsize_keeps_the_shape_and_the_size_cap():
+    image = Image.new("RGB", (4000, 1000), "white")
+    small = em.downsize(image)
+    assert small.size == (512, 128)
+    assert em.downsize(Image.new("RGB", (300, 200))).size == (300, 200)
+
+
+def test_a_short_run_decodes_on_threads(env, monkeypatch, caplog):
+    """Process start-up costs seconds: only a long run is worth it."""
+    monkeypatch.setattr(ew, "EmbeddingManager", ProcessClip)
+    caplog.set_level("INFO", logger="embedding_worker")
+    paths = _images(env, ["a.jpg", "b.jpg"])
+    _run_with_phash(env, paths)
+    messages = [r.getMessage() for r in caplog.records]
+    assert any(m.startswith("Decoding on 2 threads") for m in messages)
+    monkeypatch.setattr(ew, "PROCESS_POOL_MIN_FILES", 2)
+    caplog.clear()
+    _run_with_phash(env, paths)
+    assert any("in 2 processes" in r.getMessage() for r in caplog.records)

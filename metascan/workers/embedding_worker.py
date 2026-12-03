@@ -20,10 +20,12 @@ import time
 import traceback
 import threading
 from collections import deque
-from concurrent.futures import Future, ThreadPoolExecutor
+import multiprocessing
+from concurrent.futures import Executor, Future, ProcessPoolExecutor, ThreadPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Deque, Dict, List, Optional, Set
+from typing import Any, Callable, Deque, Dict, List, Optional, Set, Tuple
 
 # Pre-load PyTorch c10.dll on Windows to prevent DLL loading errors
 if platform.system() == "Windows":
@@ -50,7 +52,9 @@ import random  # noqa: E402
 from metascan.core.embedding_manager import (  # noqa: E402
     EmbeddingManager,
     FaissIndexManager,
+    MediaPreparer,
     PreparedMedia,
+    log_notes,
 )
 from metascan.core.database_sqlite import DatabaseManager  # noqa: E402
 from metascan.core.faiss_renames import apply_pending_renames  # noqa: E402
@@ -78,9 +82,20 @@ SLOW_FILE_THRESHOLD = 10.0
 FILES_PER_BATCH = 32
 PREFETCH_BATCHES = 2
 
-# Decode threads: Pillow and ffmpeg do their work outside the GIL. One core
-# is left to the thread that feeds the GPU.
+# Files are decoded in separate processes (spawned, so each imports torch
+# once for the preprocessing transform): threads stop scaling past about 8
+# because the many short Python steps between Pillow's C calls take turns on
+# the GIL. One core is left to the process that feeds the GPU.
+MAX_DECODE_PROCESSES = 16
+# A process pool takes 5-10 s to start on Windows (each process imports
+# torch); measured on 48 cores, 16 processes then decode ~1.5x faster than 8
+# threads (332 vs 219 img/s with ViT-H). They pay off only on long runs: an
+# Import kick of a few files decodes on threads.
+PROCESS_POOL_MIN_FILES = 5000
+# The fallback when a process pool cannot start or breaks.
 MAX_DECODE_WORKERS = 8
+
+VIDEO_EXTENSIONS = {".mp4", ".webm", ".mov"}
 
 # A CLIP batch gets PER_FILE_TIMEOUT plus this much per frame before the
 # watchdog ends the worker.
@@ -181,11 +196,13 @@ class WatchdogTimer:
         os._exit(99)  # Hard exit, bypasses finally blocks
 
 
-def _decode_worker_count(requested: Any = None) -> int:
-    """Decode threads for this machine, or the task's ``decode_workers``."""
+def _decode_worker_count(requested: Any = None, processes: bool = False) -> int:
+    """Decode processes (or threads) for this machine, or the task's
+    ``decode_workers``."""
     if isinstance(requested, int) and requested > 0:
         return requested
-    return max(1, min(MAX_DECODE_WORKERS, (os.cpu_count() or 2) - 1))
+    cap = MAX_DECODE_PROCESSES if processes else MAX_DECODE_WORKERS
+    return max(1, min(cap, (os.cpu_count() or 2) - 1))
 
 
 @dataclass
@@ -202,10 +219,76 @@ class _Decoded:
     size_mb: float = -1.0
 
 
+def _get_file_size_mb(file_path: str) -> float:
+    """File size in MB, or -1 if not accessible."""
+    try:
+        return os.path.getsize(file_path) / (1024 * 1024)
+    except OSError:
+        return -1.0
+
+
+def _decode_file(
+    preparer: Any,
+    index: int,
+    file_path: str,
+    want_phash: bool,
+    num_keyframes: int,
+) -> _Decoded:
+    """A file's CPU half (one decode for its pHash and its CLIP frames) with
+    ``preparer`` (a ``MediaPreparer``, or anything with its two prepare
+    methods). Never raises: an error travels in the result."""
+    started = time.time()
+    is_video = Path(file_path).suffix.lower() in VIDEO_EXTENSIONS
+    decoded = _Decoded(index=index, path=file_path, is_video=is_video)
+    try:
+        if not os.path.exists(file_path):
+            decoded.missing = True
+            return decoded
+        decoded.size_mb = _get_file_size_mb(file_path)
+        if is_video:
+            decoded.prepared = preparer.prepare_video(
+                file_path, num_keyframes=num_keyframes, want_phash=want_phash
+            )
+        else:
+            decoded.prepared = preparer.prepare_image(file_path, want_phash=want_phash)
+    except Exception as e:
+        decoded.error = e
+    decoded.elapsed = time.time() - started
+    return decoded
+
+
+# A decode process's preparer, set by the pool's initializer.
+_process_preparer: Optional[MediaPreparer] = None
+
+
+def _init_decode_process(preparer: MediaPreparer) -> None:
+    """Decode-process initializer. Ctrl+C is the worker's to handle: it
+    shuts the pool down."""
+    global _process_preparer
+    _process_preparer = preparer
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    # One thread each: torch would otherwise give every decode process an
+    # intra-op pool as wide as the machine, and they would fight over it.
+    try:
+        import torch
+
+        torch.set_num_threads(1)
+    except Exception:
+        pass
+
+
+def _decode_in_process(
+    index: int, file_path: str, want_phash: bool, num_keyframes: int
+) -> _Decoded:
+    """``_decode_file`` in a decode process."""
+    assert _process_preparer is not None, "decode process not initialized"
+    return _decode_file(_process_preparer, index, file_path, want_phash, num_keyframes)
+
+
 class EmbeddingWorker:
     """Worker process for computing embeddings."""
 
-    VIDEO_EXTENSIONS = {".mp4", ".webm", ".mov"}
+    VIDEO_EXTENSIONS = VIDEO_EXTENSIONS
 
     def __init__(self, queue_dir: Path):
         self.queue_dir = Path(queue_dir)
@@ -291,10 +374,7 @@ class EmbeddingWorker:
 
     def _get_file_size_mb(self, file_path: str) -> float:
         """Get file size in MB, or -1 if not accessible."""
-        try:
-            return os.path.getsize(file_path) / (1024 * 1024)
-        except OSError:
-            return -1.0
+        return _get_file_size_mb(file_path)
 
     def _enqueue_for_vlm(
         self, db_mgr: DatabaseManager, file_path: str, is_video: bool
@@ -317,37 +397,6 @@ class EmbeddingWorker:
             self.logger.exception(
                 "Could not queue %d image(s) for VLM tagging", len(image_paths)
             )
-
-    def _decode(
-        self,
-        embedding_mgr: EmbeddingManager,
-        index: int,
-        file_path: str,
-        want_phash: bool,
-        num_keyframes: int,
-    ) -> _Decoded:
-        """Decode thread: a file's CPU half (one decode for its pHash and its
-        CLIP frames). Never raises: an error travels in the result."""
-        started = time.time()
-        is_video = Path(file_path).suffix.lower() in self.VIDEO_EXTENSIONS
-        decoded = _Decoded(index=index, path=file_path, is_video=is_video)
-        try:
-            if not os.path.exists(file_path):
-                decoded.missing = True
-                return decoded
-            decoded.size_mb = self._get_file_size_mb(file_path)
-            if is_video:
-                decoded.prepared = embedding_mgr.prepare_video(
-                    file_path, num_keyframes=num_keyframes, want_phash=want_phash
-                )
-            else:
-                decoded.prepared = embedding_mgr.prepare_image(
-                    file_path, want_phash=want_phash
-                )
-        except Exception as e:
-            decoded.error = e
-        decoded.elapsed = time.time() - started
-        return decoded
 
     def _stamp_rewritten_paths(
         self, db_mgr: DatabaseManager, file_paths: List[str]
@@ -554,11 +603,14 @@ class EmbeddingWorker:
                 self.logger.exception("Applying pending FAISS renames failed")
 
             self._write_progress(0, total, "processing")
-            decode_workers = _decode_worker_count(task.get("decode_workers"))
-            self.logger.info(
-                f"Starting file processing loop ({decode_workers} decode threads, "
-                f"{FILES_PER_BATCH} files per CLIP batch)"
+            # Decode processes for a long run (``decode_processes``: true or
+            # false forces it); a manager that offers no picklable preparer
+            # (a test's fake) decodes on threads.
+            wanted = task.get("decode_processes", "auto")
+            use_processes = (
+                total >= PROCESS_POOL_MIN_FILES if wanted == "auto" else bool(wanted)
             )
+            preparer = embedding_mgr.media_preparer() if use_processes else None
 
             processed = 0
             embedded_count = 0
@@ -770,12 +822,62 @@ class EmbeddingWorker:
                     db_mgr.add_clip_tag_indices_batch(tag_rows)
                 self._enqueue_batch_for_vlm(db_mgr, vlm_paths)
 
-            # Files are decoded (and pHashed) on a thread pool ahead of the
-            # GPU, then taken in order and encoded FILES_PER_BATCH at a time.
-            pool = ThreadPoolExecutor(
-                max_workers=decode_workers, thread_name_prefix="embed-decode"
+            # Files are decoded (and pHashed) in decode processes ahead of
+            # the GPU (threads as the fallback), then taken in order and
+            # encoded FILES_PER_BATCH at a time.
+            def thread_pool() -> Tuple[Executor, Callable[[int], "Future[_Decoded]"]]:
+                workers = _decode_worker_count(task.get("decode_workers"))
+                self.logger.info(f"Decoding on {workers} threads")
+                threads = ThreadPoolExecutor(
+                    max_workers=workers, thread_name_prefix="embed-decode"
+                )
+                return threads, lambda i: threads.submit(
+                    _decode_file,
+                    embedding_mgr,
+                    i,
+                    file_paths[i],
+                    compute_phash,
+                    num_keyframes,
+                )
+
+            def process_pool(
+                preparer: MediaPreparer,
+            ) -> Tuple[Executor, Callable[[int], "Future[_Decoded]"]]:
+                workers = _decode_worker_count(
+                    task.get("decode_workers"), processes=True
+                )
+                self.logger.info(f"Decoding in {workers} processes")
+                processes = ProcessPoolExecutor(
+                    max_workers=workers,
+                    mp_context=multiprocessing.get_context("spawn"),
+                    initializer=_init_decode_process,
+                    initargs=(preparer,),
+                )
+                return processes, lambda i: processes.submit(
+                    _decode_in_process, i, file_paths[i], compute_phash, num_keyframes
+                )
+
+            if embedding_mgr.pin_cpu_threads_for_gpu():
+                self.logger.info("CLIP on the GPU: torch CPU ops pinned to 1 thread")
+
+            pool: Executor
+            if preparer is not None:
+                try:
+                    pool, submit = process_pool(preparer)
+                except Exception as e:
+                    self.logger.warning(
+                        f"Decode processes unavailable ({type(e).__name__}: {e}); "
+                        f"decoding on threads"
+                    )
+                    pool, submit = thread_pool()
+            else:
+                pool, submit = thread_pool()
+            self.logger.info(
+                f"Starting file processing loop "
+                f"({FILES_PER_BATCH} files per CLIP batch)"
             )
-            pending: Deque["Future[_Decoded]"] = deque()
+
+            pending: Deque[Tuple[int, "Future[_Decoded]"]] = deque()
             next_index = 0
             batch: List[_Decoded] = []
             prefetch = FILES_PER_BATCH * PREFETCH_BATCHES
@@ -786,27 +888,32 @@ class EmbeddingWorker:
                         self._write_progress(processed, total, "cancelled")
                         break
                     while next_index < total and len(pending) < prefetch:
-                        pending.append(
-                            pool.submit(
-                                self._decode,
-                                embedding_mgr,
-                                next_index,
-                                file_paths[next_index],
-                                compute_phash,
-                                num_keyframes,
-                            )
-                        )
+                        pending.append((next_index, submit(next_index)))
                         next_index += 1
                     if not pending:
                         break
-                    head = pending.popleft()
+                    head_index, head = pending[0]
                     # The head was submitted first, so it started first: its
                     # wait is its own decode time.
-                    watchdog.start(file_paths[next_index - len(pending) - 1])
+                    watchdog.start(file_paths[head_index])
                     try:
                         decoded = head.result()
+                    except BrokenProcessPool as e:
+                        # A decode process died (out of memory, a crash in a
+                        # native decoder): finish the run on threads.
+                        self.logger.warning(
+                            f"Decode processes failed ({e}); decoding the "
+                            f"remaining files on threads"
+                        )
+                        pool.shutdown(wait=False, cancel_futures=True)
+                        pool, submit = thread_pool()
+                        pending = deque((i, submit(i)) for i, _ in pending)
+                        continue
                     finally:
                         watchdog.cancel()
+                    pending.popleft()
+                    if decoded.prepared is not None:
+                        log_notes(decoded.prepared)
 
                     now = time.time()
                     if now - last_progress >= PROGRESS_INTERVAL_S:
