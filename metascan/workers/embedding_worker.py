@@ -19,8 +19,11 @@ import sys
 import time
 import traceback
 import threading
+from collections import deque
+from concurrent.futures import Future, ThreadPoolExecutor
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Deque, Dict, List, Optional, Set
 
 # Pre-load PyTorch c10.dll on Windows to prevent DLL loading errors
 if platform.system() == "Windows":
@@ -44,10 +47,11 @@ sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
 import random  # noqa: E402
 
-from metascan.core.embedding_manager import (
+from metascan.core.embedding_manager import (  # noqa: E402
     EmbeddingManager,
     FaissIndexManager,
-)  # noqa: E402
+    PreparedMedia,
+)
 from metascan.core.database_sqlite import DatabaseManager  # noqa: E402
 from metascan.core.faiss_renames import apply_pending_renames  # noqa: E402
 from metascan.core.vocabulary import (  # noqa: E402
@@ -68,6 +72,28 @@ PER_FILE_TIMEOUT = 120
 
 # Threshold for logging a slow-file warning
 SLOW_FILE_THRESHOLD = 10.0
+
+# Files per CLIP batch (a video brings its keyframes), and how many batches
+# are decoded ahead of the GPU.
+FILES_PER_BATCH = 32
+PREFETCH_BATCHES = 2
+
+# Decode threads: Pillow and ffmpeg do their work outside the GIL. One core
+# is left to the thread that feeds the GPU.
+MAX_DECODE_WORKERS = 8
+
+# A CLIP batch gets PER_FILE_TIMEOUT plus this much per frame before the
+# watchdog ends the worker.
+BATCH_TIMEOUT_PER_FRAME_S = 5.0
+
+# The index is saved (a checkpoint) after at least CHECKPOINT_FILES files and
+# no sooner than SAVE_COST_FACTOR times the last save's duration after it:
+# a save rewrites the whole index, so its share of the run stays bounded.
+CHECKPOINT_FILES = 100
+SAVE_COST_FACTOR = 10.0
+
+# The progress file is written at most this often while files are processed.
+PROGRESS_INTERVAL_S = 0.25
 
 # CLIP-tagging parameters — user-chosen during design.
 TAG_TOP_K = 20
@@ -124,12 +150,14 @@ class WatchdogTimer:
         self.queue_dir = queue_dir
         self._timer: Optional[threading.Timer] = None
         self._current_file: str = ""
+        self._running_timeout = timeout
 
-    def start(self, file_path: str) -> None:
-        """Start the watchdog for a new file."""
+    def start(self, file_path: str, timeout: Optional[float] = None) -> None:
+        """Start the watchdog for a new file (or a batch, by its label)."""
         self.cancel()
         self._current_file = file_path
-        self._timer = threading.Timer(self.timeout, self._on_timeout)
+        self._running_timeout = self.timeout if timeout is None else timeout
+        self._timer = threading.Timer(self._running_timeout, self._on_timeout)
         self._timer.daemon = True
         self._timer.start()
 
@@ -142,7 +170,7 @@ class WatchdogTimer:
     def _on_timeout(self) -> None:
         """Called when a file exceeds the timeout — force-exit the process."""
         error_msg = (
-            f"File exceeded {self.timeout}s timeout: {self._current_file}. "
+            f"File exceeded {self._running_timeout:g}s timeout: {self._current_file}. "
             f"Worker process killed. The queue can be restarted to continue "
             f"(already-embedded files will be skipped)."
         )
@@ -151,6 +179,27 @@ class WatchdogTimer:
         # Flush logs before exit
         logging.shutdown()
         os._exit(99)  # Hard exit, bypasses finally blocks
+
+
+def _decode_worker_count(requested: Any = None) -> int:
+    """Decode threads for this machine, or the task's ``decode_workers``."""
+    if isinstance(requested, int) and requested > 0:
+        return requested
+    return max(1, min(MAX_DECODE_WORKERS, (os.cpu_count() or 2) - 1))
+
+
+@dataclass
+class _Decoded:
+    """One file after its CPU half (on a decode thread)."""
+
+    index: int
+    path: str
+    is_video: bool
+    missing: bool = False
+    prepared: Optional[PreparedMedia] = None
+    error: Optional[BaseException] = None
+    elapsed: float = 0.0
+    size_mb: float = -1.0
 
 
 class EmbeddingWorker:
@@ -254,10 +303,51 @@ class EmbeddingWorker:
         a pause, an unload or a restart keeps it). Videos never enter."""
         if is_video:
             return
+        self._enqueue_batch_for_vlm(db_mgr, [file_path])
+
+    def _enqueue_batch_for_vlm(
+        self, db_mgr: DatabaseManager, image_paths: List[str]
+    ) -> None:
+        """``_enqueue_for_vlm`` for a batch of images, in one transaction."""
+        if not image_paths:
+            return
         try:
-            db_mgr.enqueue_tags([file_path])
+            db_mgr.enqueue_tags(image_paths)
         except Exception:
-            self.logger.exception("Could not queue %s for VLM tagging", file_path)
+            self.logger.exception(
+                "Could not queue %d image(s) for VLM tagging", len(image_paths)
+            )
+
+    def _decode(
+        self,
+        embedding_mgr: EmbeddingManager,
+        index: int,
+        file_path: str,
+        want_phash: bool,
+        num_keyframes: int,
+    ) -> _Decoded:
+        """Decode thread: a file's CPU half (one decode for its pHash and its
+        CLIP frames). Never raises: an error travels in the result."""
+        started = time.time()
+        is_video = Path(file_path).suffix.lower() in self.VIDEO_EXTENSIONS
+        decoded = _Decoded(index=index, path=file_path, is_video=is_video)
+        try:
+            if not os.path.exists(file_path):
+                decoded.missing = True
+                return decoded
+            decoded.size_mb = self._get_file_size_mb(file_path)
+            if is_video:
+                decoded.prepared = embedding_mgr.prepare_video(
+                    file_path, num_keyframes=num_keyframes, want_phash=want_phash
+                )
+            else:
+                decoded.prepared = embedding_mgr.prepare_image(
+                    file_path, want_phash=want_phash
+                )
+        except Exception as e:
+            decoded.error = e
+        decoded.elapsed = time.time() - started
+        return decoded
 
     def _stamp_rewritten_paths(
         self, db_mgr: DatabaseManager, file_paths: List[str]
@@ -464,14 +554,18 @@ class EmbeddingWorker:
                 self.logger.exception("Applying pending FAISS renames failed")
 
             self._write_progress(0, total, "processing")
-            self.logger.info("Starting file processing loop")
+            decode_workers = _decode_worker_count(task.get("decode_workers"))
+            self.logger.info(
+                f"Starting file processing loop ({decode_workers} decode threads, "
+                f"{FILES_PER_BATCH} files per CLIP batch)"
+            )
 
             processed = 0
             embedded_count = 0
             skipped_count = 0
-            batch_paths = []
-            hash_batch = []
-            skipped_paths = []
+            batch_paths: List[str] = []
+            hash_batch: List[Any] = []
+            skipped_paths: List[str] = []
             batch_start_time = time.time()
 
             # Random sample of file indices whose generated tags will be
@@ -487,104 +581,174 @@ class EmbeddingWorker:
                     f"clip_tag_samples.json (indices={sorted(sample_indices)})"
                 )
 
-            # Watchdog kills the process if a single file takes too long.
-            # This is the only reliable way to interrupt CPU-bound PyTorch
-            # inference that holds the GIL.
+            # Watchdog kills the process if a single file (or a CLIP batch)
+            # takes too long. This is the only reliable way to interrupt
+            # CPU-bound PyTorch inference that holds the GIL.
             watchdog = WatchdogTimer(PER_FILE_TIMEOUT, self.logger, self.queue_dir)
 
-            for i, file_path in enumerate(file_paths):
-                if self._check_cancelled():
-                    self.logger.info("Cancelled by user")
-                    self._write_progress(processed, total, "cancelled")
-                    break
+            # Checkpoints: the index is saved after CHECKPOINT_FILES files,
+            # and no sooner than SAVE_COST_FACTOR times the last save's
+            # duration after it (a save rewrites the whole index, so on a
+            # large library a fixed count would spend the run saving).
+            since_save = 0
+            last_save_end = time.time()
+            last_save_cost = 0.0
+            last_progress = 0.0
 
-                try:
-                    if not os.path.exists(file_path):
-                        self.logger.warning(f"Skipping missing file: {file_path}")
-                        skipped_paths.append(file_path)
-                        processed += 1
-                        skipped_count += 1
-                        continue
+            def checkpoint() -> None:
+                nonlocal since_save, last_save_end, last_save_cost
+                nonlocal batch_paths, hash_batch, skipped_paths
+                if since_save < CHECKPOINT_FILES:
+                    return
+                if time.time() - last_save_end < SAVE_COST_FACTOR * last_save_cost:
+                    return
+                started = time.time()
+                # The batch's tombstones are stamped before the save and its
+                # files marked only after it succeeded; a failed stamp or
+                # save carries the batch over to the next save.
+                if self._stamp_rewritten_paths(
+                    db_mgr, batch_paths
+                ) and self._save_index(faiss_mgr, len(batch_paths)):
+                    if hash_batch:
+                        db_mgr.save_media_hash_batch(hash_batch)
+                        hash_batch = []
+                    if batch_paths:
+                        db_mgr.mark_embedded(batch_paths, model_key)
+                        batch_paths = []
+                    if skipped_paths:
+                        db_mgr.mark_embedding_skipped(skipped_paths)
+                        skipped_paths = []
+                last_save_end = time.time()
+                last_save_cost = last_save_end - started
+                since_save = 0
 
-                    file_name = Path(file_path).name
-                    ext = Path(file_path).suffix.lower()
-                    is_video = ext in self.VIDEO_EXTENSIONS
-                    size_mb = self._get_file_size_mb(file_path)
-
-                    self._write_progress(i, total, "processing", current_file=file_name)
-
-                    # Per-file log: type, size, path
-                    self.logger.debug(
-                        f"[{i+1}/{total}] {'VIDEO' if is_video else 'IMAGE'} "
-                        f"{size_mb:.1f}MB {file_path}"
+            def file_done() -> None:
+                nonlocal processed, since_save, batch_start_time
+                processed += 1
+                since_save += 1
+                checkpoint()
+                if processed % 100 == 0:
+                    elapsed = time.time() - batch_start_time
+                    rate = 100 / elapsed if elapsed > 0 else 0
+                    eta_seconds = (total - processed) / rate if rate > 0 else 0
+                    self.logger.info(
+                        f"Progress: {processed}/{total} "
+                        f"({embedded_count} embedded, {skipped_count} skipped, "
+                        f"{self.errors_count} errors) "
+                        f"[{rate:.1f} files/sec, ETA {eta_seconds / 60:.0f}m]"
                     )
+                    batch_start_time = time.time()
 
-                    file_start = time.time()
-                    watchdog.start(file_path)
+            def file_failed(file_path: str, error: BaseException) -> None:
+                self.errors_count += 1
+                self.last_error = f"{Path(file_path).name}: {error}"
+                # The first ten with their traceback, into the log file
+                # (stderr is a pipe the server drains, not a log).
+                self.logger.error(
+                    f"Failed to process {file_path}: {error}",
+                    exc_info=error if self.errors_count <= 10 else None,
+                )
+                skipped_paths.append(file_path)
+                file_done()
 
-                    # Compute pHash
-                    phash = None
-                    if compute_phash:
-                        if is_video:
-                            phash = EmbeddingManager.compute_video_phash(file_path)
-                        else:
-                            phash = EmbeddingManager.compute_phash(file_path)
-
-                    # Compute CLIP embedding
-                    if is_video:
-                        embedding = embedding_mgr.compute_video_embedding(
-                            file_path, num_keyframes=num_keyframes
-                        )
-                    else:
-                        embedding = embedding_mgr.compute_image_embedding(file_path)
-
+            def encode(batch: List[_Decoded]) -> List[Any]:
+                """``(vector or None, error or None)`` per file. A batch the
+                model refuses (a bad frame, out of memory) is encoded again
+                one file at a time, so one file cannot fail the others."""
+                frames = sum(len(d.prepared.frames) for d in batch if d.prepared)
+                watchdog.start(
+                    f"a batch of {len(batch)} files from {batch[0].path}",
+                    timeout=PER_FILE_TIMEOUT + BATCH_TIMEOUT_PER_FRAME_S * frames,
+                )
+                try:
+                    vectors = embedding_mgr.encode_prepared(
+                        [d.prepared or PreparedMedia(d.path) for d in batch]
+                    )
+                    return [(v, None) for v in vectors]
+                except Exception as e:
+                    self.logger.warning(
+                        f"CLIP batch of {len(batch)} files failed "
+                        f"({type(e).__name__}); encoding them one at a time"
+                    )
+                finally:
                     watchdog.cancel()
-                    file_elapsed = time.time() - file_start
-
-                    # Log slow files so we can identify problematic content
-                    if file_elapsed > SLOW_FILE_THRESHOLD:
-                        self.logger.warning(
-                            f"Slow file ({file_elapsed:.1f}s): {file_path} "
-                            f"({size_mb:.1f}MB, {'video' if is_video else 'image'})"
+                results: List[Any] = []
+                for d in batch:
+                    watchdog.start(d.path)
+                    try:
+                        [vector] = embedding_mgr.encode_prepared(
+                            [d.prepared or PreparedMedia(d.path)]
                         )
+                        results.append((vector, None))
+                    except Exception as e:
+                        results.append((None, e))
+                    finally:
+                        watchdog.cancel()
+                return results
 
-                    if phash:
-                        hash_batch.append((Path(file_path), phash))
-
-                    if embedding is not None:
+            def flush(batch: List[_Decoded]) -> None:
+                nonlocal embedded_count, skipped_count
+                if not batch:
+                    return
+                results = encode(batch)
+                # A rename pending from a path written here would hand the
+                # moved file the vector of the file embedded here.
+                writing = [
+                    to_posix_path(d.path)
+                    for d, (vector, error) in zip(batch, results)
+                    if vector is not None and error is None
+                ]
+                try:
+                    db_mgr.drop_pending_renames_from(writing)
+                except Exception as e:
+                    results = [
+                        (
+                            (None, e)
+                            if vector is not None and error is None
+                            else (vector, error)
+                        )
+                        for vector, error in results
+                    ]
+                tag_rows: List[Any] = []
+                vlm_paths: List[str] = []
+                for d, (vector, error) in zip(batch, results):
+                    if error is not None:
+                        file_failed(d.path, error)
+                        continue
+                    try:
+                        if d.prepared is not None and d.prepared.phash:
+                            hash_batch.append((Path(d.path), d.prepared.phash))
+                        if vector is None:
+                            skipped_paths.append(d.path)
+                            skipped_count += 1
+                            file_done()
+                            continue
                         # Appends a new path's row or overwrites an existing
                         # one; either way its tombstones are stamped with
                         # this batch, before the next save.
-                        # A rename pending from this path would hand the
-                        # moved file the vector of the file embedded here.
-                        db_mgr.drop_pending_rename_from(to_posix_path(file_path))
-                        faiss_mgr.add(file_path, embedding)
-                        batch_paths.append(file_path)
+                        faiss_mgr.add(d.path, vector)
+                        batch_paths.append(d.path)
                         embedded_count += 1
 
-                        # CLIP tagging — one matmul against the pre-encoded
-                        # vocabulary + an INSERT OR UPDATE into the tag
-                        # inverted index. Roughly free compared to the
-                        # embedding computation itself.
-                        # Skipped when tag_with_vlm=True; VlmTagPump drains
-                        # vlm_pending.jsonl instead (Task 17).
+                        # CLIP tagging -- one matmul against the pre-encoded
+                        # vocabulary; the rows are written once per batch.
+                        # Skipped when tag_with_vlm=True: the Tagging
+                        # process drains the queue instead.
                         if vocab is not None and not tag_with_vlm:
                             tags = select_tags(
-                                embedding,
+                                vector,
                                 vocab,
                                 top_k=TAG_TOP_K,
                                 threshold=TAG_THRESHOLD,
                             )
                             if tags:
-                                db_mgr.add_tag_indices(
-                                    Path(file_path),
-                                    [term for term, _axis, _score in tags],
-                                    source="clip",
+                                tag_rows.append(
+                                    (d.path, [term for term, _a, _s in tags])
                                 )
-                            if i in sample_indices:
+                            if d.index in sample_indices:
                                 sample_records.append(
                                     {
-                                        "file_path": file_path,
+                                        "file_path": d.path,
                                         "tags": [
                                             {
                                                 "term": term,
@@ -595,62 +759,94 @@ class EmbeddingWorker:
                                         ],
                                     }
                                 )
+                        # Qwen3-VL is image-only: videos never enter.
+                        if tag_with_vlm and not d.is_video:
+                            vlm_paths.append(d.path)
+                    except Exception as e:
+                        file_failed(d.path, e)
+                        continue
+                    file_done()
+                if tag_rows:
+                    db_mgr.add_clip_tag_indices_batch(tag_rows)
+                self._enqueue_batch_for_vlm(db_mgr, vlm_paths)
 
-                        # VLM-tagging path: queue the file for VlmTagPump.
-                        # Qwen3-VL is image-only — videos would send raw mp4
-                        # bytes as ``data:image/jpeg`` and fail with 400.
-                        if tag_with_vlm:
-                            self._enqueue_for_vlm(db_mgr, file_path, is_video)
-                    else:
-                        skipped_paths.append(file_path)
-                        skipped_count += 1
-
-                    processed += 1
-
-                    # Periodic saves every 100 files: the batch's tombstones
-                    # are stamped before the save and its files marked only
-                    # after it succeeded; a failed stamp or save carries the
-                    # batch over to the next save.
-                    if processed % 100 == 0:
-                        if self._stamp_rewritten_paths(
-                            db_mgr, batch_paths
-                        ) and self._save_index(faiss_mgr, len(batch_paths)):
-                            if hash_batch:
-                                db_mgr.save_media_hash_batch(hash_batch)
-                                hash_batch = []
-                            if batch_paths:
-                                db_mgr.mark_embedded(batch_paths, model_key)
-                                batch_paths = []
-                            if skipped_paths:
-                                db_mgr.mark_embedding_skipped(skipped_paths)
-                                skipped_paths = []
-
-                        elapsed = time.time() - batch_start_time
-                        rate = 100 / elapsed if elapsed > 0 else 0
-                        eta_seconds = (total - processed) / rate if rate > 0 else 0
-                        eta_min = eta_seconds / 60
-
-                        self.logger.info(
-                            f"Progress: {processed}/{total} "
-                            f"({embedded_count} embedded, {skipped_count} skipped, "
-                            f"{self.errors_count} errors) "
-                            f"[{rate:.1f} files/sec, ETA {eta_min:.0f}m]"
+            # Files are decoded (and pHashed) on a thread pool ahead of the
+            # GPU, then taken in order and encoded FILES_PER_BATCH at a time.
+            pool = ThreadPoolExecutor(
+                max_workers=decode_workers, thread_name_prefix="embed-decode"
+            )
+            pending: Deque["Future[_Decoded]"] = deque()
+            next_index = 0
+            batch: List[_Decoded] = []
+            prefetch = FILES_PER_BATCH * PREFETCH_BATCHES
+            try:
+                while True:
+                    if self._check_cancelled():
+                        self.logger.info("Cancelled by user")
+                        self._write_progress(processed, total, "cancelled")
+                        break
+                    while next_index < total and len(pending) < prefetch:
+                        pending.append(
+                            pool.submit(
+                                self._decode,
+                                embedding_mgr,
+                                next_index,
+                                file_paths[next_index],
+                                compute_phash,
+                                num_keyframes,
+                            )
                         )
-                        batch_start_time = time.time()
+                        next_index += 1
+                    if not pending:
+                        break
+                    head = pending.popleft()
+                    # The head was submitted first, so it started first: its
+                    # wait is its own decode time.
+                    watchdog.start(file_paths[next_index - len(pending) - 1])
+                    try:
+                        decoded = head.result()
+                    finally:
+                        watchdog.cancel()
 
-                except Exception as e:
-                    watchdog.cancel()
-                    self.errors_count += 1
-                    self.last_error = f"{Path(file_path).name}: {e}"
-                    # The first ten with their traceback, into the log file
-                    # (stderr is a pipe the server drains, not a log).
-                    if self.errors_count <= 10:
-                        self.logger.exception(f"Failed to process {file_path}: {e}")
-                    else:
-                        self.logger.error(f"Failed to process {file_path}: {e}")
-                    skipped_paths.append(file_path)
-                    processed += 1
-                    continue
+                    now = time.time()
+                    if now - last_progress >= PROGRESS_INTERVAL_S:
+                        self._write_progress(
+                            decoded.index,
+                            total,
+                            "processing",
+                            current_file=Path(decoded.path).name,
+                        )
+                        last_progress = now
+                    self.logger.debug(
+                        f"[{decoded.index + 1}/{total}] "
+                        f"{'VIDEO' if decoded.is_video else 'IMAGE'} "
+                        f"{decoded.size_mb:.1f}MB {decoded.path}"
+                    )
+
+                    if decoded.missing:
+                        self.logger.warning(f"Skipping missing file: {decoded.path}")
+                        skipped_paths.append(decoded.path)
+                        skipped_count += 1
+                        file_done()
+                        continue
+                    if decoded.error is not None:
+                        file_failed(decoded.path, decoded.error)
+                        continue
+                    if decoded.elapsed > SLOW_FILE_THRESHOLD:
+                        self.logger.warning(
+                            f"Slow file ({decoded.elapsed:.1f}s): {decoded.path} "
+                            f"({decoded.size_mb:.1f}MB, "
+                            f"{'video' if decoded.is_video else 'image'})"
+                        )
+                    batch.append(decoded)
+                    if len(batch) >= FILES_PER_BATCH:
+                        flush(batch)
+                        batch = []
+                if not self.cancelled:
+                    flush(batch)
+            finally:
+                watchdog.cancel()
+                pool.shutdown(wait=True, cancel_futures=True)
 
             # Final save, after the stamp of the batch's tombstones. Without
             # the stamp nothing is saved: the run fails and the batch's files

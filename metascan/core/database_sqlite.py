@@ -3256,6 +3256,29 @@ class DatabaseManager:
             conn.commit()
             return True
 
+    def drop_pending_renames_from(self, file_paths: Sequence[str]) -> int:
+        """``drop_pending_rename_from`` for a batch of stored POSIX paths, in
+        one transaction. Returns how many renames were dropped."""
+        if not file_paths:
+            return 0
+        dropped: List[str] = []
+        with self.lock, self._get_connection() as conn:
+            for path in dict.fromkeys(file_paths):
+                row = conn.execute(
+                    "SELECT new_path FROM faiss_pending_renames WHERE old_path = ?",
+                    (path,),
+                ).fetchone()
+                if row is None:
+                    continue
+                conn.execute(
+                    "DELETE FROM faiss_pending_renames WHERE old_path = ?", (path,)
+                )
+                dropped.append(str(row[0]))
+            if dropped:
+                self._reset_embedded(conn, dropped)
+                conn.commit()
+        return len(dropped)
+
     def list_faiss_pending_renames(self) -> List[Tuple[str, str]]:
         """Pending FAISS renames ``(old, new)`` (stored POSIX paths)."""
         with self.lock, self._get_connection() as conn:
@@ -7505,6 +7528,34 @@ class DatabaseManager:
                     conn.commit()
         except Exception as e:
             logger.error(f"Failed to add {source} tag indices for {file_path}: {e}")
+
+    def add_clip_tag_indices_batch(
+        self, items: Sequence[Tuple[Union[str, Path], List[str]]]
+    ) -> None:
+        """``add_tag_indices(path, tags, source="clip")`` for many files in
+        one transaction (the embedding worker's per-batch write). A file
+        whose rows fail is logged and skipped; the others are kept."""
+        rows = [(to_posix_path(p), tags) for p, tags in items if tags]
+        if not rows:
+            return
+        try:
+            with self.lock, self._get_connection() as conn:
+                # One transaction: each file's rows in a savepoint inside it.
+                conn.execute("BEGIN")
+                for posix_path, tags in rows:
+                    conn.execute("SAVEPOINT clip_tags")
+                    try:
+                        self._add_clip_tags(conn, posix_path, tags)
+                        conn.execute("RELEASE clip_tags")
+                    except Exception as e:
+                        conn.execute("ROLLBACK TO clip_tags")
+                        conn.execute("RELEASE clip_tags")
+                        logger.error(
+                            f"Failed to add clip tag indices for {posix_path}: {e}"
+                        )
+                conn.commit()
+        except Exception as e:
+            logger.error(f"Failed to add clip tag indices for {len(rows)} files: {e}")
 
     def _add_vlm_tags(
         self, conn: sqlite3.Connection, posix_path: str, tags: List[str]
