@@ -125,3 +125,38 @@ async def test_a_drain_that_writes_no_tags_marks_the_image_exhausted(tmp_path):
     # a got no tags (still untagged) but hygiene must not queue it again
     assert [Path(p).name for p in db.images_without_vlm_tags()] == ["a.jpg"]
     assert db.images_without_vlm_tags(for_hygiene=True) == []
+
+
+async def test_a_slow_image_never_idles_the_other_slots(tmp_path, monkeypatch):
+    """Rolling lanes: while one image is slow, the other slot keeps taking
+    rows (a page-at-a-time drain waited for the page's slowest image)."""
+    import asyncio
+
+    from backend.services import vlm_tag_pump
+
+    monkeypatch.setattr(vlm_tag_pump, "PAGE_SIZE", 2)
+    names = ("a.jpg", "b.jpg", "c.jpg", "d.jpg", "e.jpg")
+    db, _ = make_db(tmp_path, names=names)
+    release = asyncio.Event()
+    tagged = []
+
+    async def generate(path):
+        if path.name == "a.jpg":
+            await release.wait()
+        tagged.append(path.name)
+        return ["t"]
+
+    client = make_client(side_effect=generate)
+    pump = VlmTagPump(client, db, model_id="m", concurrency=2)
+    drain = asyncio.create_task(pump.drain_once())
+
+    async def others_done():
+        while len(tagged) < 4:
+            await asyncio.sleep(0.01)
+
+    await asyncio.wait_for(others_done(), timeout=10)
+    assert sorted(tagged) == ["b.jpg", "c.jpg", "d.jpg", "e.jpg"]
+    release.set()
+    assert await asyncio.wait_for(drain, timeout=10) == 5
+    assert db.tag_queue_count() == 0
+    assert client.generate_tags.await_count == 5

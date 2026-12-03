@@ -2,8 +2,8 @@
 
 The embedding worker (``tag_with_vlm=True``), the scan and the retag route
 queue image paths with ``db.enqueue_tags``. This pump takes them in pages
-(``db.next_tag_batch``), calls ``VlmClient.generate_tags`` with bounded
-concurrency and writes the tags with ``source='vlm'``. A row leaves the
+(``db.next_tag_batch``), calls ``VlmClient.generate_tags`` from one rolling
+lane per llama-server slot and writes the tags with ``source='vlm'``. A row leaves the
 queue only once its tags are written (``finish_tag``), so a pause, a VLM
 unload or a restart loses nothing.
 
@@ -15,7 +15,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from typing import Any, Optional, Set
+from collections import deque
+from typing import Any, Deque, Optional, Set
 
 from backend.services.background.protocol import Progress
 from metascan.core.gpu_guard import gpu_reserved
@@ -213,19 +214,49 @@ class VlmTagPump:
                         _format_eta(eta_s),
                     )
 
-        while not self._paused and not not_ready:
-            # Rows this pass already tried (a failed one keeps its place in
-            # the queue until it is out of attempts) come first: ask for
-            # enough to see past them.
-            rows = await asyncio.to_thread(
-                self._db.next_tag_batch, PAGE_SIZE + len(attempted)
-            )
-            page = [p for p in rows if p not in attempted][:PAGE_SIZE]
-            if not page:
-                break
-            remaining = await asyncio.to_thread(self._db.tag_queue_count)
-            self._total = max(self._total, self._done + remaining)
-            await asyncio.gather(*[_one(p) for p in page])
+        # Rolling lanes, one per slot: a lane takes the next row as soon as
+        # its image is done, so one slow image never idles the other slots
+        # (a page-at-a-time gather waited for the slowest image of each
+        # page). Rows are read from the queue a page at a time.
+        buffer: Deque[str] = deque()
+        in_flight: Set[str] = set()
+        refill_lock = asyncio.Lock()
+
+        async def _next() -> Optional[str]:
+            async with refill_lock:
+                if not buffer:
+                    # Rows this pass already tried (a failed one keeps its
+                    # place in the queue until it is out of attempts) and
+                    # rows in flight come first: ask for enough to see past
+                    # them.
+                    rows = await asyncio.to_thread(
+                        self._db.next_tag_batch,
+                        PAGE_SIZE + len(attempted) + len(in_flight),
+                    )
+                    fresh = [
+                        p for p in rows if p not in attempted and p not in in_flight
+                    ][:PAGE_SIZE]
+                    if fresh:
+                        remaining = await asyncio.to_thread(self._db.tag_queue_count)
+                        self._total = max(self._total, self._done + remaining)
+                    buffer.extend(fresh)
+                if not buffer:
+                    return None
+                p = buffer.popleft()
+                in_flight.add(p)
+                return p
+
+        async def _lane() -> None:
+            while not self._paused and not not_ready:
+                p = await _next()
+                if p is None:
+                    return
+                try:
+                    await _one(p)
+                finally:
+                    in_flight.discard(p)
+
+        await asyncio.gather(*[_lane() for _ in range(max(1, self._concurrency))])
 
         total = ok + fail
         elapsed = time.monotonic() - start
