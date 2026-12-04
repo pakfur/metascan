@@ -118,6 +118,8 @@ class FakeComfy:
         # Observability for assertions.
         self.submitted: List[Dict[str, Any]] = []
         self.uploaded: List[str] = []
+        # The bytes of each upload, by its name.
+        self.uploaded_bytes: Dict[str, bytes] = {}
         # Number of POST /interrupt requests received (any shape).
         self.interrupted: int = 0
         # The prompt_id of each request, or None for a global interrupt.
@@ -272,12 +274,15 @@ class FakeComfy:
         reader = await request.multipart()
         name = "upload.png"
         found = False
+        data = b""
         async for field in reader:
-            await field.read()
+            body = await field.read()
             if not found and field.filename:
                 name = field.filename
+                data = bytes(body)
                 found = True
         self.uploaded.append(name)
+        self.uploaded_bytes[name] = data
         return web.json_response({"name": name, "subfolder": "", "type": "input"})
 
     async def _get_queue(self, request: web.Request) -> web.Response:

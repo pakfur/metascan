@@ -18,7 +18,10 @@ import sys
 import textwrap
 from functools import lru_cache
 from pathlib import Path
-from typing import Tuple
+from typing import TYPE_CHECKING, Tuple
+
+if TYPE_CHECKING:
+    from PIL import Image
 
 logger = logging.getLogger(__name__)
 
@@ -188,3 +191,55 @@ def browser_image(path: str | Path) -> Tuple[bytes, str]:
             out, "JPEG", quality=BROWSER_JPEG_QUALITY, icc_profile=icc
         )
         return out.getvalue(), "image/jpeg"
+
+
+def comfy_image(path: str | Path) -> bytes:
+    """Decode a HEIC/HEIF file into a lossless PNG for ComfyUI.
+
+    ComfyUI's ``LoadImage`` decodes inputs with its own Pillow and whatever
+    HEIF plugin it happens to have; iPhone HEICs are a grid of 512 px tiles,
+    and a decoder that misses the grid hands the workflow one tile (or
+    garbage), which is then upscaled. A PNG decodes the same everywhere.
+
+    The EXIF orientation is applied and the pixels are converted to sRGB
+    when the file carries an ICC profile (iPhone photos are Display P3):
+    ComfyUI ignores profiles and saves its output without one, so P3 pixels
+    would come back washed out. The alpha channel is kept. Lossless, since
+    the result is the input of an upscale.
+
+    Raises whatever Pillow raises for a file it cannot decode, including
+    when HEIF support is unavailable (the decode probe failed).
+    """
+    from PIL import Image, ImageOps
+
+    register_heif_opener()
+    with Image.open(path) as raw:
+        img = ImageOps.exif_transpose(raw)
+        icc = raw.info.get("icc_profile")
+        has_alpha = img.mode in ("RGBA", "LA", "PA") or (
+            img.mode == "P" and "transparency" in img.info
+        )
+        img = img.convert("RGBA" if has_alpha else "RGB")
+        if icc:
+            img = _to_srgb(img, icc)
+        out = io.BytesIO()
+        img.save(out, "PNG")
+        return out.getvalue()
+
+
+def _to_srgb(img: "Image.Image", icc: bytes) -> "Image.Image":
+    """``img`` converted from its embedded profile to sRGB; unchanged when
+    the profile can't be read (the pixels are then taken as sRGB)."""
+    try:
+        from PIL import ImageCms
+
+        src = ImageCms.ImageCmsProfile(io.BytesIO(icc))
+        dst = ImageCms.createProfile("sRGB")
+        converted = ImageCms.profileToProfile(img, src, dst, outputMode=img.mode)
+        if converted is None:
+            return img
+        converted.info.pop("icc_profile", None)  # the pixels are sRGB now
+        return converted
+    except Exception as exc:
+        logger.debug("Could not convert to sRGB (%s); keeping the pixels", exc)
+        return img

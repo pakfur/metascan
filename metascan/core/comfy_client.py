@@ -50,6 +50,7 @@ from metascan.core.comfy_bindings import (
     resolve_bindings,
 )
 from metascan.core.scanner import Scanner
+from metascan.utils.heic import comfy_image, is_heif_path
 
 logger = logging.getLogger(__name__)
 
@@ -547,7 +548,9 @@ class ComfyClient:
         `mimetypes.guess_type` (falling back to
         `application/octet-stream` for anything unrecognized); the
         uploaded name keeps that suffix so ComfyUI-side nodes that sniff
-        the extension still work.
+        the extension still work. A HEIC/HEIF image is the exception: it
+        is decoded here and sent as a PNG (`heic.comfy_image`), since
+        ComfyUI's own decoding of it is unreliable.
 
         Returns the ComfyUI-side filename for GenerationParams.ref_image.
         Cached by content hash, so a subject's reference (or any other
@@ -555,17 +558,27 @@ class ComfyClient:
         panel.
         """
         path = Path(path)
+        suffix = path.suffix or ".png"
         try:
-            payload = await asyncio.to_thread(path.read_bytes)
+            if is_heif_path(path):
+                # ComfyUI's LoadImage may decode a HEIC wrongly (one tile of
+                # an iPhone photo's grid, upscaled); send a PNG instead.
+                payload = await asyncio.to_thread(comfy_image, path)
+                suffix = ".png"
+            else:
+                payload = await asyncio.to_thread(path.read_bytes)
         except OSError as exc:
             raise ComfyError(f"Cannot read {path}: {exc}") from exc
+        except Exception as exc:
+            raise ComfyError(
+                f"Cannot decode {path.name}: {type(exc).__name__}: {exc}"
+            ) from exc
 
         digest = hashlib.sha256(payload).hexdigest()
         cached = self._upload_cache.get(digest)
         if cached is not None:
             return cached
 
-        suffix = path.suffix or ".png"
         upload_name = f"metascan_{digest[:16]}{suffix}"
         mime_type, _ = mimetypes.guess_type(upload_name)
         files = {

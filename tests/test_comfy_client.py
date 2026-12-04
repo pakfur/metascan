@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
+import io
 import json
 import tempfile
 import threading
@@ -26,6 +28,7 @@ from metascan.core.comfy_client import (
 )
 from metascan.core.database_sqlite import DatabaseManager
 from metascan.core.scanner import Scanner
+from metascan.utils.heic import _HEIF_1X1_B64, _heif_decode_probe
 from tests._fake_comfy_server import fake_comfy  # noqa: F401
 
 
@@ -996,6 +999,50 @@ async def test_different_content_uploads_twice(
     await started_client.upload_image(b)
 
     assert len(fake_comfy.uploaded) == 2
+
+
+@pytest.mark.skipif(
+    not _heif_decode_probe(), reason="pillow-heif cannot decode on this platform"
+)
+async def test_a_heic_image_is_uploaded_as_a_png(
+    started_client, workspace, fake_comfy  # noqa: F811
+):
+    """ComfyUI's LoadImage decodes a HEIC unreliably (an iPhone photo's
+    tile grid came out as one distorted tile), so it gets a PNG."""
+    src = workspace / "refs" / "photo.HEIC"
+    src.parent.mkdir(parents=True, exist_ok=True)
+    src.write_bytes(base64.b64decode(_HEIF_1X1_B64))
+
+    name = await started_client.upload_file(src)
+
+    assert name.endswith(".png")
+    assert fake_comfy.uploaded == [name]
+    with Image.open(io.BytesIO(fake_comfy.uploaded_bytes[name])) as img:
+        assert img.format == "PNG"
+        assert img.size == (1, 1)
+
+
+async def test_an_undecodable_heic_raises_comfy_error(
+    started_client, workspace, fake_comfy  # noqa: F811
+):
+    src = workspace / "refs" / "broken.heic"
+    src.parent.mkdir(parents=True, exist_ok=True)
+    src.write_bytes(b"not an image")
+
+    with pytest.raises(ComfyError) as exc:
+        await started_client.upload_file(src)
+    assert "broken.heic" in str(exc.value)
+    assert fake_comfy.uploaded == []
+
+
+async def test_a_png_is_uploaded_byte_for_byte(
+    started_client, workspace, fake_comfy  # noqa: F811
+):
+    src = _make_png(workspace / "refs" / "same.png", color=(4, 5, 6))
+
+    name = await started_client.upload_file(src)
+
+    assert fake_comfy.uploaded_bytes[name] == src.read_bytes()
 
 
 async def test_uploading_a_missing_file_raises(started_client, workspace):
