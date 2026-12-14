@@ -1,5 +1,5 @@
 import type { Media } from '../types/media'
-import { get, patch, del } from './client'
+import { get, patch, post, del } from './client'
 
 export function fetchAllMedia(
   sort = 'date_added',
@@ -22,6 +22,14 @@ export function fetchMediaDetails(filePath: string): Promise<Media> {
 
 export function deleteMedia(filePath: string): Promise<{ status: string }> {
   return del<{ status: string }>(`/media/${encodeURIComponent(filePath)}`)
+}
+
+// Select mode's Delete: each file goes the single delete's way; the ones
+// that could not be deleted come back in `failed`.
+export function deleteMediaBatch(
+  filePaths: string[],
+): Promise<{ status: string; deleted: string[]; failed: string[] }> {
+  return post('/media-batch/delete', { paths: filePaths })
 }
 
 export function updateMedia(filePath: string, updates: Partial<Pick<Media, 'is_favorite' | 'playback_speed'>>): Promise<Media> {

@@ -47,6 +47,9 @@ const isScrolling = ref(false)
 const SCROLL_SETTLE_MS = 150
 let scrollSettleId: ReturnType<typeof setTimeout> | null = null
 
+// Select mode is desktop-only: the mobile grid never enters it.
+const selectMode = computed(() => mediaStore.selectMode && !props.mobile)
+
 // Context menu state
 const contextMenu = ref<{ x: number; y: number; media: Media } | null>(null)
 
@@ -137,6 +140,8 @@ onMounted(() => {
   }
   document.addEventListener('click', closeContextMenu)
   window.addEventListener('keydown', onGridKeyDown)
+  window.addEventListener('mousemove', onDragSelectMove)
+  window.addEventListener('mouseup', endDragSelect)
 })
 
 onUnmounted(() => {
@@ -144,6 +149,9 @@ onUnmounted(() => {
   if (scrollSettleId) clearTimeout(scrollSettleId)
   document.removeEventListener('click', closeContextMenu)
   window.removeEventListener('keydown', onGridKeyDown)
+  window.removeEventListener('mousemove', onDragSelectMove)
+  window.removeEventListener('mouseup', endDragSelect)
+  stopAutoScroll()
 })
 
 // Arrow-key navigation over the grid. Suppressed while any overlay/dialog
@@ -189,8 +197,185 @@ function onGridKeyDown(e: KeyboardEvent) {
     }
   }
 
+  const prevPath = curPath
   mediaStore.selectMedia(list[idx])
+  // Select mode: the arrows move the focus only; with Shift held, the item
+  // the focus lands on toggles its select state.
+  if (selectMode.value && e.shiftKey && prevPath && list[idx].file_path !== prevPath) {
+    mediaStore.togglePathSelected(list[idx].file_path)
+  }
   scrollIndexIntoView(idx)
+}
+
+// --- Select mode: press, drag-select ---------------------------------
+//
+// A press on the round mark toggles that item at once. A press elsewhere
+// on an item only focuses it (the click does that), unless the pointer
+// then moves onto another item while the button is still down: then the
+// pressed item is focused and toggled, and every item the pointer passes
+// over takes that same state. With Shift held, each item passed over
+// carries its whole row. Hit-testing is by pointer position (the grid is
+// virtualised), interpolated between mouse events so a fast drag skips no
+// item, and the grid scrolls when the pointer nears its top or bottom.
+
+interface DragSelect {
+  startIdx: number
+  // The state painted; null until the drag has begun (a plain press).
+  state: boolean | null
+  lastX: number
+  lastY: number
+  painted: Set<number>
+  shift: boolean
+}
+
+let dragSelect: DragSelect | null = null
+let autoScrollId: number | null = null
+const AUTO_SCROLL_EDGE = 40
+const AUTO_SCROLL_MAX = 24
+
+function indexAt(clientX: number, clientY: number): number {
+  const el = container.value
+  if (!el) return -1
+  const rect = el.getBoundingClientRect()
+  const x = clientX - rect.left - padding
+  const y = clientY - rect.top + el.scrollTop - padding
+  if (x < 0 || y < 0) return -1
+  const size = cellSize.value
+  const col = Math.floor(x / size)
+  const row = Math.floor(y / size)
+  // The gap between cells belongs to no item.
+  if (x - col * size > settingsStore.thumbnailSize[0]) return -1
+  if (y - row * size > settingsStore.thumbnailSize[1]) return -1
+  if (col >= columns.value) return -1
+  const idx = row * columns.value + col
+  return idx < displayList.value.length ? idx : -1
+}
+
+function paintIndex(idx: number) {
+  const d = dragSelect
+  if (!d || d.state === null || idx < 0) return
+  const list = displayList.value
+  let targets: number[]
+  if (d.shift) {
+    const cols = columns.value
+    const rowStart = Math.floor(idx / cols) * cols
+    targets = []
+    for (let i = rowStart; i < Math.min(rowStart + cols, list.length); i++) {
+      targets.push(i)
+    }
+  } else {
+    targets = [idx]
+  }
+  const fresh = targets.filter((i) => !d.painted.has(i))
+  if (fresh.length === 0) return
+  for (const i of fresh) d.painted.add(i)
+  mediaStore.setPathsSelected(
+    fresh.map((i) => list[i].file_path),
+    d.state,
+  )
+}
+
+function beginDragSelect(d: DragSelect) {
+  const start = displayList.value[d.startIdx]
+  if (!start) return
+  void mediaStore.selectMedia(start)
+  d.state = mediaStore.togglePathSelected(start.file_path)
+  d.painted.add(d.startIdx)
+  // The pressed item's own row too, when Shift is held.
+  if (d.shift) paintIndex(d.startIdx)
+}
+
+function onCellMouseDown(e: MouseEvent, idx: number) {
+  if (!selectMode.value || e.button !== 0) return
+  const target = e.target as HTMLElement | null
+  if (target?.closest('.fav-btn')) return
+  // No text selection or native drag while painting.
+  e.preventDefault()
+  dragSelect = {
+    startIdx: idx,
+    state: null,
+    lastX: e.clientX,
+    lastY: e.clientY,
+    painted: new Set(),
+    shift: e.shiftKey,
+  }
+  if (target?.closest('.select-mark')) {
+    const media = displayList.value[idx]
+    dragSelect.state = mediaStore.togglePathSelected(media.file_path)
+    dragSelect.painted.add(idx)
+    if (e.shiftKey) paintIndex(idx)
+  }
+}
+
+function sweep(fromX: number, fromY: number, toX: number, toY: number) {
+  const d = dragSelect
+  if (!d) return
+  const dist = Math.hypot(toX - fromX, toY - fromY)
+  const step = Math.max(4, cellSize.value / 3)
+  const n = Math.max(1, Math.ceil(dist / step))
+  for (let i = 1; i <= n; i++) {
+    const x = fromX + ((toX - fromX) * i) / n
+    const y = fromY + ((toY - fromY) * i) / n
+    const idx = indexAt(x, y)
+    if (idx < 0) continue
+    if (d.state === null) {
+      if (idx === d.startIdx) continue
+      beginDragSelect(d)
+    }
+    paintIndex(idx)
+  }
+}
+
+function onDragSelectMove(e: MouseEvent) {
+  const d = dragSelect
+  if (!d) return
+  if ((e.buttons & 1) === 0) {
+    // The button came up outside the window.
+    endDragSelect()
+    return
+  }
+  d.shift = e.shiftKey
+  sweep(d.lastX, d.lastY, e.clientX, e.clientY)
+  d.lastX = e.clientX
+  d.lastY = e.clientY
+  if (d.state !== null) startAutoScroll()
+}
+
+function autoScrollTick() {
+  autoScrollId = null
+  const d = dragSelect
+  const el = container.value
+  if (!d || d.state === null || !el) return
+  const rect = el.getBoundingClientRect()
+  let delta = 0
+  if (d.lastY < rect.top + AUTO_SCROLL_EDGE) {
+    delta = -Math.ceil(((rect.top + AUTO_SCROLL_EDGE - d.lastY) / AUTO_SCROLL_EDGE) * AUTO_SCROLL_MAX)
+  } else if (d.lastY > rect.bottom - AUTO_SCROLL_EDGE) {
+    delta = Math.ceil(((d.lastY - (rect.bottom - AUTO_SCROLL_EDGE)) / AUTO_SCROLL_EDGE) * AUTO_SCROLL_MAX)
+  }
+  if (delta === 0) return
+  delta = Math.max(-AUTO_SCROLL_MAX * 2, Math.min(AUTO_SCROLL_MAX * 2, delta))
+  const before = el.scrollTop
+  el.scrollTop = before + delta
+  if (el.scrollTop === before) return
+  // Paint what scrolled under the (still) pointer, clamped into the grid.
+  const y = Math.min(rect.bottom - 1, Math.max(rect.top + 1, d.lastY))
+  sweep(d.lastX, y - (el.scrollTop - before), d.lastX, y)
+  autoScrollId = requestAnimationFrame(autoScrollTick)
+}
+
+function startAutoScroll() {
+  if (autoScrollId === null) autoScrollId = requestAnimationFrame(autoScrollTick)
+}
+
+function stopAutoScroll() {
+  if (autoScrollId !== null) cancelAnimationFrame(autoScrollId)
+  autoScrollId = null
+}
+
+function endDragSelect() {
+  dragSelect = null
+  stopAutoScroll()
 }
 
 function scrollIndexIntoView(idx: number) {
@@ -248,7 +433,9 @@ function onContextMenu(media: Media, e: MouseEvent) {
   // The desktop right-click menu (folders, upscale, delete…) is out of scope
   // on mobile; a long-press must not surface it.
   if (props.mobile) return
-  mediaStore.selectMedia(media)
+  // Select mode shows the menu with every item disabled, and leaves the
+  // focus where it is.
+  if (!selectMode.value) mediaStore.selectMedia(media)
   contextMenu.value = { x: e.clientX, y: e.clientY, media }
 }
 
@@ -419,6 +606,7 @@ function onThumbDragEnd() {
           v-for="item in visibleItems"
           :key="item.media.file_path"
           class="grid-cell"
+          @mousedown="onCellMouseDown($event, item.row * columns + item.col)"
           :style="{
             position: 'absolute',
             left: padding + item.col * cellSize + 'px',
@@ -436,7 +624,9 @@ function onThumbDragEnd() {
               manualMemberPaths.has(item.media.file_path) &&
               foldersStore.scope.kind !== 'manual'
             "
-            :draggable="!mobile"
+            :select-mode="selectMode"
+            :checked="selectMode && mediaStore.selectedPaths.has(item.media.file_path)"
+            :draggable="!mobile && !selectMode"
             @click="onSelect(item.media)"
             @dblclick="emit('open', item.media)"
             @contextmenu.prevent="onContextMenu(item.media, $event)"
@@ -453,8 +643,13 @@ function onThumbDragEnd() {
       <div
         v-if="contextMenu"
         class="context-menu"
+        :class="{ 'all-disabled': selectMode }"
         :style="{ left: contextMenu.x + 'px', top: contextMenu.y + 'px' }"
+        :title="selectMode ? 'Not available in Select mode' : undefined"
       >
+        <!-- A disabled fieldset disables every button inside it: Select
+             mode keeps the menu but none of its actions. -->
+        <fieldset class="ctx-fieldset" :disabled="selectMode">
         <button @click="emit('open', contextMenu!.media); closeContextMenu()">
           Open
         </button>
@@ -510,6 +705,7 @@ function onThumbDragEnd() {
         </template>
         <hr />
         <button class="danger" @click="ctxDelete">Delete</button>
+        </fieldset>
       </div>
     </Teleport>
 
@@ -603,6 +799,28 @@ function onThumbDragEnd() {
 
 .context-menu button.danger {
   color: var(--danger-color, #ef4444);
+}
+
+.ctx-fieldset {
+  border: none;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+
+.context-menu button:disabled,
+.context-menu button:disabled:hover {
+  opacity: 0.45;
+  cursor: default;
+  background: transparent;
+}
+
+.context-menu.all-disabled .context-sub-host:hover .context-sub {
+  display: none;
+}
+
+.context-menu.all-disabled .context-sub-host:hover > .sub-anchor {
+  background: transparent;
 }
 
 .context-menu hr {

@@ -77,6 +77,30 @@ const menuItems = computed<MenuItem[]>(() => {
           </button>
         </div>
 
+        <div class="select-group">
+          <div class="mode-toggle" role="group" aria-label="Grid mode">
+            <button
+              type="button"
+              :class="['size-btn', { active: !mediaStore.selectMode }]"
+              :aria-pressed="!mediaStore.selectMode"
+              title="Default mode"
+              @click="mediaStore.setSelectMode(false)"
+            >
+              Default
+            </button>
+            <button
+              type="button"
+              :class="['size-btn', { active: mediaStore.selectMode }]"
+              :aria-pressed="mediaStore.selectMode"
+              title="Select mode: pick several items to act on"
+              data-testid="select-mode-toggle"
+              @click="mediaStore.setSelectMode(true)"
+            >
+              Select
+            </button>
+          </div>
+        </div>
+
         <div class="right-group">
           <select
             class="sort-select"
@@ -125,10 +149,12 @@ const menuItems = computed<MenuItem[]>(() => {
 
 .menubar-end {
   flex: 1;
+  min-width: 0;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
+  gap: 6px 16px;
   padding-left: 24px;
 }
 
@@ -155,7 +181,22 @@ const menuItems = computed<MenuItem[]>(() => {
   color: #fff;
 }
 
+.select-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.mode-toggle {
+  display: flex;
+  gap: 2px;
+  background: var(--surface-ground);
+  border-radius: 6px;
+  overflow: hidden;
+}
+
 .right-group {
+  margin-left: auto;
   display: flex;
   align-items: center;
   gap: 12px;
@@ -198,6 +239,12 @@ const menuItems = computed<MenuItem[]>(() => {
 </style>
 
 <style>
+/* The end slot may wrap its groups (Select mode adds a few buttons). */
+.view-menubar .p-menubar-end {
+  flex: 1;
+  min-width: 0;
+}
+
 .view-menubar .view-item-active > .p-menubar-item-content {
   background: var(--primary-color);
   color: #fff;

@@ -75,6 +75,30 @@ async def get_media(
     return blind_media_detail(detail)
 
 
+MAX_BATCH_DELETE = 10_000
+
+
+@router.post("/media-batch/delete")
+async def delete_media_batch(
+    body: dict,
+    service: MediaService = Depends(_get_service),
+):
+    """Delete several media files (Select mode's Delete). Body
+    ``{paths: [str, ...]}``; each file goes the single delete's way (archive
+    -> trash -> row, tombstones keep its ratings). Answers
+    ``{status: "deleted", deleted: [...], failed: [...]}``: a file that could
+    not be deleted is listed in ``failed`` and the others still go."""
+    paths = body.get("paths")
+    if not isinstance(paths, list) or not all(isinstance(p, str) for p in paths):
+        raise HTTPException(status_code=422, detail="paths must be a list of strings")
+    if len(paths) > MAX_BATCH_DELETE:
+        raise HTTPException(
+            status_code=422, detail=f"At most {MAX_BATCH_DELETE} paths per request"
+        )
+    result = await service.delete_media_many(paths)
+    return {"status": "deleted", **result}
+
+
 @router.delete("/media/{file_path:path}")
 async def delete_media(
     file_path: str,

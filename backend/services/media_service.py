@@ -74,6 +74,24 @@ class MediaService:
 
         return await asyncio.to_thread(run)
 
+    async def delete_media_many(self, file_paths: List[str]) -> Dict[str, List[str]]:
+        """Delete several media files, each exactly as ``delete_media`` does
+        (archive -> trash -> row), one at a time so a file that fails to
+        delete fails alone and never leaves another trashed file with its
+        row. Returns ``{"deleted": [...], "failed": [...]}`` in the paths'
+        own spelling; a path with no row counts as failed."""
+        deleted: List[str] = []
+        failed: List[str] = []
+        for file_path in dict.fromkeys(file_paths):
+            try:
+                ok = await self.delete_media(file_path)
+            except Exception as e:
+                # The type only: an OSError's text quotes the path.
+                logger.warning("Batch delete: a file failed (%s)", type(e).__name__)
+                ok = False
+            (deleted if ok else failed).append(file_path)
+        return {"deleted": deleted, "failed": failed}
+
     async def set_favorite(self, file_path: str, is_favorite: bool) -> bool:
         """★ only: the grade and its reasons are never touched."""
         return await asyncio.to_thread(

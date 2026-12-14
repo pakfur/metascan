@@ -3,6 +3,7 @@ import { computed } from 'vue'
 import { useFoldersStore } from '../../stores/folders'
 import { useMediaStore } from '../../stores/media'
 import { useFoldersUi } from '../../composables/useFoldersUi'
+import SelectActions from './SelectActions.vue'
 
 const foldersStore = useFoldersStore()
 const mediaStore = useMediaStore()
@@ -55,6 +56,7 @@ const view = computed<View>(() => {
     >
       <i class="pi pi-sliders-h" />Edit rules
     </button>
+    <SelectActions />
     <span class="scope-count">
       {{ view.count }} item{{ view.count === 1 ? '' : 's' }}
     </span>

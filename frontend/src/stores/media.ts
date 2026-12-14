@@ -3,7 +3,13 @@ import { ref, computed } from 'vue'
 import type { Media } from '../types/media'
 import type { Grade } from '../types/judgments'
 import type { ActiveFilters } from '../types/filters'
-import { fetchAllMedia, fetchMediaDetails, updateMedia, deleteMedia } from '../api/media'
+import {
+  fetchAllMedia,
+  fetchMediaDetails,
+  updateMedia,
+  deleteMedia,
+  deleteMediaBatch,
+} from '../api/media'
 import { applyFilters } from '../api/filters'
 import { useFoldersStore } from './folders'
 import { useSearchStore } from './search'
@@ -17,6 +23,11 @@ export const useMediaStore = defineStore('media', () => {
   const filteredPaths = ref<Set<string> | null>(null)
   const favoritePaths = ref<Set<string>>(new Set())
   const selectedMedia = ref<Media | null>(null)
+  // Select mode (desktop grid). `selectedMedia` above is the FOCUS (one
+  // item, highlighted, what the details panel shows); `selectedPaths` is
+  // the Select-mode selection, any number of items. Filters and folder
+  // scope never change it: an item scoped out of view stays selected.
+  const selectMode = ref(false)
   const selectedPaths = ref<Set<string>>(new Set())
   const sortOrder = ref('date_added')
   const favoritesOnly = ref(false)
@@ -112,6 +123,7 @@ export const useMediaStore = defineStore('media', () => {
     try {
       const data = await fetchAllMedia(serverSort(sortOrder.value), false, true)
       allMedia.value = data
+      pruneSelection()
       favoritePaths.value = new Set(
         data.filter((m) => m.is_favorite).map((m) => m.file_path),
       )
@@ -223,12 +235,83 @@ export const useMediaStore = defineStore('media', () => {
     if (entry && (entry.grade ?? null) !== grade) entry.grade = grade
   }
 
+  function setSelectMode(on: boolean) {
+    selectMode.value = on
+  }
+
+  function isPathSelected(path: string): boolean {
+    return selectedPaths.value.has(path)
+  }
+
+  // Every write replaces the Set, so computeds over it re-run.
+  function setPathsSelected(paths: Iterable<string>, on: boolean) {
+    const next = new Set(selectedPaths.value)
+    let changed = false
+    for (const p of paths) {
+      if (on && !next.has(p)) {
+        next.add(p)
+        changed = true
+      } else if (!on && next.delete(p)) {
+        changed = true
+      }
+    }
+    if (changed) selectedPaths.value = next
+  }
+
+  function togglePathSelected(path: string): boolean {
+    const on = !selectedPaths.value.has(path)
+    setPathsSelected([path], on)
+    return on
+  }
+
+  // Select All / Clear act on the items in view (the filtered, scoped list).
+  function selectAllInView() {
+    setPathsSelected(
+      scopedMedia.value.map((m) => m.file_path),
+      true,
+    )
+  }
+
+  function clearSelectionInView() {
+    setPathsSelected(
+      scopedMedia.value.map((m) => m.file_path),
+      false,
+    )
+  }
+
+  // Drop selected paths whose row is gone (deleted here, in another tab, or
+  // by library hygiene), so Delete's count is never inflated by ghosts.
+  function pruneSelection() {
+    if (selectedPaths.value.size === 0) return
+    const live = new Set(allMedia.value.map((m) => m.file_path))
+    const next = new Set([...selectedPaths.value].filter((p) => live.has(p)))
+    if (next.size !== selectedPaths.value.size) selectedPaths.value = next
+  }
+
+  // Deletes every selected item, in view or not. Returns the counts; the
+  // ones that failed stay selected.
+  async function deleteSelected(): Promise<{ deleted: number; failed: number }> {
+    const paths = [...selectedPaths.value]
+    if (paths.length === 0) return { deleted: 0, failed: 0 }
+    const result = await deleteMediaBatch(paths)
+    const gone = new Set(result.deleted)
+    allMedia.value = allMedia.value.filter((m) => !gone.has(m.file_path))
+    if (selectedMedia.value && gone.has(selectedMedia.value.file_path)) {
+      selectedMedia.value = null
+    }
+    const folders = useFoldersStore()
+    for (const p of gone) folders.purgePath(p)
+    setPathsSelected(gone, false)
+    return { deleted: result.deleted.length, failed: result.failed.length }
+  }
+
   async function removeMedia(media: Media) {
     await deleteMedia(media.file_path)
     allMedia.value = allMedia.value.filter((m) => m.file_path !== media.file_path)
     if (selectedMedia.value?.file_path === media.file_path) {
       selectedMedia.value = null
     }
+    setPathsSelected([media.file_path], false)
     // Keep manual folders consistent — a path that's been deleted from
     // disk shouldn't linger as a dangling member.
     useFoldersStore().purgePath(media.file_path)
@@ -251,6 +334,14 @@ export const useMediaStore = defineStore('media', () => {
     scopedMedia,
     selectedMedia,
     selectedPaths,
+    selectMode,
+    setSelectMode,
+    isPathSelected,
+    setPathsSelected,
+    togglePathSelected,
+    selectAllInView,
+    clearSelectionInView,
+    deleteSelected,
     sortOrder,
     favoritesOnly,
     showHidden,

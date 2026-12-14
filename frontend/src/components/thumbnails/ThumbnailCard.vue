@@ -13,8 +13,11 @@ const props = withDefaults(
     selected: boolean
     deferLoad?: boolean
     inFolder?: boolean
+    // Select mode: show the round select mark; `checked` fills it.
+    selectMode?: boolean
+    checked?: boolean
   }>(),
-  { deferLoad: false, inFolder: false },
+  { deferLoad: false, inFolder: false, selectMode: false, checked: false },
 )
 
 const mediaStore = useMediaStore()
@@ -59,7 +62,7 @@ function onImgError(e: Event) {
 <template>
   <div
     class="thumbnail-card"
-    :class="{ selected, 'in-folder': inFolder }"
+    :class="{ selected, 'in-folder': inFolder, 'select-mode': selectMode, checked }"
     :style="{ width: size + 'px', height: size + 'px' }"
   >
     <img
@@ -72,6 +75,20 @@ function onImgError(e: Event) {
       @error="onImgError"
     />
     <div v-else class="thumb-placeholder" aria-hidden="true" />
+
+    <!-- The grid owns the press on this mark (toggle, then drag-select);
+         dblclick stops here so a quick double toggle never opens the viewer. -->
+    <span
+      v-if="selectMode"
+      class="select-mark"
+      :class="{ on: checked }"
+      role="checkbox"
+      :aria-checked="checked"
+      :title="checked ? 'Selected' : 'Not selected'"
+      @dblclick.stop
+    >
+      <i v-if="checked" class="pi pi-check" />
+    </span>
 
     <button
       class="fav-btn"
@@ -140,6 +157,54 @@ function onImgError(e: Event) {
 
 .thumbnail-card.selected {
   border-color: var(--primary-color);
+}
+
+/* Select mode: the round mark top-left; the video badge and the in-folder
+   dot move right of it. */
+.select-mark {
+  position: absolute;
+  top: 5px;
+  left: 5px;
+  z-index: 3;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.9);
+  background: transparent;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.45), inset 0 0 0 1px rgba(0, 0, 0, 0.25);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #fff;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.select-mark:hover {
+  border-color: #fff;
+  background: rgba(255, 255, 255, 0.15);
+}
+
+.select-mark.on {
+  background: #22c55e;
+  border-color: #22c55e;
+}
+
+.thumbnail-card.select-mode .video-badge {
+  left: 32px;
+}
+
+.thumbnail-card.select-mode.in-folder::after {
+  left: 32px;
+}
+
+.thumbnail-card.select-mode.checked::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: rgba(34, 197, 94, 0.12);
+  pointer-events: none;
+  z-index: 1;
 }
 
 /* In-folder indicator — little blue dot at the top-left. Only shown when
