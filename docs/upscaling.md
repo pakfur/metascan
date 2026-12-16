@@ -105,6 +105,7 @@ An upscaled item is described from its original. Nothing is saved until you run 
 | `upscale_image_seedvr2_7b_api.json` | Images, best quality | SeedVR2 pack and 7B model |
 | `upscale_image_fast_api.json` | Images, a result in seconds | `4x_foolhardy_Remacri.safetensors` in `models/upscale_models` |
 | `upscale_video_seedvr2_7b_api.json` | Videos, best quality | SeedVR2 pack and 7B model |
+| `upscale_video_obssplat_api.json` | Videos, fast: real footage at ×2 to ×8 | The `obs-splat` package, its weights and the ObsSplat node in `data/workflows/comfyui_nodes/` |
 | `upscale_image_moss_refine_api.json` | Moss images: redraws detail and fixes generation flaws | Moss models, Ultimate SD Upscale pack, Remacri |
 | `upscale_image_moss_refine_seedvr2_api.json` | Moss images at large sizes: the refine, then SeedVR2 | All of the above, and the comfyui-unload-model pack |
 | `upscale_minimax_ultimate.json` | MiniMax H3 videos: redraws detail at the larger size, keeps the sound | MiniMax H3 models, MMH3 Ultimate Upscale, the H3 3D latent upscaler |
@@ -161,6 +162,24 @@ These limits matter. Past what fits in VRAM, a run slows from seconds to many mi
 - Images are saved as PNG, and the SeedVR2 workflow drops transparency.
 - Very noisy sources keep some of their colour noise.
 - Video length is limited by the system memory holding the decoded frames, not by VRAM.
+
+### ObsSplat for video
+
+[ObsSplat](https://github.com/latrixlabs/obs-splat) is a small (20M-parameter) video super-resolution model trained on real-world footage. It works on several frames at once, so it doesn't flicker. It takes no prompt and no seed, and it is much faster than SeedVR2: a 2-second 320 × 240 clip at ×4 takes about 15 seconds once its kernels are compiled.
+
+- **Scale.** The model enlarges by 2, 4, 6 or 8. The workflow runs the smallest of these that reaches the chosen scale, then resizes to the exact size.
+- **Max size** caps the long edge (2560 by default), and is never below the clip's own size.
+- **The first run at a new size is slow.** Triton compiles the GPU kernels for each new input size, about 1 to 2 minutes, and keeps them in `ComfyUI-ObsSplat/_triton_cache` for next time.
+- The workflow keeps the source's sound and frame rate.
+
+**Setup.** ObsSplat's kernels need Triton 3.8. ComfyUI's own torch build comes with an older Triton (3.6 for torch 2.10), which can't compile them. So the node in `data/workflows/comfyui_nodes/ComfyUI-ObsSplat/` doesn't run the model inside ComfyUI. It runs it in a separate worker process that uses its own copy of Triton 3.8, and the Triton the rest of ComfyUI uses is left alone. With ComfyUI's Python (`python_embeded\python.exe` in the portable build):
+
+1. `python -m pip install --no-deps git+https://github.com/latrixlabs/obs-splat`. Its other dependencies (NumPy, OpenCV, safetensors) are already in ComfyUI.
+2. Copy `data/workflows/comfyui_nodes/ComfyUI-ObsSplat` into `ComfyUI/custom_nodes/`, then `python -m pip install --no-deps --target ComfyUI/custom_nodes/ComfyUI-ObsSplat/_triton38 "triton-windows==3.8.*"` (on Linux, `triton==3.8.*`).
+3. Download the weights into `ComfyUI/models/obssplat/` (77 MB, the download is checked against the published SHA-256): `python -c "import obssplat; obssplat.download_weights('ComfyUI/models/obssplat/obssplat.safetensors')"`.
+4. Restart ComfyUI.
+
+The worker gets the GPU to itself (the node unloads ComfyUI's models first). It is started without ComfyUI's `cudaMallocAsync` allocator setting, because under that allocator ObsSplat's CUDA graphs crash the process. Stop in ComfyUI ends the worker.
 
 ## The Original folder
 

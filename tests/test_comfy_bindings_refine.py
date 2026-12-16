@@ -349,3 +349,39 @@ def test_the_seedvr2_video_upscale_caps_its_long_edge():
     assert short_edge(2, 1920, 1080, 2560) == 1440  # long edge 2560
     assert short_edge(2, 1920, 1080, 1280) == 1080  # never below the source
     assert short_edge(4, 1920, 1080, 0) == 1442  # the 3.7 MP cap still holds
+
+
+def test_the_obssplat_video_upscale_wires_scale_size_and_sound():
+    raw = (ROOT / "upscale_video_obssplat_api.json").read_text(encoding="utf-8")
+    wf = json.loads(raw)
+    assert not validate_workflow(wf, "upscale_video", None, None).findings
+    b = resolve_bindings(wf, "upscale_video")
+    assert b.scale is not None and b.max_size is not None
+    assert b.seed is None and b.steps is None and b.denoise is None
+    upscaler = next(
+        n for n in wf.values() if n["class_type"] == "ObsSplatVideoUpscaleIsolated"
+    )
+    # The dialog's Scale and Max size reach the node through their primitives.
+    assert upscaler["inputs"]["scale"] == [b.scale, 0]
+    assert upscaler["inputs"]["max_size"] == [b.max_size, 0]
+    # Same frame count out as in, so the source's sound and frame rate fit.
+    assert upscaler["inputs"]["time_scale"] == 1
+    create = next(n for n in wf.values() if n["class_type"] == "CreateVideo")
+    components = next(
+        i for i, n in wf.items() if n["class_type"] == "GetVideoComponents"
+    )
+    assert create["inputs"]["audio"] == [components, 1]
+    assert create["inputs"]["fps"] == [components, 2]
+    params = GenerationParams(
+        positive=None,
+        seed=None,
+        width=0,
+        height=0,
+        batch_size=1,
+        source_video="clip.mp4",
+        scale=4.0,
+        max_size=1920,
+    )
+    out = apply_overrides(wf, b, params)
+    assert out[b.scale]["inputs"]["value"] == 4.0
+    assert out[b.max_size]["inputs"]["value"] == 1920

@@ -1,0 +1,109 @@
+{
+  "1": {
+    "class_type": "LoadVideo",
+    "inputs": {
+      "file": "example.mp4"
+    },
+    "_meta": {
+      "title": "MS_SOURCE_VIDEO"
+    }
+  },
+  "2": {
+    "class_type": "GetVideoComponents",
+    "inputs": {
+      "video": [
+        "1",
+        0
+      ]
+    },
+    "_meta": {
+      "title": "GetVideoComponents"
+    }
+  },
+  "3": {
+    "class_type": "PrimitiveFloat",
+    "inputs": {
+      "value": 2.0
+    },
+    "_meta": {
+      "title": "MS_SCALE"
+    }
+  },
+  "4": {
+    "class_type": "PrimitiveInt",
+    "inputs": {
+      "value": 2560
+    },
+    "_meta": {
+      "title": "MS_MAX_SIZE"
+    }
+  },
+  "10": {
+    "class_type": "ObsSplatVideoUpscaleIsolated",
+    "inputs": {
+      "images": [
+        "2",
+        0
+      ],
+      "scale": [
+        "3",
+        0
+      ],
+      "max_size": [
+        "4",
+        0
+      ],
+      "weights_path": "",
+      "time_scale": 1,
+      "exposure": 0.0,
+      "scene_cut": "auto",
+      "tile": 448,
+      "overlap": 32,
+      "halo": 16
+    },
+    "_meta": {
+      "title": "ObsSplat (model scale 2/4/6/8, resized to the exact size)"
+    }
+  },
+  "20": {
+    "class_type": "CreateVideo",
+    "inputs": {
+      "images": [
+        "10",
+        0
+      ],
+      "fps": [
+        "2",
+        2
+      ],
+      "audio": [
+        "2",
+        1
+      ],
+      "bit_depth": [
+        "2",
+        3
+      ]
+    },
+    "_meta": {
+      "title": "Frames + source audio and frame rate"
+    }
+  },
+  "21": {
+    "class_type": "SaveVideo",
+    "inputs": {
+      "video": [
+        "20",
+        0
+      ],
+      "filename_prefix": "upscale/obssplat",
+      "format": "mp4",
+      "format.codec": "h264",
+      "format.codec.encoding": "re-encode",
+      "format.codec.encoding.crf": 16.0
+    },
+    "_meta": {
+      "title": "MS_SAVE"
+    }
+  }
+}
