@@ -1,13 +1,17 @@
 """Prompt-writer adapters served by the writer llama-server.
 
 The writer's llama-server spawns with ``--lora <file>`` for every servable
-adapter plus ``--lora-init-without-apply``; an adapter request carries
-``"lora": [{"id": <position>, "scale": 1.0}]`` and a base request carries no
-``lora`` field at all. A registry change restarts the writer only when it is
-idle. Outputs written with adapter N record ``writer_id = adapter:N``.
+adapter plus ``--lora-init-without-apply``. That flag does not zero the
+adapters (the real llama-server starts each at scale 1.0, and a request with
+no ``lora`` field runs with them all), so the client zeroes them with
+``POST /lora-adapters`` before it reports ready. An adapter request carries
+``"lora": [{"id": <position>, "scale": 1.0}]`` and a base request names
+every loaded adapter at 0.0. A registry change restarts the writer only when
+it is idle. Outputs written with adapter N record ``writer_id = adapter:N``.
 
-The llama-server here is ``tests/_fake_llama_server.py`` (it records its argv
-and every request body); all prompts are synthetic.
+The llama-server here is ``tests/_fake_llama_server.py`` (it records its
+argv, every request body and the adapters each request ran with, and starts
+its adapters at 1.0 as the real one does); all prompts are synthetic.
 """
 
 from __future__ import annotations
@@ -70,6 +74,14 @@ class Recorder:
 
     def bodies(self) -> List[Dict[str, Any]]:
         return [e["body"] for e in self._entries() if "body" in e]
+
+    def applied(self) -> List[List[int]]:
+        """The adapter ids each chat request actually ran with."""
+        return [e["applied"] for e in self._entries() if "body" in e]
+
+    def kinds(self) -> List[str]:
+        """``argv`` / ``lora_adapters`` / ``body``, in the order they came."""
+        return [next(iter(e)) for e in self._entries()]
 
 
 def _loras_of(argv: List[str]) -> List[str]:
@@ -210,7 +222,7 @@ def test_servable_adapter_files_reads_the_registry(tmp_path: Path) -> None:
 # ---- requests ---------------------------------------------------------------
 
 
-async def test_base_request_has_no_lora_key_and_adapter_request_its_position(
+async def test_base_request_zeroes_every_adapter_and_adapter_request_its_position(
     setup: Any,
 ) -> None:
     build, _source, rec, a, b = setup
@@ -231,12 +243,74 @@ async def test_base_request_has_no_lora_key_and_adapter_request_its_position(
     assert _loras_of(spawns[0]) == [str(a), str(b)]
     assert "--lora-init-without-apply" in spawns[0]
     base, second, first, by_id = rec.bodies()
-    # The base request is the pre-adapter shape, key for key.
-    assert set(base) == {"messages", "max_tokens", "temperature"}
+    # The base request names every loaded adapter at 0: a missing field
+    # would run it with each adapter at its server-wide scale.
+    assert base["lora"] == [{"id": 0, "scale": 0.0}, {"id": 1, "scale": 0.0}]
     assert second["lora"] == [{"id": 1, "scale": 1.0}]
     assert first["lora"] == [{"id": 0, "scale": 1.0}]
     assert by_id["lora"] == [{"id": 1, "scale": 1.0}]
-    assert {k: v for k, v in second.items() if k != "lora"} == base
+    assert {k: v for k, v in second.items() if k != "lora"} == {
+        k: v for k, v in base.items() if k != "lora"
+    }
+    # What the server ran: nothing for the base request, one adapter each.
+    assert rec.applied() == [[], [1], [0], [1]]
+
+
+async def test_adapters_are_zeroed_server_wide_before_the_client_is_ready(
+    setup: Any,
+) -> None:
+    import httpx
+
+    build, _source, rec, _a, _b = setup
+    roles = build()
+    await roles.refresh_adapters()
+    client = roles.client("writer")
+    await client.ensure_started(BASE)
+
+    # The zeroing POST lands after the spawn and before any request.
+    assert rec.kinds()[:2] == ["argv", "lora_adapters"]
+    entries = rec._entries()
+    assert entries[1]["lora_adapters"] == [
+        {"id": 0, "scale": 0.0},
+        {"id": 1, "scale": 0.0},
+    ]
+    # So even a request with no "lora" field (another caller, an older
+    # build of this client) runs the base model.
+    assert client._http is not None
+    r = await client._http.post(
+        "/v1/chat/completions",
+        json={"messages": [{"role": "user", "content": "SYNTH"}]},
+    )
+    assert r.status_code == 200
+    assert rec.applied()[-1] == []
+    async with httpx.AsyncClient(base_url=str(client._http.base_url)) as raw:
+        listed = (await raw.get("/lora-adapters")).json()
+    assert [a["scale"] for a in listed] == [0.0, 0.0]
+
+
+async def test_a_restart_for_new_adapters_zeroes_them_again(
+    setup: Any, tmp_path: Path
+) -> None:
+    build, source, rec, _a, _b = setup
+    roles = build()
+    await roles.refresh_adapters()
+    client = roles.client("writer")
+    await client.ensure_started(BASE)
+    c = _gguf(tmp_path, 3)
+    source.files.append(AdapterFile(3, "t2i", BASE, c))
+    await roles.refresh_adapters()
+    await _ask(client, lora_path=c)
+    await _ask(client)
+    zeroings = [e["lora_adapters"] for e in rec._entries() if "lora_adapters" in e]
+    assert len(rec.spawns()) == 2 and len(zeroings) == 2
+    assert [item["id"] for item in zeroings[-1]] == [0, 1, 2]
+    assert rec.applied()[-2:] == [[2], []]
+
+
+def test_a_client_without_adapters_keeps_the_pre_adapter_body() -> None:
+    client = VlmClient()
+    assert client._lora_field(None) is None
+    assert client._lora_field(0) == [{"id": 0, "scale": 1.0}]
 
 
 async def test_a_general_only_client_loads_no_adapters(tmp_path: Path) -> None:

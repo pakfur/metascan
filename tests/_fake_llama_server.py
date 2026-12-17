@@ -49,14 +49,43 @@ _FAKE_SCRIPT = textwrap.dedent(
     record({"argv": sys.argv[1:]})
 
     state = {"ready": False, "served": 0}
+    # As the real llama-server (b10456, b13418): every --lora starts at
+    # scale 1.0 even with --lora-init-without-apply.
+    scales = [1.0] * len(args.lora)
 
     async def health(request):
         if args.health_fails_forever or not state["ready"]:
             return web.Response(status=503, text='{"status":"loading"}')
         return web.json_response({"status": "ok"})
 
+    async def lora_get(request):
+        return web.json_response(
+            [{"id": i, "path": p, "scale": scales[i]} for i, p in enumerate(args.lora)]
+        )
+
+    async def lora_post(request):
+        body = await request.json()
+        record({"lora_adapters": body})
+        for item in body:
+            scales[int(item["id"])] = float(item["scale"])
+        return web.json_response({"success": True})
+
+    def applied(body):
+        # The adapters a request runs with: a non-empty "lora" list sets
+        # the ids it names and leaves the rest at 0; no field, or an empty
+        # list, uses the server-wide scales.
+        req = body.get("lora")
+        if req:
+            eff = [0.0] * len(args.lora)
+            for item in req:
+                eff[int(item["id"])] = float(item["scale"])
+        else:
+            eff = list(scales)
+        return [i for i, s in enumerate(eff) if s != 0.0]
+
     async def chat(request):
-        record({"body": await request.json()})
+        body = await request.json()
+        record({"body": body, "applied": applied(body)})
         if args.reply_delay_ms:
             await asyncio.sleep(args.reply_delay_ms / 1000.0)
         state["served"] += 1
@@ -82,6 +111,8 @@ _FAKE_SCRIPT = textwrap.dedent(
         sys.stderr.flush()
         app = web.Application()
         app.router.add_get("/health", health)
+        app.router.add_get("/lora-adapters", lora_get)
+        app.router.add_post("/lora-adapters", lora_post)
         app.router.add_post("/v1/chat/completions", chat)
         runner = web.AppRunner(app)
         await runner.setup()

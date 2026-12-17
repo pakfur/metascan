@@ -164,7 +164,9 @@ the root CLAUDE.md still applies.
   per path plus `--lora-init-without-apply`, and `_loaded_lora_paths` is
   what the running server spawned with. `generate_text(lora_id=…)` /
   `(lora_path=…)` adds `"lora": [{"id": <position>, "scale": 1.0}]` — a
-  base request has NO `lora` key (byte-identical to before; tested).
+  base request to a server holding adapters names every one at 0.0
+  (`_lora_field`; next bullet says why), and a client with no adapters
+  sends no `lora` key (byte-identical to before; tested).
   `lora_path` is resolved against the running server right before the POST
   (with the HTTP client snapshot, after any image encoding). An adapter
   added after the spawn restarts the server (`_ensure_lora` /
@@ -307,9 +309,23 @@ the root CLAUDE.md still applies.
 - **LoRA adapter serving (prompt-writer adapters).** `VlmClient(lora_paths=...)`
   adds one `--lora <adapter.gguf>` per adapter followed by a single
   `--lora-init-without-apply` (only when the list is non-empty, so a
-  base-only command line is unchanged). The adapters are loaded but not
-  applied; each request selects one with `lora: [{id: <position>, scale: 1}]`
-  and the `lora` key is absent from base requests. The position is the index
+  base-only command line is unchanged). **That flag does not leave them
+  unapplied**: llama-server (b10456 and b13418, measured with synthetic
+  adapters) starts every adapter at scale 1.0, and a request with no `lora`
+  field, or an empty list, runs with every adapter applied. A non-empty list
+  applies the ids it names and treats the rest as 0. So `_health_probe_loop`
+  sends `POST /lora-adapters` with every id at 0.0 (`_zero_lora_scales`)
+  before READY (a refusal is retried with the next probe), and every
+  request on a client holding adapters carries `lora`
+  (`_lora_field`): `[{id: <position>, scale: 1}]` for an adapter request,
+  every id at 0.0 for a base one (`generate_text`, `generate_tags`,
+  `chat_stream`). Never send a base request without it, never send an empty
+  list, and do not use `--lora-scaled FILE:0` instead: on Windows the drive
+  letter's colon breaks its parsing. `tests/_fake_llama_server.py` starts
+  its adapters at 1.0 and records what each request ran with (`applied`).
+  Base writer output from before this fix (scorecard base prompts and
+  base-writer T2I / I2V prompts while adapters were loaded) was written with
+  every adapter applied. The position is the index
   in the list the RUNNING server was spawned with (`_loaded_lora_paths`,
   snapshotted at `start()`), resolved together with the HTTP client right
   before the POST. Never compute it from the registry's current list.

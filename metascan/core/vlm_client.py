@@ -151,8 +151,11 @@ class VlmClient:
     ) -> None:
         self._spawn_override = spawn_override
         # LoRA adapters (GGUF) the next llama-server spawn loads, in order:
-        # ``--lora <p>`` each, plus ``--lora-init-without-apply`` so a request
-        # without a ``lora`` field is the base model. VlmRoles sets it for
+        # ``--lora <p>`` each, plus ``--lora-init-without-apply``. That flag
+        # does NOT zero them (llama.cpp b10456 and b13418 start every adapter
+        # at scale 1.0, and a request with no ``lora`` field gets them all),
+        # so the health probe zeroes them before READY and every request
+        # names its adapters (``_lora_field``). VlmRoles sets it for
         # the writer from the adapter registry. ``_loaded_lora_paths`` is
         # what the running server was spawned with: a request's adapter
         # position is its index there.
@@ -449,8 +452,10 @@ class VlmClient:
         ]
         cmd += list(spec.extra_args)
         if self.lora_paths:
-            # Every adapter is loaded at scale 0; a request picks one with
-            # ``"lora": [{"id": <position>, "scale": 1.0}]``.
+            # The adapters load at scale 1.0 whatever the flag says; the
+            # health probe zeroes them (``_zero_lora_scales``) before READY,
+            # and a request picks one with ``"lora": [{"id": <position>,
+            # "scale": 1.0}]`` or none with every id at 0.0 (``_lora_field``).
             for path in self.lora_paths:
                 cmd += ["--lora", str(path)]
             cmd.append("--lora-init-without-apply")
@@ -475,6 +480,41 @@ class VlmClient:
             return self._loaded_lora_paths.index(Path(path))
         except ValueError:
             return None
+
+    def _lora_field(self, lora_id: Optional[int]) -> Optional[List[Dict[str, Any]]]:
+        """The request's ``lora`` value, or None for no field.
+
+        An adapter request names only its adapter: llama-server applies the
+        ids a list names and treats the ones it leaves out as 0. A base
+        request to a server that loaded adapters names every id at 0.0,
+        since a missing field (or an empty list) applies each adapter at its
+        server-wide scale, which ``--lora-init-without-apply`` leaves at 1.0.
+        With no adapters loaded the body keeps the pre-adapter shape.
+        Read right before the POST, with the server it goes to."""
+        if lora_id is not None:
+            return [{"id": int(lora_id), "scale": 1.0}]
+        if self._loaded_lora_paths:
+            return [
+                {"id": i, "scale": 0.0} for i in range(len(self._loaded_lora_paths))
+            ]
+        return None
+
+    async def _zero_lora_scales(self) -> bool:
+        """Set every loaded adapter's server-wide scale to 0 (see
+        ``_lora_field``). True when there is nothing to zero or the server
+        accepted it."""
+        if not self._loaded_lora_paths or self._http is None:
+            return True
+        body = [{"id": i, "scale": 0.0} for i in range(len(self._loaded_lora_paths))]
+        try:
+            r = await self._http.post("/lora-adapters", json=body)
+        except httpx.HTTPError as e:
+            logger.debug("zeroing LoRA scales failed: %s", type(e).__name__)
+            return False
+        if r.status_code != 200:
+            logger.debug("zeroing LoRA scales: HTTP %s", r.status_code)
+            return False
+        return True
 
     async def restart_for_loras(self) -> bool:
         """Stop a resident server spawned with a stale adapter list so its
@@ -589,7 +629,9 @@ class VlmClient:
                 return
             try:
                 r = await self._http.get("/health")
-                if r.status_code == 200:
+                # Not READY until the adapters' server-wide scales are 0:
+                # a refused zeroing is retried with the next probe.
+                if r.status_code == 200 and await self._zero_lora_scales():
                     self._respawn_attempts = 0
                     self._reload_failures = 0
                     self._reload_failed_at = None
@@ -1124,6 +1166,11 @@ class VlmClient:
             "max_tokens": 512,
             "temperature": 0.2,
         }
+        # Tagging is never an adapter request: on a client that carries
+        # adapters (general and writer on one model) name them all at 0.
+        lora = self._lora_field(None)
+        if lora is not None:
+            body["lora"] = lora
         try:
             r = await self._http.post(
                 "/v1/chat/completions", json=body, timeout=timeout
@@ -1244,10 +1291,9 @@ class VlmClient:
                 raise AdapterNotLoadedError(
                     f"adapter {Path(lora_path).parent.name} is not loaded"
                 )
-        if lora_id is not None:
-            # Only an adapter request carries the field: a base request
-            # stays byte-identical to the pre-adapter shape.
-            body["lora"] = [{"id": int(lora_id), "scale": 1.0}]
+        lora = self._lora_field(lora_id)
+        if lora is not None:
+            body["lora"] = lora
         try:
             r = await http.post("/v1/chat/completions", json=body, timeout=timeout)
             r.raise_for_status()
@@ -1326,6 +1372,9 @@ class VlmClient:
             "temperature": temperature,
             "stream": True,
         }
+        lora = self._lora_field(None)
+        if lora is not None:
+            body["lora"] = lora
         http = self._http
         try:
             async with http.stream(
