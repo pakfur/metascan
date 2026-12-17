@@ -117,6 +117,9 @@ function isClipLoaded(row: ModelRow): boolean {
       <div v-if="row.writer_training && row.hint" class="desc" data-testid="writer-training-hint">
         {{ row.hint }}
       </div>
+      <div v-if="row.runtime_warning" class="desc warn-inline" data-testid="runtime-warning">
+        {{ row.runtime_warning }}
+      </div>
     </div>
     <div class="col status">
       <span class="chip" :style="{ color: statusLabel(row).color, borderColor: statusLabel(row).color }">
@@ -151,10 +154,10 @@ function isClipLoaded(row: ModelRow): boolean {
       <button
         v-if="row.download_allowed !== false"
         class="btn-small"
-        :disabled="row.status === 'available' || !!models.downloading[row.id] || !isModelDownloadable(row)"
+        :disabled="(row.status === 'available' && !row.runtime_update) || !!models.downloading[row.id] || !isModelDownloadable(row)"
         @click="emit('download', row)"
       >
-        Download
+        {{ row.runtime_update ? 'Update' : 'Download' }}
       </button>
       <button
         v-if="!row.id.startsWith('clip-') && row.managed !== false"

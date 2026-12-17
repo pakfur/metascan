@@ -39,6 +39,12 @@ export interface ModelRow {
   release?: string | null
   server_release?: string
   release_mismatch?: boolean
+  /** VLM rows: the shared llama.cpp runtime is older than the pinned
+   *  release; Download (shown as Update) fetches only the runtime. */
+  runtime_update?: boolean
+  /** VLM rows: why the runtime needs attention (update, or an old
+   *  self-built override); empty when it is current. */
+  runtime_warning?: string
 }
 
 export interface ModelsStatusResponse {

@@ -124,3 +124,73 @@ def test_windows_zip_extracts_flat_beside_the_binary(tmp_path, monkeypatch):
     assert dest.read_bytes() == b"MZ"
     assert (tmp_path / "out" / "ggml-cuda.dll").exists()
     assert not (tmp_path / "out" / "extras").exists()
+
+
+# ---- the pinned release: re-download when the marker differs -----------------
+
+
+def _windows_zip(path: Path, payload: bytes) -> None:
+    with zipfile.ZipFile(path, "w") as zf:
+        zf.writestr("llama-server.exe", payload)
+        zf.writestr("ggml-cuda.dll", payload)
+
+
+@pytest.fixture
+def win_bin(tmp_path, monkeypatch):
+    from metascan.utils import llama_server
+
+    monkeypatch.setattr(llama_server, "get_global_data_dir", lambda: tmp_path)
+    monkeypatch.setattr(
+        "metascan.utils.llama_server.binary_filename", lambda: "llama-server.exe"
+    )
+    return tmp_path / "bin" / "llama-server.exe"
+
+
+def test_a_binary_from_another_release_is_downloaded_again(tmp_path, win_bin):
+    from metascan.utils.llama_server import installed_release, write_release_marker
+
+    win_bin.parent.mkdir(parents=True)
+    win_bin.write_bytes(b"OLD")
+    write_release_marker("b10456")
+    archive = tmp_path / "new.zip"
+    _windows_zip(archive, b"NEW")
+
+    target = DownloadTarget(url=archive.as_uri(), dest=win_bin, release="b13418")
+    assert _ensure_target(target) is True
+    assert win_bin.read_bytes() == b"NEW"
+    assert installed_release() == "b13418"
+
+
+def test_a_binary_from_the_pinned_release_is_kept(tmp_path, win_bin):
+    from metascan.utils.llama_server import write_release_marker
+
+    win_bin.parent.mkdir(parents=True)
+    win_bin.write_bytes(b"CURRENT")
+    write_release_marker("b13418")
+    target = DownloadTarget(
+        url=(tmp_path / "never-fetched.zip").as_uri(), dest=win_bin, release="b13418"
+    )
+    assert _ensure_target(target) is True
+    assert win_bin.read_bytes() == b"CURRENT"
+
+
+def test_a_target_without_a_release_is_presence_only(tmp_path, win_bin):
+    win_bin.parent.mkdir(parents=True)
+    win_bin.write_bytes(b"MINE")
+    target = DownloadTarget(url=(tmp_path / "never.zip").as_uri(), dest=win_bin)
+    assert _ensure_target(target) is True
+    assert win_bin.read_bytes() == b"MINE"
+
+
+def test_a_failed_update_leaves_the_old_marker(tmp_path, win_bin):
+    from metascan.utils.llama_server import installed_release, write_release_marker
+
+    win_bin.parent.mkdir(parents=True)
+    win_bin.write_bytes(b"OLD")
+    write_release_marker("b10456")
+    target = DownloadTarget(
+        url=(tmp_path / "missing.zip").as_uri(), dest=win_bin, release="b13418"
+    )
+    with pytest.raises(Exception):
+        _ensure_target(target)
+    assert installed_release() == "b10456"

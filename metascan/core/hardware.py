@@ -381,13 +381,19 @@ def feature_gates(report: HardwareReport) -> "dict[str, Gate]":
     # records presence so the UI can render an actionable prompt.
     # TODO Task 3: hoist this to module-level imports once the full
     # implementation lands and we've confirmed it doesn't pull heavy deps.
-    from metascan.utils.llama_server import binary_path
+    from metascan.utils.llama_server import binary_path, runtime_status
 
     has_binary = binary_path().exists()
+    # An older runtime still serves the models it supported, so it stays
+    # available; the reason says it should be updated.
     gates["llama-server"] = Gate(
         available=has_binary,
         recommended=has_binary,
-        reason="" if has_binary else "Click to install llama.cpp runtime.",
+        reason=(
+            runtime_status()["warning"]
+            if has_binary
+            else "Click to install llama.cpp runtime."
+        ),
     )
 
     # ---- Prompt-writer LoRA training ----

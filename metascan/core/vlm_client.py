@@ -33,6 +33,7 @@ from typing import (
     List,
     Optional,
     Sequence,
+    Set,
     Tuple,
 )
 
@@ -46,7 +47,7 @@ from metascan.core.vlm_models import (
     serving_spec,
 )
 from metascan.utils.app_paths import get_global_data_dir
-from metascan.utils.llama_server import binary_path
+from metascan.utils.llama_server import binary_path, runtime_status
 
 logger = logging.getLogger(__name__)
 
@@ -130,6 +131,23 @@ class AdapterLoadingError(AdapterNotLoadedError):
 # How long a request for a newly registered adapter waits for the server to
 # go idle before it is refused (``AdapterLoadingError``).
 LORA_IDLE_WAIT_S = 60.0
+
+
+_runtime_warned: Set[str] = set()
+
+
+def _warn_if_runtime_outdated() -> None:
+    """Log, once per message per process, that the llama.cpp runtime is older
+    than the pinned release (an old download or an old self-built override).
+    Models it already served keep working; newer ones may not load."""
+    try:
+        warning = runtime_status()["warning"]
+    except Exception:  # never block a spawn on the check
+        logger.debug("llama.cpp runtime check failed", exc_info=True)
+        return
+    if warning and warning not in _runtime_warned:
+        _runtime_warned.add(warning)
+        logger.warning("%s", warning)
 
 
 def _free_port() -> int:
@@ -392,6 +410,7 @@ class VlmClient:
             self._port = _free_port()
             self._base_url = f"http://127.0.0.1:{self._port}"
             cmd = self._build_command(self._spec, self._port)
+            _warn_if_runtime_outdated()
             logger.info("Spawning llama-server for %s on port %d", model_id, self._port)
             self._proc = subprocess.Popen(
                 cmd,

@@ -161,7 +161,7 @@ def _vlm_status_rows(preload: List[str]) -> List[Dict[str, Any]]:
     from backend.api.vlm import get_vlm_roles
     from backend.services.vlm_roles import ROLES
     from metascan.core.vlm_models import REGISTRY
-    from metascan.utils.llama_server import binary_path
+    from metascan.utils.llama_server import binary_path, runtime_status
 
     vlm_roles = get_vlm_roles()
     role_models: Dict[str, Optional[str]] = (
@@ -170,6 +170,7 @@ def _vlm_status_rows(preload: List[str]) -> List[Dict[str, Any]]:
     rows: List[Dict[str, Any]] = []
     vlm_dir = get_global_data_dir() / "models" / "vlm"
     binary_present = binary_path().exists()
+    runtime = runtime_status()
     for mid, spec in REGISTRY.items():
         gguf = vlm_dir / spec.gguf_filename
         mmproj = vlm_dir / spec.mmproj_filename
@@ -192,6 +193,11 @@ def _vlm_status_rows(preload: List[str]) -> List[Dict[str, Any]]:
                 "is_vlm": True,
                 "roles": [r for r, m in role_models.items() if m == mid],
                 "writer_allowed": spec.writer_allowed,
+                # The shared llama.cpp runtime: an installed model whose
+                # runtime is from an older release offers Download again
+                # (it fetches only the runtime: the weights are present).
+                "runtime_update": present and runtime["update_available"],
+                "runtime_warning": runtime["warning"] if weights_present else "",
             }
         )
     return rows
@@ -634,6 +640,20 @@ async def _download_vlm(mid: str) -> None:
     downloader from ``setup_models`` so the CLI and the Models tab agree on
     target paths and archive layout."""
     _broadcast_download(mid, "download_progress", stage="starting", percent=0.0)
+
+    from metascan.utils.llama_server import bundled_binary_stale
+
+    if bundled_binary_stale():
+        # The runtime is about to be replaced. On Windows a running
+        # llama-server.exe (and its DLLs) cannot be overwritten, so stop
+        # every VLM server first; the next request starts the new build.
+        from backend.api.vlm import get_all_vlm_clients
+
+        for client in get_all_vlm_clients():
+            try:
+                await client.shutdown()
+            except Exception:
+                logger.exception("Stopping a VLM server for the runtime update failed")
 
     def _run() -> None:
         from setup_models import _ensure_target, resolve_vlm_targets

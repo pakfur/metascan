@@ -101,3 +101,20 @@ def test_only_windows_cuda_needs_the_runtime_archive():
     assert "12.4" in _real_runtime_asset(windows)
     assert _real_runtime_asset(SimpleNamespace(os="Windows", cuda=None)) is None
     assert _real_runtime_asset(SimpleNamespace(os="Linux", cuda=gpu)) is None
+
+
+def test_the_bundled_binary_target_pins_the_release(tmp_path, monkeypatch):
+    monkeypatch.setattr(llama_server, "get_global_data_dir", lambda: tmp_path)
+    binary = resolve_vlm_targets("qwen3vl-4b")[2]
+    assert binary.dest == llama_server.bundled_binary_path()
+    assert binary.release == llama_server.LLAMA_CPP_RELEASE
+
+
+def test_a_local_override_target_is_never_replaced(tmp_path, monkeypatch):
+    monkeypatch.setattr(llama_server, "get_global_data_dir", lambda: tmp_path)
+    local = llama_server.local_binary_path()
+    local.parent.mkdir(parents=True)
+    local.write_bytes(b"mine")
+    binary = resolve_vlm_targets("qwen3vl-4b")[2]
+    assert binary.dest == local
+    assert binary.release is None

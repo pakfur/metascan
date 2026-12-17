@@ -67,8 +67,8 @@ def test_pick_release_asset_linux_cpu_fallback():
     assert asset == f"llama-{LLAMA_CPP_RELEASE}-bin-ubuntu-x64.tar.gz"
 
 
-def test_pinned_release_is_b10456():
-    assert LLAMA_CPP_RELEASE == "b10456"
+def test_pinned_release_is_b13418():
+    assert LLAMA_CPP_RELEASE == "b13418"
 
 
 def test_binary_path_lives_in_data_dir():
@@ -114,3 +114,106 @@ def test_release_url_format():
         f"https://github.com/ggml-org/llama.cpp/releases/download/{LLAMA_CPP_RELEASE}/"
     )
     assert url.endswith("llama-x-bin-ubuntu-x64.zip")
+
+
+# ---- release marker / stale runtime ------------------------------------------
+
+
+@pytest.fixture
+def bin_dir(tmp_path, monkeypatch):
+    """A data dir whose bin/ holds a bundled binary; Linux names."""
+    from metascan.utils import llama_server
+
+    monkeypatch.setattr(llama_server, "get_global_data_dir", lambda: tmp_path)
+    monkeypatch.setattr(llama_server, "binary_filename", lambda: "llama-server")
+    d = tmp_path / "bin"
+    d.mkdir()
+    (d / "llama-server").write_bytes(b"bundled")
+    return d
+
+
+def test_a_bundled_binary_without_a_marker_is_stale(bin_dir):
+    from metascan.utils.llama_server import bundled_binary_stale, installed_release
+
+    assert installed_release() is None
+    assert bundled_binary_stale() is True
+
+
+def test_the_marker_decides_whether_the_bundled_binary_is_current(bin_dir):
+    from metascan.utils.llama_server import (
+        bundled_binary_stale,
+        installed_release,
+        write_release_marker,
+    )
+
+    write_release_marker("b10456")
+    assert installed_release() == "b10456"
+    assert bundled_binary_stale() is True
+    write_release_marker()
+    assert installed_release() == LLAMA_CPP_RELEASE
+    assert bundled_binary_stale() is False
+
+
+def test_no_binary_is_missing_not_stale(bin_dir):
+    from metascan.utils.llama_server import bundled_binary_stale
+
+    (bin_dir / "llama-server").unlink()
+    assert bundled_binary_stale() is False
+
+
+def test_a_local_override_is_never_replaced_as_stale(bin_dir):
+    from metascan.utils.llama_server import bundled_binary_stale
+
+    (bin_dir / "local").mkdir()
+    (bin_dir / "local" / "llama-server").write_bytes(b"mine")
+    assert bundled_binary_stale() is False
+
+
+def test_release_number():
+    from metascan.utils.llama_server import release_number
+
+    assert release_number("b13418") == 13418
+    assert release_number("v1.2.0") is None
+
+
+def test_the_version_line_gives_the_build_number():
+    from metascan.utils.llama_server import _VERSION_BUILD
+
+    line = "version: 1.2.0-dev (build 13418, commit b06819177)"
+    m = _VERSION_BUILD.search(line)
+    assert m is not None and m.group(1) == "13418"
+    m = _VERSION_BUILD.search("version: 0.1.0-dev (build 10456, commit f275595dd)")
+    assert m is not None and m.group(1) == "10456"
+
+
+def test_an_older_local_override_is_flagged(bin_dir, monkeypatch):
+    from metascan.utils import llama_server
+
+    (bin_dir / "local").mkdir()
+    (bin_dir / "local" / "llama-server").write_bytes(b"mine")
+    monkeypatch.setattr(llama_server, "local_override_build", lambda: 10456)
+    assert llama_server.local_override_outdated() is True
+    status = llama_server.runtime_status()
+    assert status["local_override"] is True
+    assert status["installed_release"] == "b10456"
+    assert status["update_available"] is False
+    assert "build_llama_server.sh" in status["warning"]
+    monkeypatch.setattr(llama_server, "local_override_build", lambda: 13500)
+    assert llama_server.local_override_outdated() is False
+    assert llama_server.runtime_status()["warning"] == ""
+    # A build number that cannot be read is not flagged.
+    monkeypatch.setattr(llama_server, "local_override_build", lambda: None)
+    assert llama_server.local_override_outdated() is False
+
+
+def test_runtime_status_offers_an_update_for_an_old_download(bin_dir):
+    from metascan.utils.llama_server import runtime_status, write_release_marker
+
+    write_release_marker("b10456")
+    status = runtime_status()
+    assert status["update_available"] is True
+    assert status["installed_release"] == "b10456"
+    assert LLAMA_CPP_RELEASE in status["warning"]
+    write_release_marker()
+    status = runtime_status()
+    assert status["update_available"] is False and status["warning"] == ""

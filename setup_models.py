@@ -41,6 +41,10 @@ class DownloadTarget:
     url: Optional[str] = None
     repo: Optional[str] = None
     filename: Optional[str] = None
+    # The bundled llama-server's pinned release: a binary already on disk
+    # whose marker names another release (or none) is downloaded again, and
+    # the marker is written after the extraction.
+    release: Optional[str] = None
 
 
 def _config_json_path() -> Path:
@@ -70,7 +74,9 @@ def resolve_vlm_targets(model_id: str) -> list[DownloadTarget]:
     from metascan.core.vlm_models import REGISTRY, resolve_repo
     from metascan.utils.llama_server import (
         CUDA_RUNTIME_DLL,
+        LLAMA_CPP_RELEASE,
         binary_path,
+        bundled_binary_path,
         cuda_runtime_asset,
         pick_release_asset,
         release_url,
@@ -96,6 +102,10 @@ def resolve_vlm_targets(model_id: str) -> list[DownloadTarget]:
         DownloadTarget(
             url=release_url(pick_release_asset(rpt)),
             dest=binary_path(),
+            # A user-built override (data/bin/local) is never replaced.
+            release=(
+                LLAMA_CPP_RELEASE if binary_path() == bundled_binary_path() else None
+            ),
         ),
     ]
     runtime = cuda_runtime_asset(rpt)
@@ -113,11 +123,23 @@ def resolve_vlm_targets(model_id: str) -> list[DownloadTarget]:
 resolve_qwen3vl_targets = resolve_vlm_targets
 
 
+def _release_current(t: DownloadTarget) -> bool:
+    """True unless ``t`` pins a release the binary on disk is not from."""
+    if t.release is None:
+        return True
+    from metascan.utils.llama_server import installed_release
+
+    return installed_release() == t.release
+
+
 def _ensure_target(t: DownloadTarget) -> bool:
-    """Fetch one target if it isn't already on disk. Returns True on success."""
-    if t.dest.exists():
+    """Fetch one target if it isn't already on disk (or, for the pinned
+    llama-server, is from another release). Returns True on success."""
+    if t.dest.exists() and _release_current(t):
         print(f"  ✓ {t.dest.name} (already present)")
         return True
+    if t.dest.exists():
+        print(f"  ↻ {t.dest.name} is from another llama.cpp release; updating")
 
     t.dest.parent.mkdir(parents=True, exist_ok=True)
 
@@ -152,6 +174,10 @@ def _ensure_target(t: DownloadTarget) -> bool:
             # Ensure the server binary is executable even if the archive's
             # mode bits were stripped (e.g. some Windows zip producers).
             t.dest.chmod(0o755)
+            if t.release is not None:
+                from metascan.utils.llama_server import write_release_marker
+
+                write_release_marker(t.release)
             print(f"    → {t.dest}")
             return True
         finally:

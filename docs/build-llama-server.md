@@ -74,7 +74,7 @@ venv first: `source venv/bin/activate`.
 
 The script:
 
-1. Reads the pinned release tag (currently `b10456`) from the runtime so
+1. Reads the pinned release tag (currently `b13418`) from the runtime so
    the build matches what the rest of metascan expects.
 2. Clones `ggml-org/llama.cpp` at that tag into a temp directory.
 3. Configures cmake with the appropriate accelerator flag.
@@ -156,13 +156,22 @@ both:
   Qwen3-VL row only fetches the GGUF + mmproj weights, not the bundled
   binary that the local override has already replaced).
 
+The downloaded binary carries a marker, `data/bin/.metascan-release`,
+naming the release it came from. When the pin moves past it (or a binary
+from before markers has none), the VLM rows show **Update**: it stops the
+running VLM servers and downloads the new runtime; the model files stay.
+A local override is never updated this way.
+
 `data/` is gitignored, so your build doesn't leak into commits.
 
-**Rebuild after every `LLAMA_CPP_RELEASE` pin bump.** The override check
-is presence-only — `binary_path()` never compares the local binary's
-version against the pin, it just prefers `data/bin/local/` if the file
-exists. A stale local build silently masks the bundled/downloaded binary
-at the new pin, and on this project the pin bumps aren't cosmetic: the
+**Rebuild after every `LLAMA_CPP_RELEASE` pin bump.** `binary_path()`
+still prefers `data/bin/local/` whenever the file exists, whatever its
+version: your build is never replaced or deleted. Metascan does read its
+build number (`llama-server --version`) and, when it is older than the
+pin, the Qwen-VL rows in Config → Models show a warning and the server log
+says so once when the model starts. A stale local build masks the
+downloaded binary at the new pin, and on this project the pin bumps aren't
+cosmetic: Qwen4 needs b12969 or later, and the
 Qwen3.8 registry entry (`qwen38-27b`) needs llama.cpp ≥ ~b10450 for a
 Gated DeltaNet CUDA kernel fix, and a build from an older tag still
 *loads* the model — it just emits corrupted output instead of failing

@@ -228,15 +228,29 @@ the root CLAUDE.md still applies.
   override (Linux + NVIDIA CUDA is the most common reason — upstream
   ships no Linux CUDA prebuilt). The override naturally suppresses the
   bundled-asset download because both `_vlm_status_rows` and the
-  downloader check `binary_path().exists()`. See
-  `docs/build-llama-server.md`.
+  downloader check `binary_path().exists()`, and it is never replaced.
+  An override older than the pin (`local_override_outdated`: its
+  `--version` build number, probed once per file mtime; unreadable = not
+  flagged) gets a warning on the VLM rows (`runtime_warning`), the
+  `llama-server` gate reason and one server-log WARNING per message
+  (`vlm_client._warn_if_runtime_outdated`). See `docs/build-llama-server.md`.
+- **The downloaded runtime follows the pin.** `write_release_marker`
+  records the release in `data/bin/.metascan-release` after an extraction;
+  the binary `DownloadTarget` carries `release=LLAMA_CPP_RELEASE` (None for
+  a local override), and `_ensure_target` downloads it again when the
+  marker differs (no marker = stale: a binary from before markers). The
+  marker is written only after a successful extraction, so a failed update
+  is retried. `bundled_binary_stale()` makes the VLM rows offer **Update**
+  (`runtime_update`, `available` rows only); `_download_vlm` shuts every
+  VLM client down first, since Windows cannot overwrite a running
+  `llama-server.exe`. The weights are skipped as present, so Update
+  fetches only the runtime.
 - **llama.cpp release archive extraction must flatten `bin/`.** The
   release archives ship the binary plus its sister shared libraries
   (`libllama.so`, `libmtmd.so`, `libggml*.so`, …) under `build/bin/`.
   `llama-server`'s `RUNPATH` is `$ORIGIN`, so every `.so` must land in
   the same directory as the binary or it dies at startup with `error
-  while loading shared libraries`. From `LLAMA_CPP_RELEASE = "b10456"`
-  onward, Linux/macOS assets are `.tar.gz` (Windows stays `.zip`) —
+  while loading shared libraries`. Since b10456 (pinned now: b13418), Linux/macOS assets are `.tar.gz` (Windows stays `.zip`) —
   `setup_models.py` picks `_extract_flat_bin_targz` or
   `_extract_flat_bin_zip` off the URL's suffix in `_ensure_target`.
   Archives also include symlinked SONAME chains (`libllama.so` →
@@ -274,8 +288,8 @@ the root CLAUDE.md still applies.
   every metascan VLM call is GBNF-constrained. Never remove those flags
   without moving all call sites off grammars. The model also requires
   llama.cpp >= ~b10450: older CUDA builds load it fine and silently emit
-  corrupted tokens (Gated DeltaNet kernel bug). `LLAMA_CPP_RELEASE` is
-  pinned accordingly; a stale `data/bin/local/llama-server` built from an
+  corrupted tokens (Gated DeltaNet kernel bug). `LLAMA_CPP_RELEASE`
+  (b13418; Qwen4 needs ≥ b12969) is past that floor; a stale `data/bin/local/llama-server` built from an
   older tag reproduces the garbage-output failure even with a correct pin.
 - **Chat streaming is its own path.** `VlmClient.chat_stream` (used only
   by `backend/api/chat.py`, the Prompt Playground chat window) sends

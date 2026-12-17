@@ -161,7 +161,7 @@ REGISTRY: dict[str, VlmModelSpec] = {
         # MUST stay disabled: llama.cpp grammar enforcement is inactive
         # while thinking is enabled (ggml-org/llama.cpp#20345) and every
         # metascan call is grammar-constrained. Jinja chat templating is
-        # default-enabled as of b10456, so no explicit --jinja flag is
+        # default-enabled (b10456 and later), so no explicit --jinja flag is
         # needed. Requires llama.cpp >= b10450 (DeltaNet CUDA fix) — see
         # utils/llama_server.LLAMA_CPP_RELEASE.
         extra_args=("--reasoning", "off"),
