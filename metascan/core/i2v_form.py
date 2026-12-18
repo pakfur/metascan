@@ -28,6 +28,7 @@ FORM_FIELDS = (
     "duration_s",
     "quality",
     "megapixels",
+    "short_edge",
     "steps",
     "seed",
     "loras",
@@ -96,6 +97,21 @@ def _steps(value: Any) -> Optional[int]:
     return steps
 
 
+def _short_edge(value: Any) -> Optional[int]:
+    # Native 768p: the render's short edge; None = sized by megapixels.
+    if value is None:
+        return None
+    from metascan.core.i2v_compiler import I2V_SHORT_EDGES
+
+    edge = _whole(value, "short_edge")
+    if edge not in I2V_SHORT_EDGES:
+        raise FormStateError(
+            f"short_edge must be one of {', '.join(map(str, I2V_SHORT_EDGES))} "
+            "or null"
+        )
+    return edge
+
+
 def _quality(value: Any) -> str:
     if value not in QUALITIES:
         raise FormStateError(f"quality must be one of {', '.join(QUALITIES)}")
@@ -117,6 +133,7 @@ _VALIDATORS = {
     "duration_s": lambda v: _positive(v, "duration_s"),
     "quality": _quality,
     "megapixels": lambda v: _positive(v, "megapixels"),
+    "short_edge": _short_edge,
     "steps": _steps,
     "seed": lambda v: _whole(v, "seed"),
     "loras": _loras,
@@ -150,14 +167,18 @@ def build_form_state(
     seed: int,
     loras: Optional[Sequence[Mapping[str, Any]]],
     template_id: Optional[str] = None,
+    short_edge: Optional[int] = None,
 ) -> Dict[str, Any]:
-    """The form exactly as it stood when Generate was clicked."""
+    """The form exactly as it stood when Generate was clicked. With
+    ``short_edge`` (Native 768p) set, ``megapixels`` is the budget the
+    dialog keeps for when the size goes back to a megapixel choice."""
     return {
         "idea": idea or "",
         "prompt": prompt,
         "duration_s": float(duration_s),
         "quality": quality,
         "megapixels": float(megapixels),
+        "short_edge": int(short_edge) if short_edge is not None else None,
         "steps": int(steps) if steps is not None else None,
         "seed": int(seed),
         "loras": [dict(entry) for entry in (loras or [])],
@@ -206,6 +227,7 @@ def form_state_for_row(
         "duration_s": row.get("duration_s"),
         "quality": row.get("quality"),
         "megapixels": megapixels,
+        "short_edge": None,
         "steps": row.get("steps"),
         "seed": row.get("seed"),
         "loras": list(rendered_loras) if isinstance(rendered_loras, list) else [],

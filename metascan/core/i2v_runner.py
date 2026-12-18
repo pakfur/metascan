@@ -40,7 +40,8 @@ from metascan.core.library_paths import resolve_under_library
 from metascan.core.i2v_compiler import (
     assemble_i2v_prompt,
     build_i2v_user_prompt,
-    i2v_dims,
+    I2V_SHORT_EDGES,
+    i2v_output_dims,
     i2v_grammar,
     i2v_max_tokens,
     lint_i2v_prompt,
@@ -212,6 +213,7 @@ class I2vBatchRequest:
     megapixels: float
     loras: List[Dict[str, Any]]
     preset_id: int
+    short_edge: Optional[int] = None  # Native 768p; None = by megapixels
     writer: str = "base"
     steps: Optional[int] = None
     template_id: Optional[str] = None
@@ -542,6 +544,7 @@ class I2vRunner:
         draft_prompt: Optional[str] = None,
         writer_model: Optional[str] = None,
         on_submitted: Optional[Callable[[int], None]] = None,
+        short_edge: Optional[int] = None,
     ) -> int:
         # Lineage: a prompt with a draft names the writer that drafted it; one
         # typed from scratch is `manual` whatever the caller says. Only a VLM
@@ -588,6 +591,8 @@ class I2vRunner:
             )
         if steps is not None and int(steps) <= 0:
             raise I2vRequestError(f"Steps must be positive, got {steps}")
+        if short_edge is not None and short_edge not in I2V_SHORT_EDGES:
+            raise I2vRequestError(f"Unsupported short edge {short_edge}")
         src = Path(to_native_path(source_path))
         if not src.exists():
             raise I2vRequestError(f"File not found: {source_path}")
@@ -595,7 +600,13 @@ class I2vRunner:
         # Output size tracks the source aspect ratio: the image IS the
         # first frame, so any other ratio letterboxes or crops it.
         src_w, src_h = await self._source_dims(src)
-        width, height = i2v_dims(src_w, src_h, float(megapixels))
+        width, height = i2v_output_dims(src_w, src_h, float(megapixels), short_edge)
+        # As rendered: a Native 768p clip records its own pixel count.
+        rendered_mp = (
+            round(width * height / 1_000_000, 2)
+            if short_edge is not None
+            else float(megapixels)
+        )
 
         workflow = json.loads(preset["workflow_json"])
         bindings = resolve_bindings(workflow, preset["kind"])
@@ -649,7 +660,8 @@ class I2vRunner:
         self._job_meta[job_id] = {
             "quality": quality,
             "idea": idea,
-            "megapixels": float(megapixels),
+            "megapixels": rendered_mp,
+            "short_edge": short_edge,
             "loras": [dict(entry) for entry in loras],
             # Tagged onto the clip at ingest; session-local in the dialog,
             # so not part of the form.
@@ -668,6 +680,7 @@ class I2vRunner:
                 seed=seed,
                 loras=loras,
                 template_id=template_id,
+                short_edge=short_edge,
             ),
         }
         return job_id
@@ -853,6 +866,7 @@ class I2vRunner:
                 quality=req.quality,
                 seed=seed,
                 megapixels=req.megapixels,
+                short_edge=req.short_edge,
                 loras=req.loras,
                 preset_id=req.preset_id,
                 idea=req.idea,
@@ -1074,7 +1088,8 @@ class I2vRunner:
             "duration_s": params.get("duration_s"),
             "quality": meta.get("quality"),
             "steps": params.get("steps"),
-            "megapixels": meta.get("megapixels"),
+            "megapixels": form.get("megapixels", meta.get("megapixels")),
+            "short_edge": form.get("short_edge"),
             "width": params.get("width") or None,
             "height": params.get("height") or None,
             "loras": [dict(entry) for entry in loras if isinstance(entry, dict)],

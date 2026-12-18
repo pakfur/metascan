@@ -702,7 +702,7 @@ i2v runner nor the VLM. **400** if `duration_s <= 0`.
 ### `POST /api/i2v/batches`
 Body: `{source_path, prompt, duration_s, quality: "fast" | "quality", seed,
 seed_policy: "fixed" | "increment" | "decrement" | "random", batch_size,
-count_per_batch, megapixels = 0.75, loras = [], idea?, writer?, steps?,
+count_per_batch, megapixels = 0.75, short_edge = null, loras = [], idea?, writer?, steps?,
 template_id?, category_ids?, writer_id?, draft_prompt?, writer_model?}`.
 Batch is how many prompts the run uses and Count how many videos each
 renders (`i2v.max_batch_size` / `i2v.max_count_per_batch`, 1..20). Text in
@@ -714,7 +714,9 @@ re-validated against the template library, since the prompt text already
 embodies the cadence. The config's `fast_preset_id` or `quality_preset_id`
 is used for the requested `quality`.
 Output dimensions are derived server-side from the source image's aspect
-ratio and `megapixels` (`i2v_compiler.i2v_dims`) and written to the
+ratio and `megapixels` (`i2v_compiler.i2v_dims`), or with `short_edge: 768`
+(Native 768p, MiniMax H3's canvas: short edge 768, long edge by aspect up to
+1344, `i2v_native_dims`; any other value is 400), and written to the
 preset's `MS_RESOLUTION` node; a workflow without one keeps its baked-in
 resolution. There is no orientation parameter — the source image is the
 first frame, so the output ratio always follows it.

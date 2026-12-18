@@ -26,6 +26,7 @@ from backend.services.gpu_lock import GPU_FREE, gpu_busy_http_error
 from metascan.core.comfy_bindings import BindingError
 from metascan.core.comfy_client import ComfyError, GpuBusyError, PresetNotFoundError
 from metascan.core.i2v_compiler import (
+    I2V_SHORT_EDGES,
     I2vError,
     lint_i2v_prompt,
     music_of,
@@ -138,6 +139,9 @@ class GenerateRequest(BaseModel):
     # image's aspect ratio server-side. Explicit checks rather than
     # Field(gt=0) so a bad value is a 400, not a 422.
     megapixels: float = 0.75
+    # Native 768p: size by this short edge (MiniMax H3's canvas) instead of
+    # the megapixel budget; None = by megapixels.
+    short_edge: Optional[int] = None
     loras: List[Dict[str, Any]] = Field(default_factory=list)
     # Dialog metadata persisted onto the i2v_videos row at ingest.
     idea: Optional[str] = None
@@ -261,6 +265,12 @@ def _checked_form(
         )
     if body.megapixels <= 0:
         raise HTTPException(status_code=400, detail="megapixels must be positive")
+    if body.short_edge is not None and body.short_edge not in I2V_SHORT_EDGES:
+        raise HTTPException(
+            status_code=400,
+            detail="short_edge must be one of "
+            f"{', '.join(map(str, I2V_SHORT_EDGES))} or null",
+        )
     if body.steps is not None and not 1 <= body.steps <= _MAX_STEPS:
         raise HTTPException(
             status_code=400, detail=f"steps must be between 1 and {_MAX_STEPS}"
@@ -326,6 +336,7 @@ async def start_batch(body: BatchRequestBody) -> Dict[str, Any]:
         batch_size=body.batch_size,
         count_per_batch=body.count_per_batch,
         megapixels=body.megapixels,
+        short_edge=body.short_edge,
         loras=body.loras,
         preset_id=preset_id,
         writer=body.writer,

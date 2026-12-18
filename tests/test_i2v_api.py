@@ -597,6 +597,7 @@ class TestI2vFormStateApi(_I2vApiBase):
         "duration_s": 10.0,
         "quality": "quality",
         "megapixels": 0.5,
+        "short_edge": None,
         "steps": 30,
         "seed": 42,
         "loras": [{"name": "a.safetensors", "strength": 0.8}],

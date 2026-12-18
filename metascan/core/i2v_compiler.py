@@ -350,10 +350,61 @@ def i2v_dims(
     return (int(best[1]), int(best[2]))
 
 
+# MiniMax H3's native canvas (open weights): a 768 px short edge, the long
+# edge at most 1344, both on the 32 grid (1344x768 at 16:9). "Native 768p"
+# sizes by that edge instead of a pixel budget, which misses it slightly
+# both ways (1.0 MP gives 1312x736 at 16:9 but 832x1216 at 2:3).
+I2V_NATIVE_SHORT_EDGE: int = 768
+I2V_NATIVE_LONG_EDGE_MAX: int = 1344
+# The short edges a request may ask for (``short_edge``); None = megapixels.
+I2V_SHORT_EDGES: Tuple[int, ...] = (I2V_NATIVE_SHORT_EDGE,)
+
+
+def i2v_native_dims(
+    src_w: int,
+    src_h: int,
+    short_edge: int = I2V_NATIVE_SHORT_EDGE,
+    max_long: int = I2V_NATIVE_LONG_EDGE_MAX,
+    multiple: int = I2V_DIM_MULTIPLE,
+) -> Tuple[int, int]:
+    """Output dimensions with the short edge at ``short_edge`` and the long
+    edge following the source aspect, on the ``multiple`` grid. A source
+    wider than ``max_long / short_edge`` keeps the long edge at ``max_long``
+    and shortens the short one instead (never below one multiple)."""
+    if src_w <= 0 or src_h <= 0:
+        raise I2vError(f"Source dimensions must be positive, got {src_w}x{src_h}")
+    if short_edge <= 0 or max_long < short_edge:
+        raise I2vError(f"Bad native size {short_edge} / {max_long}")
+    ratio = max(src_w, src_h) / min(src_w, src_h)
+
+    def _snap(value: float) -> int:
+        return max(multiple, round(value / multiple) * multiple)
+
+    long_edge = _snap(short_edge * ratio)
+    short = short_edge
+    if long_edge > max_long:
+        long_edge = max_long
+        short = min(short_edge, _snap(max_long / ratio))
+    return (long_edge, short) if src_w >= src_h else (short, long_edge)
+
+
+def i2v_output_dims(
+    src_w: int, src_h: int, megapixels: float, short_edge: Optional[int] = None
+) -> Tuple[int, int]:
+    """The render size: by ``short_edge`` when given (Native 768p), else by
+    the ``megapixels`` budget."""
+    if short_edge is not None:
+        return i2v_native_dims(src_w, src_h, short_edge)
+    return i2v_dims(src_w, src_h, megapixels)
+
+
 __all__ = [
     "ALIGNMENT_LINE",
     "I2V_CAMERA_VALUES",
     "I2V_DIM_MULTIPLE",
+    "I2V_NATIVE_LONG_EDGE_MAX",
+    "I2V_NATIVE_SHORT_EDGE",
+    "I2V_SHORT_EDGES",
     "I2vBeat",
     "I2vError",
     "I2vResult",
@@ -361,6 +412,8 @@ __all__ = [
     "beat_count",
     "build_i2v_user_prompt",
     "i2v_dims",
+    "i2v_native_dims",
+    "i2v_output_dims",
     "i2v_grammar",
     "i2v_max_tokens",
     "lint_i2v_prompt",

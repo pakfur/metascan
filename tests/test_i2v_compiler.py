@@ -2,6 +2,7 @@
 
 import json
 import unittest
+import pytest
 
 from metascan.core import i2v_compiler as c
 
@@ -294,3 +295,30 @@ def test_without_music_sets_only_the_music_field_to_na():
     assert without_music(out) == out
     assert without_music("no fields here") == "no fields here"
     assert music_of("no fields here") is None
+
+
+@pytest.mark.parametrize(
+    "src, expected",
+    [
+        ((1920, 1080), (1344, 768)),  # 16:9: H3's native canvas exactly
+        ((1080, 1920), (768, 1344)),
+        ((1024, 1024), (768, 768)),
+        ((832, 1216), (768, 1120)),  # 2:3: long edge by aspect, on the grid
+        ((2560, 1080), (1344, 576)),  # wider than 1344:768: long edge capped
+        ((1000, 3000), (448, 1344)),
+    ],
+)
+def test_native_dims_put_the_short_edge_at_768(src, expected) -> None:
+    from metascan.core.i2v_compiler import i2v_native_dims, i2v_output_dims
+
+    assert i2v_native_dims(*src) == expected
+    assert i2v_output_dims(*src, 0.25, 768) == expected
+    w, h = expected
+    assert w % 32 == 0 and h % 32 == 0
+    assert max(w, h) <= 1344 and min(w, h) <= 768
+
+
+def test_output_dims_without_a_short_edge_use_the_budget() -> None:
+    from metascan.core.i2v_compiler import i2v_dims, i2v_output_dims
+
+    assert i2v_output_dims(1920, 1080, 0.75) == i2v_dims(1920, 1080, 0.75)

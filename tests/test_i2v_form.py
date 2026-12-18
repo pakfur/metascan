@@ -103,6 +103,7 @@ def test_a_legacy_row_gets_a_form_state_built_from_its_rendered_facts():
         "duration_s": 10.0,
         "quality": "quality",
         "megapixels": 0.75,  # 640x1184 = 0.758 MP, snapped to the option
+        "short_edge": None,
         "steps": 25,
         "seed": 1411732318,
         "loras": [],
@@ -221,3 +222,11 @@ def test_validate_rejects_a_non_string_or_blank_template_id(bad):
     with pytest.raises(FormStateError) as excinfo:
         validate_form_patch({"template_id": bad})
     assert "template_id" in str(excinfo.value)
+
+
+def test_short_edge_is_768_or_null() -> None:
+    assert validate_form_patch({"short_edge": 768}) == {"short_edge": 768}
+    assert validate_form_patch({"short_edge": None}) == {"short_edge": None}
+    for bad in (720, "768", True, 768.5):
+        with pytest.raises(FormStateError):
+            validate_form_patch({"short_edge": bad})

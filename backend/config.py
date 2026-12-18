@@ -371,6 +371,8 @@ def get_i2v_config(config: dict) -> dict:
             "default_quality": "fast",   # "fast" | "quality"
             "megapixels": [0.25, 0.5, 0.75, 1.0],
             "default_megapixels": 0.75,
+            "default_short_edge": None,  # 768 = the dialog starts on
+                                         # Native 768p (MiniMax H3's canvas)
             "steps": [20, 25, 30, 35, 40],   # High quality only
             "default_steps": 25,
             "output_root": "",           # relative to get_library_root;
@@ -426,6 +428,16 @@ def get_i2v_config(config: dict) -> dict:
         default_mp = 0.75
     if default_mp not in megapixels:
         default_mp = megapixels[0]
+    from metascan.core.i2v_compiler import I2V_SHORT_EDGES
+
+    raw_short_edge = raw.get("default_short_edge")
+    default_short_edge = (
+        raw_short_edge
+        if isinstance(raw_short_edge, int)
+        and not isinstance(raw_short_edge, bool)
+        and raw_short_edge in I2V_SHORT_EDGES
+        else None
+    )
 
     steps_fallback = [20, 25, 30, 35, 40]
     try:
@@ -465,6 +477,7 @@ def get_i2v_config(config: dict) -> dict:
         "default_quality": quality if quality in ("fast", "quality") else "fast",
         "megapixels": megapixels,
         "default_megapixels": default_mp,
+        "default_short_edge": default_short_edge,
         "steps": steps,
         "default_steps": default_steps,
         "output_root": output_root,

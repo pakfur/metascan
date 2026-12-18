@@ -5,6 +5,8 @@ import {
   cadenceChips,
   formatI2vTimestamp,
   i2vDims,
+  i2vNativeDims,
+  I2V_NATIVE_SHORT_EDGE,
   withCurrentOption,
   type I2vFix,
   I2V_WRITERS,
@@ -73,6 +75,9 @@ const warnings = ref<string[]>([])
 const durationS = ref(6)
 const quality = ref<'fast' | 'quality'>('fast')
 const megapixels = ref(0.75)
+// Native 768p: the short edge the render is sized by (MiniMax H3's canvas);
+// null = by `megapixels`, which is kept for switching back.
+const shortEdge = ref<number | null>(null)
 const steps = ref(25)
 const cancelling = ref(false)
 const seed = ref(randomSeed())
@@ -198,6 +203,7 @@ onMounted(async () => {
       durationS.value = cfg.default_duration
       quality.value = cfg.default_quality
       megapixels.value = cfg.default_megapixels
+      shortEdge.value = cfg.default_short_edge ?? null
       steps.value = cfg.default_steps
     }
   } finally {
@@ -262,10 +268,25 @@ const stepsHint = computed(() => {
   if (!stepsSupported.value) return 'preset has no MS_STEPS node'
   return ''
 })
+// The Size select: 'native' (Native 768p) or a megapixel budget.
+const NATIVE_SIZE = 'native'
+const sizeChoice = computed<string>({
+  get: () => (shortEdge.value != null ? NATIVE_SIZE : String(megapixels.value)),
+  set: (v: string) => {
+    if (v === NATIVE_SIZE) {
+      shortEdge.value = I2V_NATIVE_SHORT_EDGE
+    } else {
+      shortEdge.value = null
+      megapixels.value = Number(v)
+    }
+  },
+})
 // Preview only; the server recomputes from the source's real dimensions.
-const outputDims = computed(() =>
-  i2vDims(sourceMedia.value?.width ?? 0, sourceMedia.value?.height ?? 0, megapixels.value),
-)
+const outputDims = computed(() => {
+  const w = sourceMedia.value?.width ?? 0
+  const h = sourceMedia.value?.height ?? 0
+  return shortEdge.value != null ? i2vNativeDims(w, h, shortEdge.value) : i2vDims(w, h, megapixels.value)
+})
 
 // ---- seed policy + batch generate -------------------------------------------
 // The seed policy advances the seed once per submitted job, so the
@@ -474,6 +495,7 @@ function requestSignature(): string {
     steps: stepsEnabled.value ? steps.value : null,
     duration: durationS.value,
     megapixels: megapixels.value,
+    short_edge: shortEdge.value,
     loras: loras.value.map((l) => [l.name, l.strength]),
     template: templateId.value || null,
   })
@@ -517,6 +539,7 @@ function currentForm(): I2vFormState {
     duration_s: durationS.value,
     quality: quality.value,
     megapixels: megapixels.value,
+    short_edge: shortEdge.value,
     steps: steps.value,
     seed: seed.value,
     loras: loras.value.map((l) => ({ name: l.name, strength: l.strength })),
@@ -562,7 +585,7 @@ function flushFormState() {
 }
 
 watch(
-  [idea, prompt, durationS, quality, megapixels, steps, seed, loras, templateId],
+  [idea, prompt, durationS, quality, megapixels, shortEdge, steps, seed, loras, templateId],
   () => {
     if (selectedId.value == null) return
     if (saveTimer) clearTimeout(saveTimer)
@@ -583,6 +606,8 @@ function loadClip(v: I2vVideo) {
   if (f.duration_s != null) durationS.value = f.duration_s
   if (f.quality != null) quality.value = f.quality
   if (f.megapixels != null) megapixels.value = f.megapixels
+  // Absent on clips from before Native 768p: those were sized by megapixels.
+  shortEdge.value = f.short_edge ?? null
   if (f.steps != null) steps.value = f.steps
   if (f.seed != null) seed.value = f.seed
   loras.value = (f.loras ?? []).map((l) => ({ name: l.name, strength: l.strength }))
@@ -754,6 +779,8 @@ function setForm(f: I2vFormState) {
   if (f.duration_s != null) durationS.value = f.duration_s
   if (f.quality != null) quality.value = f.quality
   if (f.megapixels != null) megapixels.value = f.megapixels
+  // Absent on clips from before Native 768p: those were sized by megapixels.
+  shortEdge.value = f.short_edge ?? null
   if (f.steps != null) steps.value = f.steps
   if (f.seed != null) seed.value = f.seed
   loras.value = (f.loras ?? []).map((l) => ({ name: l.name, strength: l.strength }))
@@ -799,6 +826,7 @@ watch(
       duration_s: j.duration_s,
       quality: j.quality,
       megapixels: j.megapixels,
+      short_edge: j.short_edge ?? null,
       steps: j.steps,
       seed: j.seed,
       loras: j.loras,
@@ -908,6 +936,7 @@ async function onGenerate() {
       batch_size: effectiveBatch.value,
       count_per_batch: effectiveCount.value,
       megapixels: megapixels.value,
+      short_edge: shortEdge.value,
       loras: loras.value,
       writer: writer.value,
       template_id: templateId.value || null,
@@ -1276,8 +1305,14 @@ const viewerMedia = computed<Media[]>(() => {
             </label>
             <label class="fld">
               <span>Size</span>
-              <select v-model.number="megapixels" :disabled="viewingJob">
-                <option v-for="m in megapixelOptions" :key="m" :value="m">
+              <select v-model="sizeChoice" :disabled="viewingJob">
+                <option
+                  :value="NATIVE_SIZE"
+                  title="MiniMax H3's native canvas: 768 px short edge, long edge up to 1344 (1344×768 at 16:9)"
+                >
+                  Native 768p
+                </option>
+                <option v-for="m in megapixelOptions" :key="m" :value="String(m)">
                   {{ m }} MP
                 </option>
               </select>

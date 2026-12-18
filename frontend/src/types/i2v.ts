@@ -15,6 +15,9 @@ export interface I2vFormState {
   duration_s: number | null
   quality: 'fast' | 'quality' | null
   megapixels: number | null
+  // Native 768p: the render's short edge (MiniMax H3's canvas); null or
+  // absent = sized by `megapixels`, which the form keeps either way.
+  short_edge?: number | null
   // The form's step selection. Null when the clip was a Fast render, which
   // sends no step count.
   steps: number | null
@@ -87,6 +90,7 @@ export interface I2vBatchBody {
   batch_size: number
   count_per_batch: number
   megapixels: number
+  short_edge?: number | null
   loras: { name: string; strength: number }[]
   writer?: I2vWriter
   steps?: number
@@ -118,6 +122,7 @@ export interface I2vPendingJob {
   quality: 'fast' | 'quality' | null
   steps: number | null
   megapixels: number | null
+  short_edge?: number | null
   width: number | null
   height: number | null
   loras: { name: string; strength: number }[]
@@ -134,6 +139,8 @@ export interface I2vConfig {
   default_quality: 'fast' | 'quality'
   megapixels: number[]
   default_megapixels: number
+  /** 768: the dialog starts on Native 768p; null: on default_megapixels. */
+  default_short_edge?: number | null
   steps: number[]
   default_steps: number
   // Clip placement: '' root = the default layout under comfy.output_root.
@@ -279,6 +286,33 @@ export function i2vDims(
     if (!best || score < best.score) best = { score, width, height }
   }
   return best ? { width: best.width, height: best.height } : null
+}
+
+/**
+ * Mirror of i2v_compiler.py::i2v_native_dims (Native 768p): the short edge
+ * at 768, the long edge by aspect on the grid, at most 1344 (a wider source
+ * shortens the short edge instead). Display only; the server recomputes.
+ */
+export const I2V_NATIVE_SHORT_EDGE = 768
+export const I2V_NATIVE_LONG_EDGE_MAX = 1344
+
+export function i2vNativeDims(
+  srcW: number,
+  srcH: number,
+  shortEdge: number = I2V_NATIVE_SHORT_EDGE,
+  maxLong: number = I2V_NATIVE_LONG_EDGE_MAX,
+  multiple: number = I2V_DIM_MULTIPLE,
+): { width: number; height: number } | null {
+  if (srcW <= 0 || srcH <= 0) return null
+  const ratio = Math.max(srcW, srcH) / Math.min(srcW, srcH)
+  const snap = (v: number) => Math.max(multiple, Math.round(v / multiple) * multiple)
+  let long = snap(shortEdge * ratio)
+  let short = shortEdge
+  if (long > maxLong) {
+    long = maxLong
+    short = Math.min(shortEdge, snap(maxLong / ratio))
+  }
+  return srcW >= srcH ? { width: long, height: short } : { width: short, height: long }
 }
 
 export const I2V_QUALITY_LABEL: Record<string, string> = {

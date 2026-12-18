@@ -260,11 +260,18 @@ portrait clip automatically.
 Both edges land on a multiple of 32, which is what H3's `width` / `height`
 widgets require. A 1920×1080 source at 0.75 MP becomes 1152×640.
 
-If you use the 768p-tuned turbo LoRA, note that **1.0 MP** is the budget
-closest to its training resolution (16:9 at 1.0 MP is 1312×736; 768p 16:9 is
-1366×768). The shipped default is 0.75 MP, which is slightly under — consider
-raising `default_megapixels` in Configuration → Video if turbo output looks
-soft.
+**Native 768p**, the first choice in the Size list, sizes by MiniMax H3's own
+canvas instead of a budget: the short edge is 768 px and the long edge
+follows the source, up to 1344 (1344×768 at 16:9, 768×1120 for a 2:3
+portrait, 768×768 square). A source wider than 1344:768 keeps the long edge
+at 1344 and gets a shorter short edge. The open H3 weights are built for
+this size, and the 768p-tuned turbo LoRA is trained at it, so it is the
+best-quality choice; a budget only approximates it (1.0 MP gives 1312×736 at
+16:9 but 832×1216 at 2:3). MiniMax's "2K" output is its hosted
+Regenerate-to-2K step, which takes a 768p clip; locally, upscale the clip in
+the Upscale tab instead. To start the dialog on it, pick Native 768p as the
+Default size in Configuration → Image to Video. The shipped default stays
+0.75 MP (faster).
 
 If a preset has no `MS_RESOLUTION` node, nothing breaks — the graph keeps
 whatever resolution is baked into it, and the dialog's size selector simply

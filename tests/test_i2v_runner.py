@@ -623,6 +623,7 @@ class TestFormStateAtIngest(I2vRunnerBase):
                 "duration_s": 10.0,
                 "quality": "fast",
                 "megapixels": 0.5,
+                "short_edge": None,
                 # The form's step selection, kept even though a Fast render
                 # never applies it -- it is what the user had chosen.
                 "steps": 30,
@@ -642,6 +643,23 @@ class TestFormStateAtIngest(I2vRunnerBase):
         self.assertEqual(row["quality"], "fast")
         # steps is the APPLIED count: none for a Fast render.
         self.assertIsNone(row["steps"])
+
+    def test_native_768p_sizes_by_the_short_edge(self):
+        # 832x1216 source: short edge 768, long edge by aspect (1123 -> 1120).
+        job_id = self._generate(short_edge=768)
+        _, params, _ = self.comfy.submits[-1]
+        self.assertEqual((params.width, params.height), (768, 1120))
+        self._ingest(job_id)
+        row = self.db.list_i2v_videos(str(self.src))[0]
+        # As rendered: its own pixel count; the form keeps both choices.
+        self.assertEqual(row["megapixels"], 0.86)
+        self.assertEqual(row["form_state"]["short_edge"], 768)
+        self.assertEqual(row["form_state"]["megapixels"], 0.5)
+
+    def test_an_unsupported_short_edge_is_refused(self):
+        with self.assertRaises(I2vRequestError):
+            self._generate(short_edge=720)
+        self.assertEqual(self.comfy.submits, [])
 
     def test_nothing_is_persisted_for_a_render_that_never_ingests(self):
         self._generate()  # submitted, never finishes

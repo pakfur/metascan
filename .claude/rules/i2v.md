@@ -49,8 +49,17 @@ the root CLAUDE.md still applies.
   `default_megapixels`). `i2v_compiler.i2v_dims(src_w, src_h,
   megapixels)` preserves the source aspect, snaps each edge to a
   multiple of 32 (`I2V_DIM_MULTIPLE` — H3's width/height widgets step by 32) and floors at one multiple so an extreme panorama still
-  yields a usable short edge; `I2vRunner.generate` takes `megapixels`
-  (never client-supplied dimensions) and resolves the source's real size
+  yields a usable short edge. **Native 768p** is the other size choice,
+  listed first in the dialog: `short_edge = 768` (`I2V_SHORT_EDGES`, the
+  request, `I2vBatchRequest` and the form all carry it; null = by
+  megapixels) sizes by MiniMax H3's own canvas, `i2v_native_dims`: the
+  short edge at 768, the long edge by aspect on the 32 grid, at most
+  1344 (a wider source shortens the short edge instead). Such a clip's
+  `megapixels` fact is its own pixel count; its `form_state` keeps
+  `short_edge` and the dialog's megapixel choice; `i2v.default_short_edge`
+  (768 or null) makes it the dialog's default; `types/i2v.ts::i2vNativeDims`
+  mirrors it for the preview. `I2vRunner.generate` takes `megapixels`
+  and `short_edge` (never client-supplied dimensions) and resolves the source's real size
   from the media row, falling back to the file header for an image that
   has not been scanned yet. The computed dims ride
   `GenerationParams.width`/`height` into **`MS_RESOLUTION`** (widgets

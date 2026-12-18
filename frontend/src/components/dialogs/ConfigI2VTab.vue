@@ -18,6 +18,8 @@ const defaultDuration = ref(6)
 const defaultQuality = ref<'fast' | 'quality'>('fast')
 const megapixelsText = ref('0.25, 0.5, 0.75, 1')
 const defaultMegapixels = ref(0.75)
+// The dialog starts on Native 768p (MiniMax H3's canvas) instead of a budget.
+const defaultNative = ref(false)
 // Must match backend/config.py::I2V_DEFAULT_OUTPUT_PREFIX.
 const DEFAULT_OUTPUT_PREFIX = '/%Y-%m-%d/i2v_'
 // Relative to the library root (libraryRoot); '' = the default layout.
@@ -109,6 +111,7 @@ async function load() {
     megapixelsText.value = mps.join(', ')
     defaultMegapixels.value =
       (i2vRaw.value.default_megapixels as number) ?? 0.75
+    defaultNative.value = i2vRaw.value.default_short_edge === 768
     // A root saved before the library-relative rule may be absolute: show
     // its relative form when it lies in the library, else as saved (the
     // preview then says to pick a folder inside the library).
@@ -124,6 +127,11 @@ async function load() {
   } finally {
     loading.value = false
   }
+}
+
+function onDefaultSize(v: string) {
+  defaultNative.value = v === 'native'
+  if (!defaultNative.value) defaultMegapixels.value = Number(v)
 }
 
 async function save() {
@@ -146,6 +154,7 @@ async function save() {
     default_megapixels: megapixels.includes(defaultMegapixels.value)
       ? defaultMegapixels.value
       : megapixels[0],
+    default_short_edge: defaultNative.value ? 768 : null,
     output_root: outputRoot.value.trim(),
     output_prefix: outputPrefix.value.trim(),
   }
@@ -210,7 +219,9 @@ async function onRegistered() {
       <h4>Output size</h4>
       <p class="muted">
         Orientation always follows the source image; only the pixel budget is
-        chosen. Needs an MS_RESOLUTION node in the workflow.
+        chosen. Needs an MS_RESOLUTION node in the workflow. Native 768p, always
+        offered first, sizes by MiniMax H3's own canvas instead: a 768 px short
+        edge and the long edge up to 1344 (1344×768 at 16:9).
       </p>
       <label class="row">
         <span>Choices (megapixels, comma-separated)</span>
@@ -218,8 +229,12 @@ async function onRegistered() {
       </label>
       <label class="row">
         <span>Default size</span>
-        <select v-model.number="defaultMegapixels">
-          <option v-for="m in parsedMegapixels" :key="m" :value="m">{{ m }} MP</option>
+        <select
+          :value="defaultNative ? 'native' : String(defaultMegapixels)"
+          @change="onDefaultSize(($event.target as HTMLSelectElement).value)"
+        >
+          <option value="native">Native 768p</option>
+          <option v-for="m in parsedMegapixels" :key="m" :value="String(m)">{{ m }} MP</option>
         </select>
       </label>
 
