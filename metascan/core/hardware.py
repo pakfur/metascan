@@ -25,6 +25,8 @@ from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
 from metascan.core.vlm_models import REGISTRY as _VLM_REGISTRY
+from metascan.core.vlm_models import QWEN4_IDS as _VLM_QWEN4_IDS
+from metascan.core.vlm_models import RAM_REPORT_SLACK_GB
 
 logger = logging.getLogger(__name__)
 
@@ -256,13 +258,21 @@ _CLIP_VRAM_MIN: dict[str, float] = {
 }
 
 
+def _ram_ok(min_ram_gb: Optional[float], ram_gb: Optional[float]) -> bool:
+    """True when the host has ``min_ram_gb`` of RAM (None: no floor). An
+    unknown amount passes: the probe failing must not hide a model."""
+    if min_ram_gb is None or ram_gb is None:
+        return True
+    return ram_gb >= min_ram_gb - RAM_REPORT_SLACK_GB
+
+
 def feature_gates(report: HardwareReport) -> "dict[str, Gate]":
     """Return per-model availability + recommendation gates.
 
     Keys are the model ids surfaced by ``GET /api/models/status``:
     ``clip-{small,medium,large}``, ``nltk-punkt``, ``nltk-punkt-tab``,
     ``nltk-stopwords``,
-    ``qwen3vl-{2b,4b,8b,30b-a3b}``, ``qwen38-27b``, ``llama-server``.
+    every ``vlm_models.REGISTRY`` id, ``llama-server``.
     """
     tier = classify_tier(report)
     gates: dict[str, Gate] = {}
@@ -329,14 +339,29 @@ def feature_gates(report: HardwareReport) -> "dict[str, Gate]":
         )
     gates["nltk-stopwords"] = Gate(available=True, recommended=True, reason="")
 
-    # ---- VLM tagging (Qwen3-VL + Qwen3.8 Abliterated) ----
+    # ---- VLM tagging (Qwen4 35B-A3B, Qwen3-VL; retired: 30B-A3B, 27B) ----
     # min_vram_gb is the gate floor; recommended = the tier's default size.
     is_apple = report.mps and report.os == "Darwin" and report.machine == "arm64"
     ram_gb = report.ram_gb or 0.0
+    # The workstation pick: Qwen4 Q4 from 30 GB, Q3 from 22 GB, both only
+    # with the RAM their table needs; else qwen3vl-8b.
+    workstation_pick = "qwen3vl-8b"
+    for qid in _VLM_QWEN4_IDS:
+        q = _VLM_REGISTRY[qid]
+        if cuda_vram >= (q.cuda_gate_vram_gb or q.min_vram_gb) and _ram_ok(
+            q.min_ram_gb, report.ram_gb
+        ):
+            workstation_pick = qid
+            break
 
     for key, _spec in _VLM_REGISTRY.items():
         min_vram = _spec.min_vram_gb
-        if report.cuda is not None:
+        if _spec.min_ram_gb is not None and report.cuda is None:
+            # Qwen4: CUDA only (llama.cpp Metal support for qwen4exp is
+            # untested; on a CPU it is far too slow).
+            available = False
+            reason = "Requires an NVIDIA GPU."
+        elif report.cuda is not None:
             floor = _spec.cuda_gate_vram_gb or min_vram
             available = cuda_vram >= floor
             reason = (
@@ -344,6 +369,12 @@ def feature_gates(report: HardwareReport) -> "dict[str, Gate]":
                 if available
                 else f"Requires {floor:.0f} GB VRAM; detected {cuda_vram} GB."
             )
+            if available and not _ram_ok(_spec.min_ram_gb, report.ram_gb):
+                available = False
+                reason = (
+                    f"Requires {_spec.min_ram_gb:.0f} GB of system RAM; "
+                    f"detected {ram_gb:.0f} GB."
+                )
         elif is_apple:
             available = True  # all sizes offered as opt-in on Apple Silicon
             reason = ""
@@ -359,12 +390,10 @@ def feature_gates(report: HardwareReport) -> "dict[str, Gate]":
                 reason = "Requires GPU acceleration."
 
         # Recommendation: pick one model per tier as default.
-        if not available:
+        if not available or _spec.retired:
             recommended = False
         elif tier is Tier.CUDA_WORKSTATION:
-            recommended = (
-                key == "qwen38-27b" if cuda_vram >= 22.0 else key == "qwen3vl-8b"
-            )
+            recommended = key == workstation_pick
         elif tier is Tier.CUDA_MAINSTREAM:
             recommended = key == "qwen3vl-4b"
         elif tier is Tier.CUDA_ENTRY:

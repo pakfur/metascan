@@ -18,7 +18,7 @@
 - **Upscaling through ComfyUI:** ready-made SeedVR2 and Remacri workflows, with originals kept so you can compare or revert.
 - **Taste learning:** ✓ pass / ✗ fail grades, categories and a personal score that learns what you like.
 - **Prompt-writer training:** train LoRA adapters from your grades and edits, then compare them with blind scorecards.
-- **AI tagging and chat:** Qwen vision-model tagging, plus a chat window that replaces the Prompt Playground.
+- **AI tagging and chat:** Qwen vision-model tagging, plus a chat window that replaces the Prompt Playground. On GPUs with 22 GB or more, tagging and chat use Qwen4 35B-A3B (needs 32 GB of RAM).
 
 **Library and everyday use**
 - **Always-on import:** new files appear on their own, moved files keep their ratings, and Windows gets real-time file detection.
@@ -34,6 +34,7 @@
 - **Ratings:** favorites and rejects are migrated automatically to ★ and ✓ / ✗ grades, and the database is backed up first.
 - **Import button:** it's gone, and Full clean & rescan has moved to Config → Maintenance.
 - **Upscaling:** ComfyUI is now required, as Metascan no longer includes its own upscaler.
+- **Large tagging models:** Qwen3-VL 30B-A3B and Qwen3.8 27B are retired. They keep tagging until you download Qwen4 35B-A3B from Config → Models, then tagging moves to Qwen4 on its own. Delete the old ones there to free 17–19 GB each.
 
 ## Overview
 

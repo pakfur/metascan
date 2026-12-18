@@ -22,7 +22,15 @@ def test_models_status_includes_vlm_rows():
         "qwen3vl-8b",
         "qwen3vl-30b-a3b",
         "qwen38-27b",
+        "qwen4-35b-a3b-q4",
+        "qwen4-35b-a3b-q3",
     }
+    by_id = {r["id"]: r for r in vlm_rows}
+    assert by_id["qwen38-27b"]["retired"] is True
+    assert by_id["qwen38-27b"]["description"].startswith("Retired")
+    assert by_id["qwen4-35b-a3b-q4"]["retired"] is False
+    assert by_id["qwen4-35b-a3b-q4"]["min_ram_gb"] == 32.0
+    assert "32 GB RAM" in by_id["qwen4-35b-a3b-q4"]["description"]
 
 
 def test_models_status_includes_vlm_gates():

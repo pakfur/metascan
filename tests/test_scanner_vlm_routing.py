@@ -3,14 +3,14 @@
 from metascan.core.hardware import CudaInfo, HardwareReport
 
 
-def _report(cuda_gb=None):
+def _report(cuda_gb=None, ram_gb=64.0):
     cuda = CudaInfo(name="t", vram_gb=cuda_gb, capability="8.6") if cuda_gb else None
     return HardwareReport(
         os="Linux",
         machine="x86_64",
         python="3.11",
         cpu_count=8,
-        ram_gb=16.0,
+        ram_gb=ram_gb,
         cuda=cuda,
     )
 
@@ -67,10 +67,13 @@ def test_recommended_model_id_for_cpu_only_is_none():
     assert recommended_vlm_model_id(_report()) is None
 
 
-def test_recommended_model_id_for_workstation_high_is_qwen38():
+def test_recommended_model_id_for_workstation_high_is_qwen4():
     from backend.services.scan_dispatch import recommended_vlm_model_id
 
-    assert recommended_vlm_model_id(_report(cuda_gb=32.0)) == "qwen38-27b"
+    assert recommended_vlm_model_id(_report(cuda_gb=32.0)) == "qwen4-35b-a3b-q4"
+    assert recommended_vlm_model_id(_report(cuda_gb=24.0)) == "qwen4-35b-a3b-q3"
+    # Without the RAM for its table, the 8B.
+    assert recommended_vlm_model_id(_report(cuda_gb=32.0, ram_gb=16.0)) == "qwen3vl-8b"
 
 
 def _touch_weights(vlm_dir, model_id):
@@ -78,8 +81,8 @@ def _touch_weights(vlm_dir, model_id):
 
     spec = REGISTRY[model_id]
     vlm_dir.mkdir(parents=True, exist_ok=True)
-    (vlm_dir / spec.gguf_filename).touch()
-    (vlm_dir / spec.mmproj_filename).touch()
+    for name in spec.local_files():
+        (vlm_dir / name).touch()
 
 
 def _touch_binary(tmp_path):
@@ -90,10 +93,10 @@ def _touch_binary(tmp_path):
     (bin_dir / binary_filename()).touch()
 
 
-def test_preferred_falls_back_to_installed_30b_when_qwen38_recommended_but_missing(
+def test_preferred_falls_back_to_installed_30b_when_qwen4_recommended_but_missing(
     monkeypatch, tmp_path
 ):
-    """Workstation-high recommends qwen38-27b, but only 30b-a3b weights are
+    """Workstation-high recommends Qwen4, but only (retired) 30b-a3b weights are
     installed (host hasn't run setup_models.py for the new model yet). The
     scan must still VLM-tag using the model it actually has, not silently
     fall back to CLIP.
@@ -116,10 +119,8 @@ def test_preferred_falls_back_to_installed_30b_when_qwen38_recommended_but_missi
     assert should_tag_with_vlm(report) is True
 
 
-def test_preferred_prefers_recommended_qwen38_when_both_installed(
-    monkeypatch, tmp_path
-):
-    """Once qwen38-27b's weights are also on disk, it wins over the older
+def test_preferred_prefers_recommended_qwen4_when_both_installed(monkeypatch, tmp_path):
+    """Once Qwen4's weights are also on disk, it wins over the older
     30b-a3b install (the hardware-recommended model always takes priority
     when its weights are present).
     """
@@ -133,9 +134,27 @@ def test_preferred_prefers_recommended_qwen38_when_both_installed(
     _touch_binary(tmp_path)
     vlm_dir = tmp_path / "models" / "vlm"
     _touch_weights(vlm_dir, "qwen3vl-30b-a3b")
-    _touch_weights(vlm_dir, "qwen38-27b")
+    _touch_weights(vlm_dir, "qwen4-35b-a3b-q4")
 
-    assert preferred_vlm_model_id(_report(cuda_gb=32.0)) == "qwen38-27b"
+    assert preferred_vlm_model_id(_report(cuda_gb=32.0)) == "qwen4-35b-a3b-q4"
+
+
+def test_preferred_needs_every_qwen4_shard(monkeypatch, tmp_path):
+    """A Qwen4 download missing its second shard is not installed."""
+    from backend.services import scan_dispatch
+    from backend.services.scan_dispatch import preferred_vlm_model_id
+    from metascan.core.vlm_models import REGISTRY
+
+    monkeypatch.setattr(
+        "metascan.utils.llama_server.get_global_data_dir", lambda: tmp_path
+    )
+    monkeypatch.setattr(scan_dispatch, "get_global_data_dir", lambda: tmp_path)
+    _touch_binary(tmp_path)
+    vlm_dir = tmp_path / "models" / "vlm"
+    _touch_weights(vlm_dir, "qwen4-35b-a3b-q4")
+    (vlm_dir / REGISTRY["qwen4-35b-a3b-q4"].extra_files[0]).unlink()
+
+    assert preferred_vlm_model_id(_report(cuda_gb=32.0)) is None
 
 
 def test_preferred_none_when_no_weights_installed(monkeypatch, tmp_path):

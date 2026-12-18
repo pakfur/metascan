@@ -2,7 +2,7 @@
 
 Usage:
     python -m scripts.caption_classifier.classify [--csv PATH] [--out DIR]
-        [--model qwen3vl-30b-a3b] [--parallel 16] [--ctx-per-slot 6144]
+        [--model qwen4-35b-a3b-q4] [--parallel 16] [--ctx-per-slot 6144]
         [--count N | --sample N [--seed S]] [--new-run]
         [--server-url URL] [--log-file PATH]
 
@@ -89,7 +89,7 @@ def parse_args(argv: Optional[Sequence[str]]) -> argparse.Namespace:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--csv", type=Path, default=DEFAULT_CSV)
     ap.add_argument("--out", type=Path, default=DEFAULT_OUT)
-    ap.add_argument("--model", default="qwen3vl-30b-a3b")
+    ap.add_argument("--model", default="qwen4-35b-a3b-q4")
     ap.add_argument("--parallel", type=int, default=16)
     ap.add_argument("--ctx-per-slot", type=int, default=6144)
     pick = ap.add_mutually_exclusive_group()

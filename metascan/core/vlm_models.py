@@ -1,5 +1,6 @@
-"""Registry of VLM GGUF variants supported by metascan (Qwen3-VL Abliterated
-+ Qwen3.8 Abliterated).
+"""Registry of VLM GGUF variants supported by metascan: Qwen4 35B-A3B
+Abliterated for 22 GB of VRAM and up, Qwen3-VL Abliterated 2B / 4B / 8B
+below that, and two retired large models (Qwen3-VL 30B-A3B, Qwen3.8 27B).
 
 Each entry pins a HuggingFace repo + GGUF filename that ships an Abliterated
 remix at the chosen quantization. The repos can be overridden at runtime via
@@ -13,7 +14,8 @@ from __future__ import annotations
 
 import dataclasses
 from dataclasses import dataclass
-from typing import Optional
+from pathlib import Path
+from typing import Callable, Optional
 
 
 @dataclass(frozen=True)
@@ -53,6 +55,19 @@ class VlmModelSpec:
         at least ``LARGE_VRAM_GB``, serve this many slots (each keeping its
         per-slot context), which costs this much more VRAM; see
         ``serving_spec``. None keeps ``parallel_slots`` everywhere.
+      - ``extra_files``: more files from ``hf_repo``, stored under the same
+        name (a split GGUF's later shards: llama.cpp finds them beside the
+        first one by name). Downloaded, counted and deleted with the model,
+        and the model is installed only when every one is present.
+      - ``min_ram_gb``: system RAM the model needs (Qwen4 keeps its 11.5 GB
+        per-layer embedding table in RAM); None = no RAM floor. Compared
+        with ``RAM_REPORT_SLACK_GB`` of slack, since a 32 GB machine
+        reports a little less.
+      - ``retired`` / ``replaced_by``: a retired model is never recommended
+        or offered in the role pickers; a role configured with it moves to
+        the first ``replaced_by`` model that is installed and available on
+        this host, and keeps the retired one until then (tagging never
+        stops). Its Models row is delete-only.
     """
 
     model_id: str
@@ -72,12 +87,40 @@ class VlmModelSpec:
     hf_train_repo: Optional[str] = None
     large_vram_slots: Optional[int] = None
     large_vram_extra_gb: float = 0.0
+    extra_files: tuple[str, ...] = ()
+    min_ram_gb: Optional[float] = None
+    retired: bool = False
+    replaced_by: tuple[str, ...] = ()
+
+    def repo_files(self) -> tuple[tuple[str, str], ...]:
+        """(filename in the repo, local filename) for every weight file."""
+        return (
+            (self.gguf_filename, self.gguf_filename),
+            *((f, f) for f in self.extra_files),
+            (self.mmproj_repo_filename, self.mmproj_filename),
+        )
+
+    def local_files(self) -> tuple[str, ...]:
+        """Every weight file's local name (GGUF shards, then the mmproj)."""
+        return tuple(local for _, local in self.repo_files())
+
+    def weights_present(self, vlm_dir: Path) -> bool:
+        """True when every weight file is in ``vlm_dir``."""
+        return all((vlm_dir / name).exists() for name in self.local_files())
 
 
 # The prompt-writer role's default model (taste learning: adapters are
 # trained on it, so the base writer baseline must be measured with it).
 WRITER_DEFAULT_MODEL = "qwen3vl-8b"
 
+
+# The Qwen4 entries, best first: a retired model's role moves to the first
+# one that is installed and available on this host.
+QWEN4_IDS = ("qwen4-35b-a3b-q4", "qwen4-35b-a3b-q3")
+QWEN4_REPO = "Qwara/Qwen4-35B-A3B-Unsloth-abliterated-GGUF"
+QWEN4_ARGS = ("--reasoning", "off", "--lazy-mode", "off")
+# A machine with N GB of RAM reports a little less (32 GB -> ~31.8 GiB).
+RAM_REPORT_SLACK_GB = 2.0
 
 # Source weights for the qwen3vl-* entries live under the ``huihui-ai``
 # namespace as safetensors; noctrex publishes consistent GGUF
@@ -140,6 +183,8 @@ REGISTRY: dict[str, VlmModelSpec] = {
         # 1.57 -> 2.10 img/s, VRAM 20.9 -> 22.5 GB.
         large_vram_slots=8,
         large_vram_extra_gb=1.6,
+        retired=True,
+        replaced_by=QWEN4_IDS,
     ),
     "qwen38-27b": VlmModelSpec(
         model_id="qwen38-27b",
@@ -169,6 +214,54 @@ REGISTRY: dict[str, VlmModelSpec] = {
         mmproj_repo_filename="AUX/mmproj-Qwen3.8-27B-Uncensored-OrcaRouter-F16.gguf",
         # Tagging / chat only: never the prompt writer.
         writer_allowed=False,
+        retired=True,
+        replaced_by=QWEN4_IDS,
+    ),
+    # Qwen4 35B-A3B (MoE, 3B active) Abliterated, Unsloth UD quants split in
+    # two: shard 1 is the model, shard 2 the 11.5 GB per-layer embedding
+    # table (``per_layer_token_embd``, the same in every quant's shard 2).
+    # Measured on an RTX 5090 with llama.cpp b13418
+    # (docs/superpowers/specs/2026-12-qwen4-spike-results.md): 4 slots tag as
+    # fast as 8 (per-token CPU work caps the total), so no large_vram_slots.
+    # ``--lazy-mode off`` keeps the table in RAM: read on demand from a hard
+    # disk it made tagging 3.6x slower. Reasoning MUST stay off: grammar
+    # enforcement is inactive while thinking (ggml-org/llama.cpp#20345).
+    # Offloading experts to the CPU (12 / 16 GB cards) ran 3-4x slower than
+    # qwen3vl-8b, so Qwen4 is offered from 22 GB up only. Needs llama.cpp
+    # >= b12969 (qwen4exp).
+    "qwen4-35b-a3b-q4": VlmModelSpec(
+        model_id="qwen4-35b-a3b-q4",
+        display_name="Qwen4 35B-A3B (Abliterated, MoE, Q4)",
+        hf_repo=QWEN4_REPO,
+        gguf_filename="Qwen4-35B-A3B-UD-Q4_K_M-abliterated-00001-of-00002.gguf",
+        extra_files=("Qwen4-35B-A3B-UD-Q4_K_M-abliterated-00002-of-00002.gguf",),
+        mmproj_filename="mmproj-qwen4-35b-a3b-q4-F16.gguf",
+        quant="UD-Q4_K_M",
+        # Measured peak 24.7 GB at 4 slots, 32k context.
+        approx_vram_gb=25.0,
+        min_vram_gb=25.0,
+        cuda_gate_vram_gb=30.0,
+        min_ram_gb=32.0,
+        parallel_slots=4,
+        extra_args=QWEN4_ARGS,
+        writer_allowed=False,
+    ),
+    "qwen4-35b-a3b-q3": VlmModelSpec(
+        model_id="qwen4-35b-a3b-q3",
+        display_name="Qwen4 35B-A3B (Abliterated, MoE, Q3)",
+        hf_repo=QWEN4_REPO,
+        gguf_filename="Qwen4-35B-A3B-UD-Q3_K_XL-abliterated-00001-of-00002.gguf",
+        extra_files=("Qwen4-35B-A3B-UD-Q3_K_XL-abliterated-00002-of-00002.gguf",),
+        mmproj_filename="mmproj-qwen4-35b-a3b-q3-F16.gguf",
+        quant="UD-Q3_K_XL",
+        # Measured peak 20.8 GB at 4 slots, 32k context.
+        approx_vram_gb=21.0,
+        min_vram_gb=21.0,
+        cuda_gate_vram_gb=22.0,
+        min_ram_gb=32.0,
+        parallel_slots=4,
+        extra_args=QWEN4_ARGS,
+        writer_allowed=False,
     ),
 }
 
@@ -182,6 +275,26 @@ def writer_allowed(model_id: str) -> bool:
     """True when ``model_id`` is registered and may serve the writer role."""
     spec = REGISTRY.get(model_id)
     return spec is not None and spec.writer_allowed
+
+
+def replacement_for(
+    model_id: Optional[str], usable: Callable[[str], bool]
+) -> Optional[str]:
+    """``model_id``, or the first of a retired model's ``replaced_by`` that
+    ``usable`` (installed and available here) accepts. A retired model
+    with no usable replacement is kept, so tagging never stops."""
+    spec = REGISTRY.get(model_id) if model_id is not None else None
+    if spec is None or not spec.retired:
+        return model_id
+    for candidate in spec.replaced_by:
+        if candidate in REGISTRY and usable(candidate):
+            return candidate
+    return model_id
+
+
+def is_retired(model_id: str) -> bool:
+    spec = REGISTRY.get(model_id)
+    return spec is not None and spec.retired
 
 
 def writer_missing_hint(model_id: str) -> str:
@@ -200,7 +313,11 @@ __all__ = [
     "VlmModelSpec",
     "REGISTRY",
     "WRITER_DEFAULT_MODEL",
+    "QWEN4_IDS",
+    "RAM_REPORT_SLACK_GB",
     "get_spec",
+    "is_retired",
+    "replacement_for",
     "resolve_repo",
     "writer_allowed",
     "writer_missing_hint",

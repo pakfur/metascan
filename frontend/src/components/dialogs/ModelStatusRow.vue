@@ -47,6 +47,7 @@ function statusLabel(row: ModelRow): { label: string; color: string } {
 }
 
 function gateChip(row: ModelRow): string | null {
+  if (row.retired) return 'retired'
   const g = models.gates[row.id]
   if (!g) return null
   if (!g.available) return 'unsupported'
@@ -55,6 +56,7 @@ function gateChip(row: ModelRow): string | null {
 }
 
 function gateChipClass(row: ModelRow): string {
+  if (row.retired) return 'gate-bad'
   const g = models.gates[row.id]
   if (!g) return ''
   if (!g.available) return 'gate-bad'
@@ -152,7 +154,7 @@ function isClipLoaded(row: ModelRow): boolean {
     </div>
     <div class="col actions">
       <button
-        v-if="row.download_allowed !== false"
+        v-if="row.download_allowed !== false && (!row.retired || row.runtime_update)"
         class="btn-small"
         :disabled="(row.status === 'available' && !row.runtime_update) || !!models.downloading[row.id] || !isModelDownloadable(row)"
         @click="emit('download', row)"
@@ -170,8 +172,10 @@ function isClipLoaded(row: ModelRow): boolean {
       <button
         v-if="row.is_vlm"
         class="btn-small"
-        :disabled="row.status !== 'available' || isVlmLoaded(row)"
-        :title="row.status !== 'available'
+        :disabled="row.status !== 'available' || isVlmLoaded(row) || !!row.retired"
+        :title="row.retired
+          ? 'Retired: load Qwen4 35B-A3B or a Qwen3-VL model.'
+          : row.status !== 'available'
           ? 'Download the model first.'
           : isVlmLoaded(row)
             ? 'This is the active VLM.'

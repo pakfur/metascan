@@ -34,6 +34,7 @@ def test_cpu_only_recommends_clip_offers_2b_4b():
     assert g["qwen3vl-30b-a3b"].available is False
     assert g["qwen38-27b"].available is False
     assert g["qwen38-27b"].reason == "Requires GPU acceleration."
+    assert g["qwen4-35b-a3b-q4"].available is False
 
 
 def test_cpu_only_low_ram_only_2b():
@@ -71,13 +72,53 @@ def test_cuda_workstation_recommends_8b():
     assert g["qwen38-27b"].available is False
 
 
-def test_cuda_workstation_high_recommends_qwen38():
-    g = feature_gates(_report(cuda_gb=24.0))
+def test_cuda_workstation_24gb_recommends_qwen4_q3():
+    g = feature_gates(_report(cuda_gb=24.0, ram_gb=64.0))
+    assert g["qwen4-35b-a3b-q3"].available is True
+    assert g["qwen4-35b-a3b-q3"].recommended is True
+    # Q4 needs 30 GB.
+    assert g["qwen4-35b-a3b-q4"].available is False
+    assert "30 GB" in g["qwen4-35b-a3b-q4"].reason
+    # Retired models stay available (still served) but never recommended.
     assert g["qwen38-27b"].available is True
-    assert g["qwen38-27b"].recommended is True
+    assert g["qwen38-27b"].recommended is False
     assert g["qwen3vl-30b-a3b"].available is True
     assert g["qwen3vl-30b-a3b"].recommended is False
     assert g["qwen3vl-8b"].recommended is False
+
+
+def test_cuda_workstation_32gb_recommends_qwen4_q4():
+    # A 32 GB card reports 31.8 GiB; a 32 GB machine a little under 32.
+    g = feature_gates(_report(cuda_gb=31.8, ram_gb=31.3))
+    assert g["qwen4-35b-a3b-q4"].recommended is True
+    assert g["qwen4-35b-a3b-q3"].available is True
+    assert g["qwen4-35b-a3b-q3"].recommended is False
+
+
+def test_qwen4_needs_32gb_of_ram():
+    g = feature_gates(_report(cuda_gb=31.8, ram_gb=16.0))
+    for mid in ("qwen4-35b-a3b-q4", "qwen4-35b-a3b-q3"):
+        assert g[mid].available is False
+        assert g[mid].reason == "Requires 32 GB of system RAM; detected 16 GB."
+    # The pick falls back to the 8B.
+    assert g["qwen3vl-8b"].recommended is True
+
+
+def test_qwen4_ram_unknown_does_not_hide_it():
+    g = feature_gates(_report(cuda_gb=24.0, ram_gb=None))
+    assert g["qwen4-35b-a3b-q3"].available is True
+
+
+def test_qwen4_is_not_offered_on_apple_or_cpu():
+    apple = feature_gates(
+        _report(mps=True, ram_gb=128.0, machine="arm64", os_="Darwin")
+    )
+    cpu = feature_gates(_report(ram_gb=128.0))
+    for g in (apple, cpu):
+        for mid in ("qwen4-35b-a3b-q4", "qwen4-35b-a3b-q3"):
+            assert g[mid].available is False
+            assert g[mid].recommended is False
+            assert g[mid].reason == "Requires an NVIDIA GPU."
 
 
 def test_cuda_workstation_20gb_band_qwen38_unavailable_recommends_8b():

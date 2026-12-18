@@ -64,8 +64,4 @@ def vlm_model_installed(model_id: str) -> bool:
     if spec is None:
         return True
     vlm_dir = get_global_data_dir() / "models" / "vlm"
-    return (
-        (vlm_dir / spec.gguf_filename).exists()
-        and (vlm_dir / spec.mmproj_filename).exists()
-        and binary_path().exists()
-    )
+    return spec.weights_present(vlm_dir) and binary_path().exists()

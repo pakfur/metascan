@@ -2,7 +2,7 @@
 
 Usage:
     python -m scripts.caption_classifier.eval [--server-url URL]
-        [--model qwen3vl-30b-a3b] [--parallel 4] [--fixtures PATH]
+        [--model qwen4-35b-a3b-q4] [--parallel 4] [--fixtures PATH]
 
 Prints per-field accuracy, an act confusion list, plausibility recall and
 false alarms, and calibration (top-letter probability against how often that
@@ -197,7 +197,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         description="Evaluate the classifier on fixture captions."
     )
     ap.add_argument("--fixtures", type=Path, default=FIXTURES)
-    ap.add_argument("--model", default="qwen3vl-30b-a3b")
+    ap.add_argument("--model", default="qwen4-35b-a3b-q4")
     ap.add_argument("--parallel", type=int, default=4)
     ap.add_argument("--server-url", default="")
     ap.add_argument("--log-file", type=Path, default=DEFAULT_LOG)

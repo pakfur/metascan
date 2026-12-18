@@ -11,11 +11,7 @@ from metascan.utils.llama_server import binary_path
 
 
 def _weights_installed(model_id: str) -> bool:
-    spec = REGISTRY[model_id]
-    vlm_dir = get_global_data_dir() / "models" / "vlm"
-    return (vlm_dir / spec.gguf_filename).exists() and (
-        vlm_dir / spec.mmproj_filename
-    ).exists()
+    return REGISTRY[model_id].weights_present(get_global_data_dir() / "models" / "vlm")
 
 
 def recommended_vlm_model_id(report: HardwareReport) -> Optional[str]:

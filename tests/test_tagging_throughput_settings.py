@@ -59,12 +59,14 @@ def test_models_without_large_slots_are_unchanged() -> None:
 
 def test_co_residency_counts_the_extra_slots_on_cuda_only() -> None:
     # 9.5 + 22 GB fits 40 GB minus headroom as registered; with the 27B's
-    # extra slots (+4.6 GB) on a CUDA card it is counted as served.
+    # extra slots (+4.6 GB) on a CUDA card it is counted as served. The 27B
+    # is retired: it serves only while Qwen4 is not installed.
     def roles(**kw: Any) -> VlmRoles:
         return VlmRoles(
             writer="qwen3vl-8b",
             general="qwen38-27b",
             client_factory=MagicMock,
+            installed=lambda mid: not mid.startswith("qwen4-"),
             **kw,
         )
 

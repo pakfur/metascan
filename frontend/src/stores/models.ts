@@ -277,7 +277,10 @@ export const useModelsStore = defineStore('models', () => {
 
   async function startDownloadAllMissing() {
     // Writer training assets (~16 GB of training weights) are opt-in only.
-    const missing = models.value.filter((m) => m.status === 'missing' && !m.writer_training)
+    // Retired VLMs are never installed again.
+    const missing = models.value.filter(
+      (m) => m.status === 'missing' && !m.writer_training && !m.retired,
+    )
     for (const m of missing) {
       // Fire in parallel; the backend dispatches each on its own asyncio task.
       void startDownload(m.id)

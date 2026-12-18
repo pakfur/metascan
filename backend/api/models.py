@@ -148,6 +148,15 @@ def _vlm_roles_payload() -> Optional[Dict[str, Any]]:
     return roles.snapshot()
 
 
+def _vlm_description(spec: Any) -> str:
+    if spec.retired:
+        return "Retired: replaced by Qwen4 35B-A3B. Delete it to free the space."
+    text = f"{spec.quant} GGUF, ~{spec.approx_vram_gb:.1f} GB VRAM"
+    if spec.min_ram_gb is not None:
+        text += f", {spec.min_ram_gb:.0f} GB RAM"
+    return text
+
+
 def _vlm_status_rows(preload: List[str]) -> List[Dict[str, Any]]:
     """Status rows for the registered VLM variants.
 
@@ -172,19 +181,19 @@ def _vlm_status_rows(preload: List[str]) -> List[Dict[str, Any]]:
     binary_present = binary_path().exists()
     runtime = runtime_status()
     for mid, spec in REGISTRY.items():
-        gguf = vlm_dir / spec.gguf_filename
-        mmproj = vlm_dir / spec.mmproj_filename
-        weights_present = gguf.exists() and mmproj.exists()
+        files = [vlm_dir / name for name in spec.local_files()]
+        gguf = files[0]
+        weights_present = all(f.exists() for f in files)
         present = weights_present and binary_present
         # Report whatever weights are on disk regardless of binary status, so
         # the user can see partial-download progress in the size column.
-        size = sum(f.stat().st_size for f in (gguf, mmproj) if f.exists())
+        size = sum(f.stat().st_size for f in files if f.exists())
         rows.append(
             {
                 "id": mid,
                 "group": "Tagging (VLM)",
                 "name": spec.display_name,
-                "description": f"{spec.quant} GGUF, ~{spec.approx_vram_gb:.1f} GB VRAM",
+                "description": _vlm_description(spec),
                 "status": "available" if present else "missing",
                 "size_bytes": size or None,
                 "cache_path": str(gguf) if weights_present else None,
@@ -193,6 +202,10 @@ def _vlm_status_rows(preload: List[str]) -> List[Dict[str, Any]]:
                 "is_vlm": True,
                 "roles": [r for r, m in role_models.items() if m == mid],
                 "writer_allowed": spec.writer_allowed,
+                # Delete-only: never offered in the role pickers; a role
+                # still configured with it moves to its replacement.
+                "retired": spec.retired,
+                "min_ram_gb": spec.min_ram_gb,
                 # The shared llama.cpp runtime: an installed model whose
                 # runtime is from an older release offers Download again
                 # (it fetches only the runtime: the weights are present).
@@ -502,6 +515,19 @@ async def download_model(body: ModelIdBody) -> Dict[str, Any]:
     from metascan.core.vlm_models import REGISTRY as _VLM_REGISTRY
 
     if mid in _VLM_REGISTRY:
+        spec = _VLM_REGISTRY[mid]
+        if spec.retired and not spec.weights_present(
+            get_global_data_dir() / "models" / "vlm"
+        ):
+            # A retired model is not installed again (an installed one may
+            # still fetch a runtime update through this route).
+            raise HTTPException(
+                409,
+                detail={
+                    "code": "model_retired",
+                    "message": f"{mid} is retired: download Qwen4 35B-A3B instead",
+                },
+            )
         asyncio.create_task(_download_vlm(mid))
         return {"status": "started", "id": mid}
 
@@ -573,7 +599,7 @@ async def delete_model(model_id: str) -> Dict[str, Any]:
     if model_id in _VLM_REGISTRY:
         spec = _VLM_REGISTRY[model_id]
         vlm_dir = get_global_data_dir() / "models" / "vlm"
-        for filename in (spec.gguf_filename, spec.mmproj_filename):
+        for filename in spec.local_files():
             target = vlm_dir / filename
             if target.exists():
                 await asyncio.to_thread(target.unlink)

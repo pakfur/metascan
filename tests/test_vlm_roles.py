@@ -136,10 +136,10 @@ def test_same_model_shares_one_client(roles: VlmRoles) -> None:
 
 async def test_two_models_two_clients() -> None:
     async with FakeLlamaServer() as fake_a, FakeLlamaServer() as fake_b:
-        urls = {"qwen3vl-8b": fake_a.base_url, "qwen38-27b": fake_b.base_url}
+        urls = {"qwen3vl-8b": fake_a.base_url, "qwen4-35b-a3b-q4": fake_b.base_url}
         roles = VlmRoles(
             writer="qwen3vl-8b",
-            general="qwen38-27b",
+            general="qwen4-35b-a3b-q4",
             client_factory=lambda: VlmClient(spawn_override=lambda mid: urls[mid]),
         )
         try:
@@ -150,7 +150,7 @@ async def test_two_models_two_clients() -> None:
             await general.ensure_started(roles.model_id("general"))
             assert writer.base_url != general.base_url
             assert writer.model_id == "qwen3vl-8b"
-            assert general.model_id == "qwen38-27b"
+            assert general.model_id == "qwen4-35b-a3b-q4"
             assert roles.snapshot()["shared"] is False
         finally:
             await roles.shutdown_all()
@@ -159,7 +159,7 @@ async def test_two_models_two_clients() -> None:
 async def test_set_model_rebuilds_so_equal_ids_share() -> None:
     saved: List[tuple] = []
     roles = _fake_roles(
-        "qwen3vl-8b", "qwen38-27b", save_model=lambda r, m: saved.append((r, m))
+        "qwen3vl-8b", "qwen4-35b-a3b-q4", save_model=lambda r, m: saved.append((r, m))
     )
     old_general = roles.client("general")
     _loaded(roles)
@@ -177,16 +177,16 @@ async def test_set_model_rebuilds_so_equal_ids_share() -> None:
     assert roles.client("general").preferred_model_id == "qwen3vl-4b"
 
 
-async def test_set_model_rejects_27b_writer_and_unknown_ids() -> None:
+async def test_set_model_rejects_qwen4_writer_and_unknown_ids() -> None:
     roles = _fake_roles("qwen3vl-8b", "qwen3vl-8b")
     with pytest.raises(WriterModelNotAllowed):
-        await roles.set_model("writer", "qwen38-27b")
+        await roles.set_model("writer", "qwen4-35b-a3b-q4")
     with pytest.raises(KeyError):
         await roles.set_model("general", "no-such-model")
     assert roles.model_id("writer") == "qwen3vl-8b"
     # 27B is fine for the general role.
-    await roles.set_model("general", "qwen38-27b")
-    assert roles.model_id("general") == "qwen38-27b"
+    await roles.set_model("general", "qwen4-35b-a3b-q4")
+    assert roles.model_id("general") == "qwen4-35b-a3b-q4"
 
 
 # ---------------------------------------------------------------------------
@@ -196,11 +196,11 @@ async def test_set_model_rejects_27b_writer_and_unknown_ids() -> None:
 
 def test_resolve_defaults_writer_to_8b_when_installed() -> None:
     r = resolve_role_models(
-        None, None, installed=lambda m: True, general_default=lambda: "qwen38-27b"
+        None, None, installed=lambda m: True, general_default=lambda: "qwen4-35b-a3b-q4"
     )
     assert (r.writer, r.general, r.writer_falls_back) == (
         "qwen3vl-8b",
-        "qwen38-27b",
+        "qwen4-35b-a3b-q4",
         False,
     )
 
@@ -224,13 +224,13 @@ def test_resolve_never_makes_27b_the_writer() -> None:
     # not fall back to the 27B general model either: it stays the (missing)
     # 8B, flagged so the UI and I2V can say "download it".
     r = resolve_role_models(
-        "qwen38-27b",
-        "qwen38-27b",
+        "qwen4-35b-a3b-q4",
+        "qwen4-35b-a3b-q4",
         installed=lambda m: m != "qwen3vl-8b",
         general_default=lambda: None,
     )
     assert r.writer == "qwen3vl-8b"
-    assert r.general == "qwen38-27b"
+    assert r.general == "qwen4-35b-a3b-q4"
     assert r.writer_falls_back is False
     assert r.writer_missing is True
 
@@ -240,7 +240,7 @@ def test_resolve_honours_configured_ids() -> None:
         "qwen3vl-4b",
         "qwen3vl-2b",
         installed=lambda m: True,
-        general_default=lambda: "qwen38-27b",
+        general_default=lambda: "qwen4-35b-a3b-q4",
     )
     assert (r.writer, r.general, r.writer_falls_back) == (
         "qwen3vl-4b",
@@ -257,10 +257,11 @@ def test_pick_vlm_model_uses_the_role_preference() -> None:
     # Without a preference the writer never lands on a writer-excluded model.
     bare = SimpleNamespace(model_id=None)
     with mock.patch(
-        "metascan.core.vlm_select._recommended_vlm_gate", return_value="qwen38-27b"
+        "metascan.core.vlm_select._recommended_vlm_gate",
+        return_value="qwen4-35b-a3b-q4",
     ):
         assert pick_vlm_model(bare, role="writer") == "qwen3vl-8b"
-        assert pick_vlm_model(bare) == "qwen38-27b"
+        assert pick_vlm_model(bare) == "qwen4-35b-a3b-q4"
 
 
 # ---------------------------------------------------------------------------
@@ -281,9 +282,11 @@ def client():
         vlm_api.set_vlm_client(None)
 
 
-def test_27b_rejected_as_writer(client) -> None:
+def test_qwen4_rejected_as_writer(client) -> None:
     c, roles = client
-    r = c.post("/api/vlm/roles", json={"role": "writer", "model_id": "qwen38-27b"})
+    r = c.post(
+        "/api/vlm/roles", json={"role": "writer", "model_id": "qwen4-35b-a3b-q4"}
+    )
     assert r.status_code == 422
     assert r.json()["detail"]["code"] == "writer_model_not_allowed"
     assert roles.model_id("writer") == "qwen3vl-8b"
@@ -297,9 +300,11 @@ def test_roles_get_and_post(client) -> None:
     assert body["shared"] is True
     assert "state" in body["writer"] and "state" in body["general"]
 
-    r = c.post("/api/vlm/roles", json={"role": "general", "model_id": "qwen38-27b"})
+    r = c.post(
+        "/api/vlm/roles", json={"role": "general", "model_id": "qwen4-35b-a3b-q4"}
+    )
     assert r.status_code == 200
-    assert r.json()["general"]["model_id"] == "qwen38-27b"
+    assert r.json()["general"]["model_id"] == "qwen4-35b-a3b-q4"
     assert r.json()["shared"] is False
 
     r = c.post("/api/vlm/roles", json={"role": "general", "model_id": "nope"})
@@ -318,7 +323,9 @@ def test_active_without_role_targets_general(client) -> None:
     assert r.json()["model_id"] == "qwen3vl-4b"
     assert roles.model_id("general") == "qwen3vl-4b"
     assert roles.model_id("writer") == "qwen3vl-8b"
-    r = c.post("/api/vlm/active", json={"model_id": "qwen38-27b", "role": "writer"})
+    r = c.post(
+        "/api/vlm/active", json={"model_id": "qwen4-35b-a3b-q4", "role": "writer"}
+    )
     assert r.status_code == 422
 
 
@@ -328,7 +335,7 @@ def test_active_without_role_targets_general(client) -> None:
 
 
 def test_t2i_uses_writer_tagging_uses_general() -> None:
-    roles = _fake_roles("qwen3vl-8b", "qwen38-27b")
+    roles = _fake_roles("qwen3vl-8b", "qwen4-35b-a3b-q4")
     vlm_api.set_vlm_roles(roles)
     try:
         assert vlm_api.get_writer_vlm() is roles.client("writer")
@@ -386,7 +393,7 @@ def _t2i_runner(roles: VlmRoles) -> Any:
 
 @pytest.mark.parametrize(
     "writer,general,expected_shutdowns",
-    [("qwen3vl-8b", "qwen3vl-8b", [1]), ("qwen3vl-8b", "qwen38-27b", [1, 1])],
+    [("qwen3vl-8b", "qwen3vl-8b", [1]), ("qwen3vl-8b", "qwen4-35b-a3b-q4", [1, 1])],
 )
 async def test_unload_shuts_each_distinct_client_once(
     writer: str, general: str, expected_shutdowns: List[int]
@@ -401,7 +408,7 @@ async def test_unload_shuts_each_distinct_client_once(
 
 @pytest.mark.parametrize("shared", [True, False])
 async def test_unload_guard_covers_writer(shared: bool) -> None:
-    roles = _fake_roles("qwen3vl-8b", "qwen3vl-8b" if shared else "qwen38-27b")
+    roles = _fake_roles("qwen3vl-8b", "qwen3vl-8b" if shared else "qwen4-35b-a3b-q4")
     _loaded(roles)
     runner = _t2i_runner(roles)
     batch = SimpleNamespace(mode="random", prompting=False)
@@ -479,7 +486,7 @@ def test_status_rows_expose_roles() -> None:
         vlm_api.set_vlm_client(None)
     assert rows["qwen3vl-4b"]["roles"] == ["writer", "general"]
     assert rows["qwen3vl-8b"]["roles"] == []
-    assert rows["qwen38-27b"]["writer_allowed"] is False
+    assert rows["qwen4-35b-a3b-q4"]["writer_allowed"] is False
     assert rows["qwen3vl-8b"]["writer_allowed"] is True
     assert payload is not None
     assert payload["writer_falls_back"] is True
@@ -493,7 +500,7 @@ def test_from_config_general_defaults_to_the_preloaded_vlm() -> None:
     cfg = {"models": {"preload_at_startup": ["clip-small", "qwen3vl-4b"]}}
     with mock.patch(
         "backend.services.vlm_roles.default_general_model",
-        return_value="qwen38-27b",
+        return_value="qwen4-35b-a3b-q4",
     ), mock.patch("metascan.core.vlm_select.vlm_model_installed", return_value=True):
         roles = VlmRoles.from_config(cfg, client_factory=_FakeVlm, save_model=None)
     assert roles.model_id("general") == "qwen3vl-4b"
@@ -532,14 +539,14 @@ async def test_a_retired_client_never_spawns() -> None:
 
 
 async def test_set_model_retires_the_replaced_client() -> None:
-    roles = _fake_roles("qwen3vl-8b", "qwen38-27b")
+    roles = _fake_roles("qwen3vl-8b", "qwen4-35b-a3b-q4")
     old_general = roles.client("general")
     await roles.set_model("general", "qwen3vl-8b")
     assert old_general.retired is True
     assert roles.client("general").retired is False
     # A caller still holding the old client cannot bring it back.
     with pytest.raises(VlmError):
-        await old_general.ensure_started("qwen38-27b")
+        await old_general.ensure_started("qwen4-35b-a3b-q4")
     assert old_general.starts == 0
 
 
@@ -570,28 +577,28 @@ async def test_real_client_wait_idle_tracks_requests() -> None:
 
 async def test_two_models_that_fit_stay_co_resident() -> None:
     # 9.5 + 22.0 = 31.5 GB <= 40 - 2.
-    roles = _fake_roles("qwen3vl-8b", "qwen38-27b", vram_gb=40.0)
+    roles = _fake_roles("qwen3vl-8b", "qwen4-35b-a3b-q4", vram_gb=40.0)
     assert roles.co_resident is True
     await roles.client("writer").ensure_started("qwen3vl-8b")
-    await roles.client("general").ensure_started("qwen38-27b")
+    await roles.client("general").ensure_started("qwen4-35b-a3b-q4")
     assert roles.client("writer").shutdowns == 0
     assert roles.client("general").shutdowns == 0
     assert roles.snapshot()["co_resident"] is True
 
 
 async def test_two_models_that_do_not_fit_take_turns() -> None:
-    roles = _fake_roles("qwen3vl-8b", "qwen38-27b", vram_gb=24.0)
+    roles = _fake_roles("qwen3vl-8b", "qwen4-35b-a3b-q4", vram_gb=24.0)
     assert roles.co_resident is False
     writer, general = roles.client("writer"), roles.client("general")
     await writer.ensure_started("qwen3vl-8b")
-    await general.ensure_started("qwen38-27b")
+    await general.ensure_started("qwen4-35b-a3b-q4")
     assert writer.shutdowns == 1 and writer.state == "stopped"
     assert general.state == "ready"
     await writer.ensure_started("qwen3vl-8b")
     assert general.shutdowns == 1 and general.state == "stopped"
     # Neither role changed model: only residency.
     assert roles.model_id("writer") == "qwen3vl-8b"
-    assert roles.model_id("general") == "qwen38-27b"
+    assert roles.model_id("general") == "qwen4-35b-a3b-q4"
     snap = roles.snapshot()
     assert snap["co_resident"] is False
     assert (
@@ -606,9 +613,9 @@ def test_unknown_vram_is_not_co_resident_but_shared_is() -> None:
 
 
 async def test_taking_turns_waits_for_in_flight_requests() -> None:
-    roles = _fake_roles("qwen3vl-8b", "qwen38-27b", vram_gb=24.0)
+    roles = _fake_roles("qwen3vl-8b", "qwen4-35b-a3b-q4", vram_gb=24.0)
     writer, general = roles.client("writer"), roles.client("general")
-    await general.ensure_started("qwen38-27b")
+    await general.ensure_started("qwen4-35b-a3b-q4")
     general.begin()
 
     async def finish() -> None:
@@ -622,9 +629,11 @@ async def test_taking_turns_waits_for_in_flight_requests() -> None:
 
 
 async def test_the_in_flight_wait_is_bounded() -> None:
-    roles = _fake_roles("qwen3vl-8b", "qwen38-27b", vram_gb=24.0, idle_timeout_s=0.05)
+    roles = _fake_roles(
+        "qwen3vl-8b", "qwen4-35b-a3b-q4", vram_gb=24.0, idle_timeout_s=0.05
+    )
     writer, general = roles.client("writer"), roles.client("general")
-    await general.ensure_started("qwen38-27b")
+    await general.ensure_started("qwen4-35b-a3b-q4")
     general.begin()  # never ends
     t0 = time.monotonic()
     await writer.ensure_started("qwen3vl-8b")
@@ -643,10 +652,10 @@ def test_vram_budget_from_the_hardware_report() -> None:
 
 
 async def test_missing_writer_is_noted_and_refresh_picks_up_a_download() -> None:
-    installed = {"qwen38-27b"}
+    installed = {"qwen4-35b-a3b-q4"}
     roles = VlmRoles(
         writer=None,
-        general="qwen38-27b",
+        general="qwen4-35b-a3b-q4",
         client_factory=_FakeVlm,
         installed=lambda m: m in installed,
     )
@@ -704,12 +713,12 @@ async def test_i2v_refuses_a_missing_writer_model(tmp_path: Path) -> None:
 async def test_t2i_warning_names_the_missing_writer() -> None:
     roles = VlmRoles(
         writer=None,
-        general="qwen38-27b",
+        general="qwen4-35b-a3b-q4",
         client_factory=_FakeVlm,
-        installed=lambda m: m == "qwen38-27b",
+        installed=lambda m: m == "qwen4-35b-a3b-q4",
     )
     runner = _t2i_runner(roles)
-    runner.vlm_installed = lambda m: m == "qwen38-27b"
+    runner.vlm_installed = lambda m: m == "qwen4-35b-a3b-q4"
     model_id, warning = await runner._usable_model(roles.client("writer"))
     assert model_id is None
     assert warning is not None
@@ -815,10 +824,10 @@ async def test_writer_taking_over_mid_tag_batch_loses_no_items(
     async with FakeLlamaServer(canned_response=tags) as w, FakeLlamaServer(
         canned_response=tags
     ) as g:
-        urls = {"qwen3vl-8b": w.base_url, "qwen38-27b": g.base_url}
+        urls = {"qwen3vl-8b": w.base_url, "qwen4-35b-a3b-q4": g.base_url}
         roles = VlmRoles(
             writer="qwen3vl-8b",
-            general="qwen38-27b",
+            general="qwen4-35b-a3b-q4",
             client_factory=lambda: VlmClient(spawn_override=lambda mid: urls[mid]),
             vram_gb=24.0,  # 9.5 + 22 does not fit: the roles take turns
             swap_grace_s=0.0,
@@ -830,7 +839,7 @@ async def test_writer_taking_over_mid_tag_batch_loses_no_items(
         pump = VlmTagPump(
             client=general,
             db=db,
-            model_id="qwen38-27b",
+            model_id="qwen4-35b-a3b-q4",
             concurrency=1,
         )
         try:
@@ -983,7 +992,7 @@ async def test_forced_eviction_during_a_slow_shutdown_never_empties_tags(
     img = _png(tmp_path)
     opts = {
         "qwen3vl-8b": {"canned_response": '"a prompt"'},
-        "qwen38-27b": {
+        "qwen4-35b-a3b-q4": {
             "canned_response": _TAGS,
             "reply_delay_ms": 1500,
             "term_delay_ms": 1000,
@@ -991,7 +1000,7 @@ async def test_forced_eviction_during_a_slow_shutdown_never_empties_tags(
     }
     roles = VlmRoles(
         writer="qwen3vl-8b",
-        general="qwen38-27b",
+        general="qwen4-35b-a3b-q4",
         client_factory=_proc_factory(opts),
         vram_gb=24.0,
         idle_timeout_s=0.2,  # the writer will not wait out the slow reply
@@ -999,7 +1008,7 @@ async def test_forced_eviction_during_a_slow_shutdown_never_empties_tags(
     )
     writer, general = roles.client("writer"), roles.client("general")
     try:
-        await general.ensure_started("qwen38-27b")
+        await general.ensure_started("qwen4-35b-a3b-q4")
         in_flight = asyncio.create_task(general.generate_tags(img))
         await asyncio.sleep(0.3)
         assert general.in_flight == 1
@@ -1023,11 +1032,11 @@ async def test_a_load_slower_than_the_idle_timeout_is_not_evicted(
     async with FakeLlamaServer(canned_response=_TAGS) as w, FakeLlamaServer(
         canned_response=_TAGS
     ) as g:
-        urls = {"qwen3vl-8b": w.base_url, "qwen38-27b": g.base_url}
+        urls = {"qwen3vl-8b": w.base_url, "qwen4-35b-a3b-q4": g.base_url}
         spawned: List[str] = []
         roles = VlmRoles(
             writer="qwen3vl-8b",
-            general="qwen38-27b",
+            general="qwen4-35b-a3b-q4",
             client_factory=_slow_loading_factory(urls, 0.6, spawned),
             vram_gb=24.0,
             idle_timeout_s=0.1,  # every load takes 6x the idle timeout
@@ -1035,7 +1044,7 @@ async def test_a_load_slower_than_the_idle_timeout_is_not_evicted(
         )
         writer, general = roles.client("writer"), roles.client("general")
         try:
-            await general.ensure_started("qwen38-27b")
+            await general.ensure_started("qwen4-35b-a3b-q4")
 
             wrote = asyncio.Event()
 
@@ -1072,11 +1081,11 @@ async def test_an_explicit_unload_during_an_eviction_wins(tmp_path: Path) -> Non
     img = _png(tmp_path)
     opts = {
         "qwen3vl-8b": {"canned_response": '"a prompt"'},
-        "qwen38-27b": {"canned_response": _TAGS, "term_delay_ms": 800},
+        "qwen4-35b-a3b-q4": {"canned_response": _TAGS, "term_delay_ms": 800},
     }
     roles = VlmRoles(
         writer="qwen3vl-8b",
-        general="qwen38-27b",
+        general="qwen4-35b-a3b-q4",
         client_factory=_proc_factory(opts),
         vram_gb=24.0,
         idle_timeout_s=0.2,
@@ -1084,7 +1093,7 @@ async def test_an_explicit_unload_during_an_eviction_wins(tmp_path: Path) -> Non
     )
     writer, general = roles.client("writer"), roles.client("general")
     try:
-        await general.ensure_started("qwen38-27b")
+        await general.ensure_started("qwen4-35b-a3b-q4")
         take_over = asyncio.create_task(writer.ensure_started("qwen3vl-8b"))
         while not general._stopping:
             await asyncio.sleep(0.01)
@@ -1104,11 +1113,11 @@ async def test_an_explicit_unload_aborts_a_pending_re_ensure(tmp_path: Path) -> 
     async with FakeLlamaServer(canned_response=_TAGS) as w, FakeLlamaServer(
         canned_response=_TAGS
     ) as g:
-        urls = {"qwen3vl-8b": w.base_url, "qwen38-27b": g.base_url}
+        urls = {"qwen3vl-8b": w.base_url, "qwen4-35b-a3b-q4": g.base_url}
         spawned: List[str] = []
         roles = VlmRoles(
             writer="qwen3vl-8b",
-            general="qwen38-27b",
+            general="qwen4-35b-a3b-q4",
             client_factory=_slow_loading_factory(urls, 0.6, spawned),
             vram_gb=24.0,
             idle_timeout_s=0.1,
@@ -1116,7 +1125,7 @@ async def test_an_explicit_unload_aborts_a_pending_re_ensure(tmp_path: Path) -> 
         )
         writer, general = roles.client("writer"), roles.client("general")
         try:
-            await general.ensure_started("qwen38-27b")
+            await general.ensure_started("qwen4-35b-a3b-q4")
             loading = asyncio.create_task(writer.ensure_started("qwen3vl-8b"))
             while not general.swapped_out:
                 await asyncio.sleep(0.01)
@@ -1128,7 +1137,7 @@ async def test_an_explicit_unload_aborts_a_pending_re_ensure(tmp_path: Path) -> 
             with pytest.raises(VlmError, match="unloaded"):
                 await asyncio.wait_for(request, 30)
             await loading
-            assert spawned.count("qwen38-27b") == 1  # never respawned
+            assert spawned.count("qwen4-35b-a3b-q4") == 1  # never respawned
             assert general.state == "stopped"
         finally:
             await roles.shutdown_all()
@@ -1158,11 +1167,11 @@ async def test_an_explicit_unload_during_the_swap_wait_wins(tmp_path: Path) -> N
     async with FakeLlamaServer(canned_response=_TAGS) as w, FakeLlamaServer(
         canned_response=_TAGS
     ) as g:
-        urls = {"qwen3vl-8b": w.base_url, "qwen38-27b": g.base_url}
+        urls = {"qwen3vl-8b": w.base_url, "qwen4-35b-a3b-q4": g.base_url}
         spawned: List[str] = []
         roles = VlmRoles(
             writer="qwen3vl-8b",
-            general="qwen38-27b",
+            general="qwen4-35b-a3b-q4",
             client_factory=_spawn_counting_factory(urls, spawned),
             vram_gb=24.0,
             idle_timeout_s=5.0,
@@ -1170,7 +1179,7 @@ async def test_an_explicit_unload_during_the_swap_wait_wins(tmp_path: Path) -> N
         )
         writer, general = roles.client("writer"), roles.client("general")
         try:
-            await general.ensure_started("qwen38-27b")
+            await general.ensure_started("qwen4-35b-a3b-q4")
             general._begin_request()  # a tag request in flight
             take_over = asyncio.create_task(writer.ensure_started("qwen3vl-8b"))
             await asyncio.sleep(0.3)  # _make_room sits in wait_idle
@@ -1184,7 +1193,7 @@ async def test_an_explicit_unload_during_the_swap_wait_wins(tmp_path: Path) -> N
             # The next tag request (the pump's) must not bring it back.
             with pytest.raises(RuntimeError, match="not ready"):
                 await general.generate_tags(img)
-            assert spawned.count("qwen38-27b") == 1
+            assert spawned.count("qwen4-35b-a3b-q4") == 1
         finally:
             await roles.shutdown_all()
 
@@ -1264,10 +1273,10 @@ async def test_the_swap_does_not_wait_for_an_abandoned_load() -> None:
     async with FakeLlamaServer(canned_response=_TAGS) as w, FakeLlamaServer(
         health_fails_forever=True
     ) as g:
-        urls = {"qwen3vl-8b": w.base_url, "qwen38-27b": g.base_url}
+        urls = {"qwen3vl-8b": w.base_url, "qwen4-35b-a3b-q4": g.base_url}
         roles = VlmRoles(
             writer="qwen3vl-8b",
-            general="qwen38-27b",
+            general="qwen4-35b-a3b-q4",
             client_factory=lambda: VlmClient(spawn_override=lambda mid: urls[mid]),
             vram_gb=24.0,
             idle_timeout_s=0.2,
@@ -1277,7 +1286,7 @@ async def test_the_swap_does_not_wait_for_an_abandoned_load() -> None:
         writer, general = roles.client("writer"), roles.client("general")
         try:
             with pytest.raises(TimeoutError):
-                await general.start("qwen38-27b", ready_timeout=0.3)
+                await general.start("qwen4-35b-a3b-q4", ready_timeout=0.3)
             t0 = time.monotonic()
             await asyncio.wait_for(writer.ensure_started("qwen3vl-8b"), 10)
             assert time.monotonic() - t0 < 2.0
@@ -1295,7 +1304,7 @@ async def test_a_failing_reload_backs_off_instead_of_thrashing_the_writer(
     async with FakeLlamaServer(canned_response=_TAGS) as w, FakeLlamaServer(
         canned_response=_TAGS
     ) as g:
-        urls = {"qwen3vl-8b": w.base_url, "qwen38-27b": g.base_url}
+        urls = {"qwen3vl-8b": w.base_url, "qwen4-35b-a3b-q4": g.base_url}
         spawned: List[str] = []
         fail_general_reloads = {"on": True}
 
@@ -1309,8 +1318,11 @@ async def test_a_failing_reload_backs_off_instead_of_thrashing_the_writer(
 
             async def maybe_failing_probe() -> None:
                 # General's reloads crash on load (bad GBNF, OOM, ...).
-                if c.preferred_model_id == "qwen38-27b" and fail_general_reloads["on"]:
-                    if spawned.count("qwen38-27b") > 1:
+                if (
+                    c.preferred_model_id == "qwen4-35b-a3b-q4"
+                    and fail_general_reloads["on"]
+                ):
+                    if spawned.count("qwen4-35b-a3b-q4") > 1:
                         c._last_error = "crashed on load"
                         c._ready_event.set()
                         c._set_state(vc.STATE_ERROR, error=c._last_error)
@@ -1322,7 +1334,7 @@ async def test_a_failing_reload_backs_off_instead_of_thrashing_the_writer(
 
         roles = VlmRoles(
             writer="qwen3vl-8b",
-            general="qwen38-27b",
+            general="qwen4-35b-a3b-q4",
             client_factory=make,
             vram_gb=24.0,
             idle_timeout_s=0.2,
@@ -1330,13 +1342,13 @@ async def test_a_failing_reload_backs_off_instead_of_thrashing_the_writer(
         )
         writer, general = roles.client("writer"), roles.client("general")
         try:
-            await general.ensure_started("qwen38-27b")
+            await general.ensure_started("qwen4-35b-a3b-q4")
             await writer.ensure_started("qwen3vl-8b")
             assert general.swapped_out is True
             # First reload: evicts the writer, then fails on load.
             with pytest.raises(RuntimeError):
                 await general.generate_tags(img)
-            assert spawned.count("qwen38-27b") == 2
+            assert spawned.count("qwen4-35b-a3b-q4") == 2
             assert writer._evictions == 1
             assert general.swapped_out is True  # still swappable
             # Inside the backoff: fail fast, no spawn, writer left alone.
@@ -1346,14 +1358,14 @@ async def test_a_failing_reload_backs_off_instead_of_thrashing_the_writer(
             with pytest.raises(VlmError, match="retry"):
                 await general.generate_tags(img)
             assert time.monotonic() - t0 < 0.5
-            assert spawned.count("qwen38-27b") == 2
+            assert spawned.count("qwen4-35b-a3b-q4") == 2
             assert writer._evictions == 1
             assert writer.state == "ready"
             # After the backoff a reload is tried again and may succeed.
             fail_general_reloads["on"] = False
             await asyncio.sleep(vc._RESPAWN_BACKOFF_SECONDS[0] + 0.1)
             assert await general.generate_tags(img)
-            assert spawned.count("qwen38-27b") == 3
+            assert spawned.count("qwen4-35b-a3b-q4") == 3
             assert general.swapped_out is False
         finally:
             await roles.shutdown_all()
@@ -1522,10 +1534,10 @@ async def test_a_writer_run_overlapping_a_tag_batch_swaps_at_most_twice(
     async with FakeLlamaServer(canned_response=tags) as w, FakeLlamaServer(
         canned_response=tags
     ) as g:
-        urls = {"qwen3vl-8b": w.base_url, "qwen38-27b": g.base_url}
+        urls = {"qwen3vl-8b": w.base_url, "qwen4-35b-a3b-q4": g.base_url}
         roles = VlmRoles(
             writer="qwen3vl-8b",
-            general="qwen38-27b",
+            general="qwen4-35b-a3b-q4",
             client_factory=_spawn_counting_factory(urls, spawned),
             vram_gb=24.0,  # 9.5 + 22 does not fit: the roles take turns
             swap_grace_s=0.0,
@@ -1538,7 +1550,7 @@ async def test_a_writer_run_overlapping_a_tag_batch_swaps_at_most_twice(
         pump = VlmTagPump(
             client=general,
             db=db,
-            model_id="qwen38-27b",
+            model_id="qwen4-35b-a3b-q4",
             concurrency=2,
         )
         try:
@@ -1567,7 +1579,11 @@ async def test_a_writer_run_overlapping_a_tag_batch_swaps_at_most_twice(
             # Not slowed: no 30 s (or even idle_timeout) wait per eviction.
             assert writer_elapsed < 5.0
             # general (initial), writer (swap 1), general back (swap 2).
-            assert spawned == ["qwen38-27b", "qwen3vl-8b", "qwen38-27b"], spawned
+            assert spawned == [
+                "qwen4-35b-a3b-q4",
+                "qwen3vl-8b",
+                "qwen4-35b-a3b-q4",
+            ], spawned
             assert general._evictions == 1 and writer._evictions == 1
         finally:
             await roles.shutdown_all()
@@ -1580,10 +1596,10 @@ async def test_background_work_waits_for_a_busy_writer_without_a_cap() -> None:
 
     spawned: List[str] = []
     async with FakeLlamaServer() as w, FakeLlamaServer() as g:
-        urls = {"qwen3vl-8b": w.base_url, "qwen38-27b": g.base_url}
+        urls = {"qwen3vl-8b": w.base_url, "qwen4-35b-a3b-q4": g.base_url}
         roles = VlmRoles(
             writer="qwen3vl-8b",
-            general="qwen38-27b",
+            general="qwen4-35b-a3b-q4",
             client_factory=_spawn_counting_factory(urls, spawned),
             vram_gb=24.0,
             swap_grace_s=0.0,
@@ -1596,7 +1612,7 @@ async def test_background_work_waits_for_a_busy_writer_without_a_cap() -> None:
 
             async def background() -> None:
                 with background_vlm_work():
-                    await general.ensure_started("qwen38-27b")
+                    await general.ensure_started("qwen4-35b-a3b-q4")
 
             with writer.hold():
                 task = asyncio.create_task(background())
@@ -1617,10 +1633,10 @@ async def test_an_interactive_caller_bounds_a_background_wait() -> None:
     from metascan.core.vlm_client import background_vlm_work
 
     async with FakeLlamaServer() as w, FakeLlamaServer() as g:
-        urls = {"qwen3vl-8b": w.base_url, "qwen38-27b": g.base_url}
+        urls = {"qwen3vl-8b": w.base_url, "qwen4-35b-a3b-q4": g.base_url}
         roles = VlmRoles(
             writer="qwen3vl-8b",
-            general="qwen38-27b",
+            general="qwen4-35b-a3b-q4",
             client_factory=lambda: VlmClient(spawn_override=lambda mid: urls[mid]),
             vram_gb=24.0,
             swap_grace_s=0.0,
@@ -1633,14 +1649,14 @@ async def test_an_interactive_caller_bounds_a_background_wait() -> None:
 
             async def background() -> None:
                 with background_vlm_work():
-                    await general.ensure_started("qwen38-27b")
+                    await general.ensure_started("qwen4-35b-a3b-q4")
 
             with writer.hold():
                 bg = asyncio.create_task(background())
                 await asyncio.sleep(0.3)
                 assert not bg.done()
                 t0 = time.monotonic()
-                await asyncio.wait_for(general.ensure_started("qwen38-27b"), 5)
+                await asyncio.wait_for(general.ensure_started("qwen4-35b-a3b-q4"), 5)
                 assert time.monotonic() - t0 < 2.0
                 await asyncio.wait_for(bg, 5)
                 assert general.state == "ready" and writer._evictions == 1
@@ -1652,17 +1668,17 @@ async def test_an_interactive_request_is_not_preempted() -> None:
     """Preemption is only for background work: a writer swap still waits
     (bounded) for the general model's interactive request."""
     async with FakeLlamaServer() as w, FakeLlamaServer() as g:
-        urls = {"qwen3vl-8b": w.base_url, "qwen38-27b": g.base_url}
+        urls = {"qwen3vl-8b": w.base_url, "qwen4-35b-a3b-q4": g.base_url}
         roles = VlmRoles(
             writer="qwen3vl-8b",
-            general="qwen38-27b",
+            general="qwen4-35b-a3b-q4",
             client_factory=lambda: VlmClient(spawn_override=lambda mid: urls[mid]),
             vram_gb=24.0,
             swap_grace_s=0.0,
         )
         writer, general = roles.client("writer"), roles.client("general")
         try:
-            await general.ensure_started("qwen38-27b")
+            await general.ensure_started("qwen4-35b-a3b-q4")
             general._begin_request()  # an interactive chat in flight
 
             async def finish() -> None:
@@ -1674,3 +1690,83 @@ async def test_an_interactive_request_is_not_preempted() -> None:
             assert general._evictions == 1
         finally:
             await roles.shutdown_all()
+
+
+# ---------------------------------------------------------------------------
+# Retired models (Qwen3-VL 30B-A3B, Qwen3.8 27B -> Qwen4)
+# ---------------------------------------------------------------------------
+
+
+def test_a_retired_general_model_moves_to_its_usable_replacement() -> None:
+    q3_only = lambda mid: mid != "qwen4-35b-a3b-q4"  # noqa: E731
+    roles = _fake_roles("qwen3vl-8b", "qwen38-27b", installed=q3_only)
+    assert roles.model_id("general") == "qwen4-35b-a3b-q3"
+    # An unavailable replacement (the gate) is skipped.
+    roles = _fake_roles(
+        "qwen3vl-8b",
+        "qwen3vl-30b-a3b",
+        available=lambda mid: mid != "qwen4-35b-a3b-q4",
+    )
+    assert roles.model_id("general") == "qwen4-35b-a3b-q3"
+
+
+def test_a_retired_general_model_keeps_serving_until_qwen4_is_installed() -> None:
+    have_qwen4 = {"yes": False}
+
+    def installed(mid: str) -> bool:
+        return have_qwen4["yes"] or not mid.startswith("qwen4-")
+
+    roles = _fake_roles("qwen3vl-8b", "qwen38-27b", installed=installed)
+    assert roles.model_id("general") == "qwen38-27b"
+    old = roles.client("general")
+
+    have_qwen4["yes"] = True
+    asyncio.run(roles.refresh())
+    assert roles.model_id("general") == "qwen4-35b-a3b-q4"
+    # The retired model's client is no longer used: shut down and retired.
+    assert old.retired is True
+    assert old.shutdowns == 1
+    assert roles.model_id("writer") == "qwen3vl-8b"
+
+
+def test_a_retired_writer_gives_way_to_the_writer_default() -> None:
+    roles = _fake_roles("qwen3vl-30b-a3b", "qwen3vl-8b")
+    assert roles.model_id("writer") == "qwen3vl-8b"
+    # Without the default installed it keeps writing.
+    roles = _fake_roles(
+        "qwen3vl-30b-a3b",
+        "qwen3vl-4b",
+        installed=lambda mid: mid != "qwen3vl-8b",
+    )
+    assert roles.model_id("writer") == "qwen3vl-30b-a3b"
+
+
+def test_a_role_cannot_be_pointed_at_a_retired_model() -> None:
+    from backend.services.vlm_roles import ModelRetired
+
+    roles = _fake_roles("qwen3vl-8b", "qwen3vl-8b")
+    with pytest.raises(ModelRetired):
+        asyncio.run(roles.set_model("general", "qwen38-27b"))
+    assert roles.model_id("general") == "qwen3vl-8b"
+
+
+def test_routes_refuse_retired_models(client) -> None:
+    c, _roles = client
+    for path, body in (
+        ("/api/vlm/roles", {"role": "general", "model_id": "qwen38-27b"}),
+        ("/api/vlm/active", {"model_id": "qwen3vl-30b-a3b"}),
+    ):
+        r = c.post(path, json=body)
+        assert r.status_code == 422
+        assert r.json()["detail"]["code"] == "model_retired"
+
+
+def test_resolve_role_models_follows_a_retired_general() -> None:
+    r = resolve_role_models(
+        None,
+        "qwen38-27b",
+        installed=lambda mid: True,
+        general_default=lambda: None,
+        usable=lambda mid: mid == "qwen4-35b-a3b-q3",
+    )
+    assert r.general == "qwen4-35b-a3b-q3"

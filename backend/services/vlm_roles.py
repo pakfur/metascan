@@ -57,6 +57,8 @@ from metascan.core.vlm_client import is_background_vlm_work
 from metascan.core.writer_adapters import AdapterFile
 from metascan.core.vlm_models import (
     REGISTRY,
+    is_retired,
+    replacement_for,
     serving_spec,
     WRITER_DEFAULT_MODEL,
     writer_allowed,
@@ -97,6 +99,10 @@ class WriterModelNotAllowed(ValueError):
     """The model may not serve the writer role (``writer_allowed=False``)."""
 
 
+class ModelRetired(ValueError):
+    """The model is retired: a role can no longer be pointed at it."""
+
+
 @dataclass(frozen=True)
 class AdapterSlot:
     """An adapter the writer client loads: ``position`` is its index in the
@@ -127,8 +133,13 @@ def _writer_for(
     general: Optional[str],
     installed: Callable[[str], bool],
 ) -> Tuple[str, bool]:
-    """(writer model, falls back to general) for a valid-or-None writer_cfg."""
-    if writer_cfg is not None:
+    """(writer model, falls back to general) for a valid-or-None writer_cfg.
+
+    A retired writer gives way to the writer default once that is
+    installed, and keeps writing until then."""
+    if writer_cfg is not None and not (
+        is_retired(writer_cfg) and installed(WRITER_DEFAULT_MODEL)
+    ):
         return writer_cfg, False
     if installed(WRITER_DEFAULT_MODEL):
         return WRITER_DEFAULT_MODEL, False
@@ -155,6 +166,7 @@ def resolve_role_models(
     *,
     installed: Callable[[str], bool],
     general_default: Callable[[], Optional[str]],
+    usable: Optional[Callable[[str], bool]] = None,
 ) -> RoleModels:
     """Turn the configured ids (``None`` = unset) into the models to use.
 
@@ -169,6 +181,8 @@ def resolve_role_models(
         logger.warning("Ignoring unknown models.general_vlm %r", general_cfg)
     if general is None:
         general = general_default()
+    if usable is not None:
+        general = replacement_for(general, usable)
     writer, falls_back = _writer_for(_valid_writer_cfg(writer_cfg), general, installed)
     return RoleModels(
         writer=writer,
@@ -227,6 +241,7 @@ class VlmRoles:
         client_factory: Callable[[], Any],
         save_model: Optional[Callable[[Role, str], None]] = None,
         installed: Optional[Callable[[str], bool]] = None,
+        available: Optional[Callable[[str], bool]] = None,
         vram_gb: Optional[float] = None,
         cuda_vram_gb: Optional[float] = None,
         idle_timeout_s: float = IDLE_TIMEOUT_S,
@@ -246,6 +261,9 @@ class VlmRoles:
         self._restart_task: Optional["asyncio.Task[None]"] = None
         self._save = save_model
         self._installed: Callable[[str], bool] = installed or (lambda _mid: True)
+        # The model's hardware gate on this host (a retired model moves only
+        # to a replacement that is installed AND available here).
+        self._available: Callable[[str], bool] = available or (lambda _mid: True)
         self._vram_gb = vram_gb
         # CUDA VRAM alone decides how many slots a model is served with
         # (VlmClient: serving_spec), so its VRAM as served here.
@@ -255,7 +273,13 @@ class VlmRoles:
         self._load_timeout_s = load_timeout_s
         self._background_grace_s = background_grace_s
         self._writer_cfg: Optional[str] = writer
-        self._models: Dict[Role, Optional[str]] = {"writer": None, "general": general}
+        # The configured general model; a retired one is served by its
+        # replacement once that is usable (``resolve``).
+        self._general_cfg: Optional[str] = general
+        self._models: Dict[Role, Optional[str]] = {
+            "writer": None,
+            "general": self.resolve(general),
+        }
         self._models["writer"] = self._effective_writer()
         if self._writer_cfg is None and self.writer_missing:
             logger.warning(
@@ -321,18 +345,36 @@ class VlmRoles:
         except Exception:
             logger.exception("Could not read the VRAM budget for the VLM roles")
 
+        def _available(mid: str) -> bool:
+            from metascan.core.hardware import detect_hardware, feature_gates
+
+            gate = feature_gates(detect_hardware()).get(mid)
+            return gate is not None and gate.available
+
         return cls(
             writer=_valid_writer_cfg(raw["writer_vlm"]),
             general=general,
             client_factory=client_factory,
             save_model=save_model,
             installed=vlm_model_installed,
+            available=_available,
             vram_gb=vram,
             cuda_vram_gb=cuda_vram,
             adapter_source=adapter_source,
         )
 
     # ---- lookups -------------------------------------------------------
+
+    def _usable(self, model_id: str) -> bool:
+        try:
+            return self._installed(model_id) and self._available(model_id)
+        except Exception:
+            logger.exception("Could not check whether %s is usable", model_id)
+            return False
+
+    def resolve(self, model_id: Optional[str]) -> Optional[str]:
+        """``model_id``, or the replacement a retired one is served by."""
+        return replacement_for(model_id, self._usable)
 
     def client(self, role: Role) -> Any:
         return self._clients[self._models[role]]
@@ -704,6 +746,8 @@ class VlmRoles:
             raise ValueError(f"unknown role: {role}")
         if model_id not in REGISTRY:
             raise KeyError(model_id)
+        if is_retired(model_id):
+            raise ModelRetired(model_id)
         if role == "writer" and not writer_allowed(model_id):
             raise WriterModelNotAllowed(model_id)
 
@@ -711,6 +755,7 @@ class VlmRoles:
         if role == "writer":
             self._writer_cfg = model_id
         else:
+            self._general_cfg = model_id
             self._models["general"] = model_id
         self._models["writer"] = self._effective_writer()
         return self._rebuild()
@@ -738,14 +783,14 @@ class VlmRoles:
         it); persist only when that succeeds, else roll the role back."""
         self._check(role, model_id)
         async with self._lock:
-            before = (self._writer_cfg, dict(self._models))
+            before = (self._writer_cfg, self._general_cfg, dict(self._models))
             stale = self._point(role, model_id)
         await self._shutdown_stale(stale)
         try:
             await swap(self.client(role))
         except BaseException:
             async with self._lock:
-                self._writer_cfg, models = before
+                self._writer_cfg, self._general_cfg, models = before
                 self._models = models
                 stale = self._rebuild()
             await self._shutdown_stale(stale)
@@ -755,11 +800,19 @@ class VlmRoles:
 
     async def refresh(self) -> None:
         """Re-apply the unset-writer rule (e.g. after the writer default
+        was downloaded) and a retired model's replacement (e.g. after Qwen4
         was downloaded) without a restart."""
         async with self._lock:
+            general = self.resolve(self._general_cfg)
+            before = (self._models["writer"], self._models["general"])
+            self._models["general"] = general
             writer = self._effective_writer()
-            if writer == self._models["writer"]:
+            if (writer, general) == before:
                 return
+            if general != before[1]:
+                logger.info(
+                    "General VLM %s is retired; using %s", self._general_cfg, general
+                )
             self._models["writer"] = writer
             stale = self._rebuild()
         await self._shutdown_stale(stale)

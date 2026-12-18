@@ -31,11 +31,39 @@ the root CLAUDE.md still applies.
   VLM-source tag rows survive CLIP rescans (the demote-on-rescan logic in
   `database_sqlite._update_indices` preserves them). Engine choice rationale
   is in `docs/superpowers/specs/2026-05-02-qwen3vl-tagging-design.md` §11.
-  `metascan/core/vlm_models.REGISTRY` now spans two families — four
-  Qwen3-VL Abliterated sizes (`qwen3vl-2b/4b/8b/30b-a3b`) plus
-  `qwen38-27b` (Qwen3.8 27B Abliterated, dense hybrid Gated DeltaNet) —
-  and `qwen38-27b` is the `cuda_workstation` ≥22 GB VRAM recommendation
-  (`qwen3vl-8b` remains the pick below that floor).
+  `metascan/core/vlm_models.REGISTRY` holds Qwen4 35B-A3B Abliterated
+  (`qwen4-35b-a3b-q4`, `qwen4-35b-a3b-q3`; MoE, 3B active), Qwen3-VL
+  Abliterated 2B / 4B / 8B, and two **retired** entries (`qwen3vl-30b-a3b`,
+  `qwen38-27b`). `cuda_workstation` recommends Q4 from 30 GB of VRAM, Q3 from
+  22 GB, both only with 32 GB of RAM, else `qwen3vl-8b`. Measurements and
+  why Qwen4 is not offered below 22 GB (expert offload ran 3-4x slower than
+  the 8B): `docs/superpowers/specs/2026-12-qwen4-spike-results.md`.
+- **Qwen4 is a split GGUF.** Shard 2 is the 11.5 GB per-layer embedding
+  table (`per_layer_token_embd`), named like shard 1 with `-00002-of-00002`:
+  llama.cpp finds it beside shard 1 by name, so the local names must keep
+  the prefix. `VlmModelSpec.extra_files` lists it; `local_files()` /
+  `repo_files()` / `weights_present()` are the one place every installed
+  check, row size, delete and download reads the file list (never test
+  `gguf_filename` alone). The downloader hard-links each file to its
+  Hugging Face cache blob (`setup_models._place_from_cache`, copy when it
+  cannot), so the cache and `data/models/vlm` share one copy and the two
+  quants' identical shard 2 is downloaded once. `--lazy-mode off` keeps the
+  table in RAM (read lazily from a hard disk, tagging ran 3.6x slower), hence
+  `min_ram_gb` = 32 and a RAM gate (`RAM_REPORT_SLACK_GB` = 2 of slack). 4
+  slots tag as fast as 8, so no `large_vram_slots`.
+- **Retired models keep working until their replacement is installed.**
+  `retired=True` + `replaced_by` (`QWEN4_IDS`, best first): never
+  recommended, never offered in the role pickers, refused by `POST
+  /api/vlm/roles` and `/active` (422 `model_retired`) and by a new download
+  (409 `model_retired`; an installed one may still fetch a runtime update);
+  the row is delete-only. A configured general role (or a
+  `preload_at_startup` entry) naming one is served by
+  `vlm_models.replacement_for` — the first replacement installed AND
+  gate-available here (`VlmRoles.resolve`), else the retired model itself, so
+  tagging never stops; `refresh()` (every `GET /roles`, after a download)
+  moves it over without a restart. The config keeps the old id until the
+  owner saves. A retired writer gives way to `WRITER_DEFAULT_MODEL` once that
+  is installed. Remove the retired entries one release later.
 - **Two VLM roles: `writer` and `general`.** `backend/services/vlm_roles.py`
   `VlmRoles` maps the `writer` role (T2I / I2V prompt writing — runners get
   `get_writer_vlm`) and the `general` role (tagging, retag, chat, prompt
@@ -45,7 +73,7 @@ the root CLAUDE.md still applies.
   model; unset general is the first VLM in `preload_at_startup`, else
   today's hardware pick. Equal ids share ONE
   client (one llama-server); `set_model` rebuilds and shuts down a client
-  no role uses. A spec with `writer_allowed=False` (`qwen38-27b`) is never
+  no role uses. A spec with `writer_allowed=False` (Qwen4, `qwen38-27b`) is never
   the writer (422 `writer_model_not_allowed`). Unloading for ComfyUI shuts
   down every distinct client once (`get_all_vlm_clients`), sparing only
   the writer while another T2I Random batch is still prompting.
@@ -282,7 +310,7 @@ the root CLAUDE.md still applies.
   `rm -rf "${WORK_DIR}"` so any reliance on the build-tree rpath
   surfaces immediately rather than passing verify and failing on first
   user activation.
-- **Qwen3.8 reasoning must stay disabled.** `qwen38-27b`'s `extra_args`
+- **Qwen3.8 / Qwen4 reasoning must stay disabled.** `qwen38-27b`'s and the Qwen4 entries' `extra_args`
   disable thinking at server startup because llama.cpp grammar enforcement
   is inactive while thinking is enabled (ggml-org/llama.cpp#20345) — and
   every metascan VLM call is GBNF-constrained. Never remove those flags
@@ -312,7 +340,7 @@ the root CLAUDE.md still applies.
   tag pump runs one lane per slot (`concurrency`), keyed off the
   spec the server was started with: `serving_spec(REGISTRY[mid],
   detected_cuda_vram_gb())`. On a CUDA GPU with >= `LARGE_VRAM_GB` (30) the
-  models with `large_vram_slots` (30B-A3B and 27B: 8) get that many slots,
+  models with `large_vram_slots` (the retired 30B-A3B and 27B: 8) get that many slots,
   `ctx_size` grown so each slot keeps its context and `approx_vram_gb` raised
   by `large_vram_extra_gb` (measured: +1.6 / +4.6 GB; +28-34 % img/s);
   `VlmClient.start`, the Tagging process and `VlmRoles.co_resident` (CUDA VRAM

@@ -33,4 +33,8 @@ the root CLAUDE.md still applies.
    `recommended` decision is what `backend/services/scan_dispatch.py:should_tag_with_vlm`
    reads to choose between VLM and CLIP tagging on a scan. Per-model VRAM
    floors come from `metascan/core/vlm_models.REGISTRY`'s `min_vram_gb` field
-   (single source of truth — `feature_gates` reads from there).
+   (single source of truth — `feature_gates` reads from there). A spec with
+   `min_ram_gb` (Qwen4) is also gated on system RAM (`_ram_ok`: an unknown
+   amount passes, `RAM_REPORT_SLACK_GB` of slack) and offered on CUDA only.
+   The workstation pick is the first `QWEN4_IDS` entry whose VRAM and RAM
+   fit, else `qwen3vl-8b`; a `retired` spec is never recommended.

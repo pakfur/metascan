@@ -21,6 +21,7 @@ from pydantic import BaseModel
 
 from backend.dependencies import get_db, get_tagging_process
 from backend.services.vlm_roles import Role, VlmRoles, WriterModelNotAllowed
+from metascan.core.vlm_models import is_retired
 from backend.services.gpu_lock import GPU_FREE
 from metascan.core.vlm_select import vlm_model_installed
 
@@ -253,6 +254,8 @@ async def set_active(body: ActiveBody) -> Dict[str, Any]:
         raise HTTPException(status_code=503, detail="vlm client not initialized")
     if body.model_id not in REGISTRY:
         raise HTTPException(status_code=400, detail=f"unknown model: {body.model_id}")
+    if is_retired(body.model_id):
+        raise _retired_error(body.model_id)
     if body.role == "writer" and not writer_allowed(body.model_id):
         raise _error(
             422,
@@ -273,6 +276,14 @@ async def set_active(body: ActiveBody) -> Dict[str, Any]:
     # The role is persisted only once the model actually loaded.
     await roles.activate(body.role, body.model_id, _swap)
     return dict(roles.client(body.role).snapshot())
+
+
+def _retired_error(model_id: str) -> HTTPException:
+    return _error(
+        422,
+        "model_retired",
+        f"{model_id} is retired: pick Qwen4 35B-A3B or a Qwen3-VL model",
+    )
 
 
 class RoleBody(BaseModel):
@@ -304,6 +315,8 @@ async def set_role(body: RoleBody) -> Dict[str, Any]:
     roles = _require_roles()
     if body.model_id not in REGISTRY:
         raise _error(404, "unknown_model", f"unknown model: {body.model_id}")
+    if is_retired(body.model_id):
+        raise _retired_error(body.model_id)
     if body.role == "writer":
         from metascan.core.vlm_models import writer_allowed
 

@@ -140,7 +140,9 @@ async function onTestHfToken() {
 
 // "Download all missing" skips the opt-in training assets (Training tab).
 const missingCount = computed(
-  () => models.models.filter((m) => m.status === 'missing' && !m.writer_training).length,
+  () =>
+    models.models.filter((m) => m.status === 'missing' && !m.writer_training && !m.retired)
+      .length,
 )
 
 // Banner: the currently-selected CLIP model's dim vs the index on disk.
@@ -185,8 +187,21 @@ type RoleKey = 'writer' | 'general'
 
 const vlmRoles = computed(() => models.vlmRoles)
 const vlmRows = computed(() => grouped.value['Tagging (VLM)'] ?? [])
-const installedVlms = computed(() => vlmRows.value.filter((r) => r.status === 'available'))
-// The backend rejects qwen38-27b as writer (422); don't offer it.
+// Retired models are never offered (the backend refuses them: 422).
+const installedVlms = computed(() =>
+  vlmRows.value.filter((r) => r.status === 'available' && !r.retired),
+)
+// A role still served by a retired model (its replacement is not installed).
+const retiredInUse = computed(() =>
+  vlmRows.value.filter((r) => r.retired && (r.roles ?? []).length > 0),
+)
+// The Qwen4 model the hardware recommends here, if it is not installed yet.
+const qwen4Pick = computed(() =>
+  vlmRows.value.find(
+    (r) => !r.retired && r.min_ram_gb != null && models.gates[r.id]?.recommended,
+  ),
+)
+// The backend rejects writer_allowed=False models as writer (422); don't offer them.
 const writerChoices = computed(() => installedVlms.value.filter((r) => r.writer_allowed !== false))
 const generalChoices = computed(() => installedVlms.value)
 
@@ -332,6 +347,25 @@ async function onRetagLibrary() {
       Content-search worker is running CLIP <b>{{ models.inferenceModelKey }}</b>
       but the selected model is <b>{{ models.currentClipModel }}</b>. Save
       similarity settings again to reload the worker.
+    </section>
+
+    <section v-if="retiredInUse.length" class="warn-banner" data-testid="retired-banner">
+      <b>{{ retiredInUse.map((r) => r.name).join(', ') }}</b> is retired and still
+      serves {{ retiredInUse.flatMap((r) => r.roles ?? []).join(' and ') }}.
+      <template v-if="qwen4Pick && qwen4Pick.status !== 'available'">
+        Download <b>{{ qwen4Pick.name }}</b> to replace it: the role moves over
+        on its own once the download finishes.
+        <button
+          class="btn-small"
+          :disabled="!!models.downloading[qwen4Pick.id]"
+          @click="models.startDownload(qwen4Pick.id)"
+        >
+          Download
+        </button>
+      </template>
+      <template v-else>
+        Pick another model for the role below.
+      </template>
     </section>
 
     <section class="bulk-row">

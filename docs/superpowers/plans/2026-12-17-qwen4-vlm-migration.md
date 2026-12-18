@@ -1,5 +1,7 @@
 # Qwen4 VLM Migration Plan
 
+> **Status (2026-12-18):** Tasks 1, 2 and 3–8 are done. The spike ([results](../specs/2026-12-qwen4-spike-results.md)) dropped the expert-offload profiles and the 12/16 GB tiers: offloaded Qwen4 ran 3–4x slower than `qwen3vl-8b`. Task 3 shipped as `extra_files` plus a RAM gate, not `offload_profiles`. Both quants were added: Q4 from 30 GB of VRAM, Q3 from 22 GB. Task 9 was partly done: metascan's `VlmClient` served Qwen4 and tagged synthetic images end to end. The upgrade path and the UI were covered by tests, not by a run in the app.
+
 > **For agentic workers:** Use superpowers:subagent-driven-development or superpowers:executing-plans to carry this plan out task by task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Move metascan's tagging and general VLM role to the Qwen4 family, using abliterated GGUFs, wherever Qwen4 can serve the hardware. Leave Qwen3-VL in place where it can't.

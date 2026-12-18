@@ -216,15 +216,29 @@ FN-1..FN-4 being in place.
 
 ## Engine / Infra Ideas
 
+- **EN-0: Move the prompt writer to Qwen4** once a small dense Qwen4
+  (≤ 9B) ships with transformers support. Today the writer stays
+  `qwen3vl-8b` because writer-LoRA training is built on Qwen3-VL-8B
+  (`Qwen3VLForConditionalGeneration`, `LORA_TARGETS`, the converter and
+  every trained adapter's `base_model`), and Qwen4's only open model is a
+  35B MoE that does not fit the 32 GB training gate. Needs the trainer
+  port, adapter retraining and `convert_lora_to_gguf.py` support for the
+  new architecture.
+- **EN-0b: Read Qwen4's per-layer table lazily from an NVMe SSD.** The
+  entries use `--lazy-mode off` (table in RAM, 32 GB RAM gate) because
+  lazy reads from a USB hard disk made tagging 3.6x slower. Lazy mode
+  from NVMe was not measured; if it is close to in-RAM speed, the RAM
+  gate could go.
+
 Ideas about the VLM engine itself rather than a user-facing feature.
 
-- **EN-1: MTP speculative decoding for `qwen38-27b`.** The chimingw
-  `qwen38-27b` repo also ships a draft model,
-  `MTP/Qwen3.8-27B-Uncensored-OrcaRouter-MTP-Q8_0.gguf` (~3 GB), sized
-  for llama-server's speculative-decoding path
-  (`--model-draft <path> --spec-type draft-mtp`). Could meaningfully
-  speed up tagging throughput on `cuda_workstation` hosts already
-  running the 27B model. Would need a new `draft_gguf_filename` field
+- **EN-1: MTP speculative decoding for Qwen4.** The Qwara Qwen4 repo
+  also ships a draft model, `mtp-Qwen4-35B-A3B-Q8_0-abliterated.gguf`
+  (~2 GB), sized for llama-server's speculative-decoding path
+  (`--spec-type draft-mtp`). Could speed up tagging on
+  `cuda_workstation` hosts running Qwen4 (not measured: the spike's
+  8-slot runs were capped by per-token CPU work, which a draft model may
+  not help). Would need a new `draft_gguf_filename` field
   on `VlmModelSpec`, a download target for it in `setup_models.py`, and
   the extra flags composed into `vlm_client._build_command` alongside
   the existing `extra_args`/`ctx_size` handling.

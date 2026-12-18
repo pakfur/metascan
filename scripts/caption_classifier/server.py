@@ -40,8 +40,10 @@ def build_command(
         )
     spec = REGISTRY[model_id]
     binary = binary_path()
-    gguf = get_global_data_dir() / "models" / "vlm" / spec.gguf_filename
-    for path in (binary, gguf):
+    vlm_dir = get_global_data_dir() / "models" / "vlm"
+    gguf = vlm_dir / spec.gguf_filename
+    # A split GGUF's later shards are found beside the first by name.
+    for path in (binary, gguf, *(vlm_dir / f for f in spec.extra_files)):
         if not path.exists():
             raise ServerError(f"missing {path}")
     return [

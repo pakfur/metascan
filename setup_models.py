@@ -89,16 +89,10 @@ def resolve_vlm_targets(model_id: str) -> list[DownloadTarget]:
 
     rpt = detect_hardware()
     targets = [
-        DownloadTarget(
-            repo=repo,
-            filename=spec.gguf_filename,
-            dest=vlm_dir / spec.gguf_filename,
-        ),
-        DownloadTarget(
-            repo=repo,
-            filename=spec.mmproj_repo_filename,
-            dest=vlm_dir / spec.mmproj_filename,
-        ),
+        DownloadTarget(repo=repo, filename=repo_name, dest=vlm_dir / local)
+        for repo_name, local in spec.repo_files()
+    ]
+    targets += [
         DownloadTarget(
             url=release_url(pick_release_asset(rpt)),
             dest=binary_path(),
@@ -149,7 +143,7 @@ def _ensure_target(t: DownloadTarget) -> bool:
 
         print(f"  ⇣ Downloading {t.filename} from {t.repo}…")
         cached = hf_hub_download(repo_id=t.repo, filename=t.filename)
-        shutil.copy(cached, t.dest)
+        _place_from_cache(Path(cached), t.dest)
         print(f"    → {t.dest}")
         return True
 
@@ -188,6 +182,23 @@ def _ensure_target(t: DownloadTarget) -> bool:
                     pass
 
     raise ValueError(f"DownloadTarget has neither url nor repo+filename: {t}")
+
+
+def _place_from_cache(cached: Path, dest: Path) -> None:
+    """Put a Hugging Face cache file at ``dest``: a hard link to the cached
+    blob when the filesystem allows it (no second copy of a multi-GB model;
+    the cache stores identical files once, such as Qwen4's per-layer table
+    shard in every quant), else a copy. Written under a temporary name and
+    renamed, so an interrupted copy never looks installed."""
+    blob = cached.resolve()
+    tmp = dest.with_name(dest.name + ".partial")
+    if tmp.exists():
+        tmp.unlink()
+    try:
+        os.link(blob, tmp)
+    except OSError:
+        shutil.copy(blob, tmp)
+    os.replace(tmp, dest)
 
 
 def _extract_flat_bin_zip(tmp: Path, dest: Path, target_name: str) -> None:
@@ -354,7 +365,7 @@ if __name__ == "__main__":
         "--qwen3vl",
         metavar="MODEL_ID",
         help="Also download the chosen VLM GGUF + mmproj + llama-server binary "
-        "(e.g. qwen3vl-2b, qwen3vl-4b, qwen3vl-8b, qwen3vl-30b-a3b, qwen38-27b)",
+        "(e.g. qwen3vl-2b, qwen3vl-4b, qwen3vl-8b, qwen4-35b-a3b-q3, qwen4-35b-a3b-q4)",
     )
     parser.add_argument(
         "--vlm",

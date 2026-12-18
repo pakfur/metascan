@@ -125,11 +125,15 @@ It mirrors `InferenceClient`'s state machine (idle → spawning → loading
 to a Python worker. Tag generation goes through `generate_tags(image_path)`
 which POSTs to `/v1/chat/completions` with a JSON-array grammar.
 
-`metascan/core/vlm_models.REGISTRY` holds five entries across two model
-families: four Qwen3-VL Abliterated sizes (`qwen3vl-2b/4b/8b/30b-a3b`)
-and `qwen38-27b` (Qwen3.8 27B Abliterated, a dense hybrid Gated
-DeltaNet model). Each `VlmModelSpec` carries `extra_args` (extra
-llama-server argv appended verbatim — e.g. `qwen38-27b` disables
+`metascan/core/vlm_models.REGISTRY` holds Qwen4 35B-A3B Abliterated
+(`qwen4-35b-a3b-q4` / `-q3`, a MoE model with 3B active parameters, for
+22 GB of VRAM and up), three Qwen3-VL Abliterated sizes
+(`qwen3vl-2b/4b/8b`) and two retired entries kept for one release
+(`qwen3vl-30b-a3b`, `qwen38-27b`: a role still configured with one moves
+to Qwen4 once it is installed). Qwen4 is a split GGUF (`extra_files`: its
+second shard holds the 11.5 GB per-layer embedding table, kept in RAM).
+Each `VlmModelSpec` carries `extra_args` (extra
+llama-server argv appended verbatim — e.g. Qwen4 disables
 reasoning so its GBNF grammar constraints stay enforced) and `ctx_size`
 (the total `--ctx-size` budget, split across `parallel_slots`) alongside
 the download/VRAM metadata; `vlm_client._build_command` reads both

@@ -25,6 +25,11 @@ export interface ModelRow {
   /** VLM rows: roles currently pointed at this model, and writer eligibility. */
   roles?: string[]
   writer_allowed?: boolean
+  /** VLM rows: a retired model (delete-only; a role still configured with
+   *  it moves to its replacement once that is installed). */
+  retired?: boolean
+  /** VLM rows: system RAM the model needs (Qwen4), or null. */
+  min_ram_gb?: number | null
   /** Writer LoRA training assets (`writer-train-base`, `llama-cpp-converter`). */
   writer_training?: boolean
   /** False hides Download (and Delete): the user manages it via config. */

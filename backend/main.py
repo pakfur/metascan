@@ -777,7 +777,10 @@ async def _library_services(app: FastAPI) -> AsyncIterator[None]:
     # (a listed VLM no role uses is not loaded: nothing would talk to it).
     for vlm_client in vlm_roles.distinct_clients():
         preload_id = vlm_client.preferred_model_id
-        if preload_id is None or preload_id not in preload_list:
+        # A listed retired model preloads the replacement serving its role.
+        if preload_id is None or preload_id not in {
+            vlm_roles.resolve(mid) for mid in preload_list
+        }:
             continue
         logger.info(
             "Preloading VLM at startup: %s (%s)",
