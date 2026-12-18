@@ -235,7 +235,10 @@ the root CLAUDE.md still applies. LoRA serving is in `vlm-llama.md`; user guide 
   `scorecard_pending` when nothing else is left); a start answers 503 `shutting_down`
   while the app is closing. A scorecard is not auto-resumed after a restart
   (`interrupted`), and it needs a `t2i.model_workflows` preset for the target model
-  (default `krea2`; else 409 `no_workflow`).
+  (default `krea2`; else 409 `no_workflow`). A start while the prompt writer runs
+  another model than the adapter's `base_model` (a base-only Qwen4 writer) is 409
+  `writer_base_mismatch` (`writer_model`, `base_model`, `message`): that writer
+  serves no adapter and its Base drafts are no baseline for it.
 - **Hindsight briefs.** `HindsightBriefsJob` (general VLM role, one image per request,
   resumable, cancellable, one at a time) writes the one-sentence briefs for ✓ images
   without one. Its selection reuses `writer_dataset._hindsight_target` /

@@ -36,6 +36,7 @@ import {
 } from '../../types/writers'
 import { useWebSocket } from '../../composables/useWebSocket'
 import { useWriterPick } from '../../composables/useWriterPick'
+import { useWriterModel } from '../../composables/useWriterModel'
 import { useTrainingStore } from '../../stores/training'
 import { useToast } from '../../composables/useToast'
 import { errorText } from '../../utils/gpuBusy'
@@ -288,13 +289,17 @@ const { selected: categoryIds, refresh: refreshCategories } = useGenerationCateg
 // Prompt-writer adapters after Base: the I2V ones scoped to `all` or to a
 // selected category, labelled with their scorecard pass rate. (Training
 // creates T2I adapters only, so this list is empty today; the scorecard
-// compares T2I writers, so I2V's Base carries no baseline rate.)
+// compares T2I writers, so I2V's Base carries no baseline rate.) One built on
+// another model than the writer's (a base-only writer) is listed disabled.
+const { writerModel, modelName } = useWriterModel()
 const adapterOptions = computed(() =>
   adapterMenuOptions(store.adapters, {
     kind: 'i2v',
     categoryIds: categoryIds.value,
     targetModel: null,
     scorecards: training.scorecards,
+    writerModel: writerModel.value,
+    modelName,
   }),
 )
 useWebSocket('training', (event) => {

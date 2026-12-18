@@ -24,6 +24,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from backend.api import vlm as vlm_api
+from metascan.core.writer_adapters import AdapterFile
 from backend.services.vlm_roles import (
     VlmRoles,
     WriterModelNotAllowed,
@@ -177,16 +178,56 @@ async def test_set_model_rebuilds_so_equal_ids_share() -> None:
     assert roles.client("general").preferred_model_id == "qwen3vl-4b"
 
 
-async def test_set_model_rejects_qwen4_writer_and_unknown_ids() -> None:
+def _forbid_writer(monkeypatch: pytest.MonkeyPatch, mid: str) -> None:
+    """Make ``mid`` a model the writer role may not use (no current entry
+    is one: the only such entry, qwen38-27b, is retired)."""
+    from dataclasses import replace
+
+    from metascan.core import vlm_models
+
+    spec = replace(vlm_models.REGISTRY[mid], writer_allowed=False)
+    monkeypatch.setitem(vlm_models.REGISTRY, mid, spec)
+
+
+async def test_set_model_rejects_a_forbidden_writer_and_unknown_ids(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _forbid_writer(monkeypatch, "qwen3vl-4b")
     roles = _fake_roles("qwen3vl-8b", "qwen3vl-8b")
     with pytest.raises(WriterModelNotAllowed):
-        await roles.set_model("writer", "qwen4-35b-a3b-q4")
+        await roles.set_model("writer", "qwen3vl-4b")
     with pytest.raises(KeyError):
         await roles.set_model("general", "no-such-model")
     assert roles.model_id("writer") == "qwen3vl-8b"
-    # 27B is fine for the general role.
-    await roles.set_model("general", "qwen4-35b-a3b-q4")
-    assert roles.model_id("general") == "qwen4-35b-a3b-q4"
+    # A model the writer may not use is fine for the general role.
+    await roles.set_model("general", "qwen3vl-4b")
+    assert roles.model_id("general") == "qwen3vl-4b"
+
+
+async def test_qwen4_is_a_base_only_writer() -> None:
+    """Qwen4 may write prompts, but writer adapters run on qwen3vl-8b: the
+    writer loads none and the snapshot and notes say so."""
+    gguf = Path("/a/1/adapter.gguf")
+    roles = _fake_roles(
+        "qwen3vl-8b",
+        "qwen4-35b-a3b-q4",
+        adapter_source=lambda: [AdapterFile(1, "t2i", "qwen3vl-8b", gguf)],
+    )
+    await roles.refresh_adapters()
+    assert roles.snapshot()["writer_adapters"] is True
+    assert len(roles.writer_adapters()) == 1
+    await roles.set_model("writer", "qwen4-35b-a3b-q4")
+    assert roles.shared  # one llama-server serves both roles
+    snap = roles.snapshot()
+    assert snap["writer_adapters"] is False
+    assert snap["adapter_base_model"] == "qwen3vl-8b"
+    assert any("Base prompts only" in n for n in snap["notes"])
+    assert roles.writer_adapters() == []
+    assert roles.adapter_path(1) is None
+    assert roles.client("writer").lora_paths == ()
+    await roles.set_model("writer", "qwen3vl-8b")
+    assert roles.adapter_path(1) == gguf
+    assert not any("Base prompts only" in n for n in roles.snapshot()["notes"])
 
 
 # ---------------------------------------------------------------------------
@@ -219,20 +260,47 @@ def test_resolve_writer_falls_back_to_general_without_8b() -> None:
     )
 
 
-def test_resolve_never_makes_27b_the_writer() -> None:
-    # Configured 27B writer is ignored; with the 8B missing the writer does
-    # not fall back to the 27B general model either: it stays the (missing)
-    # 8B, flagged so the UI and I2V can say "download it".
+def test_resolve_never_makes_a_forbidden_model_the_writer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A configured writer the role may not use is ignored; with the 8B
+    # missing the writer does not fall back to that general model either: it
+    # stays the (missing) 8B, flagged so the UI and I2V can say "download it".
+    _forbid_writer(monkeypatch, "qwen3vl-4b")
     r = resolve_role_models(
-        "qwen4-35b-a3b-q4",
-        "qwen4-35b-a3b-q4",
+        "qwen3vl-4b",
+        "qwen3vl-4b",
         installed=lambda m: m != "qwen3vl-8b",
         general_default=lambda: None,
     )
     assert r.writer == "qwen3vl-8b"
-    assert r.general == "qwen4-35b-a3b-q4"
+    assert r.general == "qwen3vl-4b"
     assert r.writer_falls_back is False
     assert r.writer_missing is True
+
+
+def test_resolve_takes_qwen4_as_a_configured_or_fallback_writer() -> None:
+    # Qwen4 may write (Base prompts only): configured, it is the writer;
+    # unset with the 8B missing, the writer falls back to the Qwen4 general.
+    r = resolve_role_models(
+        "qwen4-35b-a3b-q4",
+        "qwen4-35b-a3b-q4",
+        installed=lambda m: True,
+        general_default=lambda: None,
+    )
+    assert r.writer == "qwen4-35b-a3b-q4"
+    assert r.writer_falls_back is False
+    r = resolve_role_models(
+        None,
+        "qwen4-35b-a3b-q4",
+        installed=lambda m: m != "qwen3vl-8b",
+        general_default=lambda: None,
+    )
+    assert (r.writer, r.writer_falls_back, r.writer_missing) == (
+        "qwen4-35b-a3b-q4",
+        True,
+        False,
+    )
 
 
 def test_resolve_honours_configured_ids() -> None:
@@ -249,7 +317,11 @@ def test_resolve_honours_configured_ids() -> None:
     )
 
 
-def test_pick_vlm_model_uses_the_role_preference() -> None:
+def test_pick_vlm_model_uses_the_role_preference(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A general model the writer may not use (Qwen4 may: it writes Base prompts).
+    _forbid_writer(monkeypatch, "qwen4-35b-a3b-q4")
     from metascan.core.vlm_select import pick_vlm_model
 
     vlm = SimpleNamespace(model_id=None, preferred_model_id="qwen3vl-4b")
@@ -282,14 +354,23 @@ def client():
         vlm_api.set_vlm_client(None)
 
 
-def test_qwen4_rejected_as_writer(client) -> None:
+def test_forbidden_writer_rejected(client, monkeypatch) -> None:
+    _forbid_writer(monkeypatch, "qwen3vl-4b")
+    c, roles = client
+    r = c.post("/api/vlm/roles", json={"role": "writer", "model_id": "qwen3vl-4b"})
+    assert r.status_code == 422
+    assert r.json()["detail"]["code"] == "writer_model_not_allowed"
+    assert roles.model_id("writer") == "qwen3vl-8b"
+
+
+def test_qwen4_accepted_as_writer(client) -> None:
     c, roles = client
     r = c.post(
         "/api/vlm/roles", json={"role": "writer", "model_id": "qwen4-35b-a3b-q4"}
     )
-    assert r.status_code == 422
-    assert r.json()["detail"]["code"] == "writer_model_not_allowed"
-    assert roles.model_id("writer") == "qwen3vl-8b"
+    assert r.status_code == 200
+    assert r.json()["writer"]["model_id"] == "qwen4-35b-a3b-q4"
+    assert r.json()["writer_adapters"] is False
 
 
 def test_roles_get_and_post(client) -> None:
@@ -326,7 +407,8 @@ def test_active_without_role_targets_general(client) -> None:
     r = c.post(
         "/api/vlm/active", json={"model_id": "qwen4-35b-a3b-q4", "role": "writer"}
     )
-    assert r.status_code == 422
+    assert r.status_code == 200
+    assert roles.model_id("writer") == "qwen4-35b-a3b-q4"
 
 
 # ---------------------------------------------------------------------------
@@ -486,7 +568,8 @@ def test_status_rows_expose_roles() -> None:
         vlm_api.set_vlm_client(None)
     assert rows["qwen3vl-4b"]["roles"] == ["writer", "general"]
     assert rows["qwen3vl-8b"]["roles"] == []
-    assert rows["qwen4-35b-a3b-q4"]["writer_allowed"] is False
+    assert rows["qwen4-35b-a3b-q4"]["writer_allowed"] is True
+    assert rows["qwen38-27b"]["writer_allowed"] is False
     assert rows["qwen3vl-8b"]["writer_allowed"] is True
     assert payload is not None
     assert payload["writer_falls_back"] is True
@@ -651,7 +734,11 @@ def test_vram_budget_from_the_hardware_report() -> None:
     assert vram_budget_gb(HardwareReport(ram_gb=64.0)) is None
 
 
-async def test_missing_writer_is_noted_and_refresh_picks_up_a_download() -> None:
+async def test_missing_writer_is_noted_and_refresh_picks_up_a_download(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A general model the writer may not use (Qwen4 may: it writes Base prompts).
+    _forbid_writer(monkeypatch, "qwen4-35b-a3b-q4")
     installed = {"qwen4-35b-a3b-q4"}
     roles = VlmRoles(
         writer=None,
@@ -710,7 +797,11 @@ async def test_i2v_refuses_a_missing_writer_model(tmp_path: Path) -> None:
     assert vlm.starts == 0
 
 
-async def test_t2i_warning_names_the_missing_writer() -> None:
+async def test_t2i_warning_names_the_missing_writer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A general model the writer may not use (Qwen4 may: it writes Base prompts).
+    _forbid_writer(monkeypatch, "qwen4-35b-a3b-q4")
     roles = VlmRoles(
         writer=None,
         general="qwen4-35b-a3b-q4",

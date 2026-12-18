@@ -143,7 +143,9 @@ An attempt that runs out of GPU memory fails with "Ran out of GPU memory during 
 
 ## Using an adapter
 
-A finished adapter shows up in the **Writer** menu of the T2I dialog as `name · date · NN% pass`, where the rate is its pass rate on its blind scorecard (the share of its images in judged pairs that you graded ✓; left out until a pair is judged), plus `· untested · n/30` (judged pairs) until the scorecard promotes it. **Base** shows `baseline · NN% pass`, the base writer's rate on the same scorecards. Training creates T2I adapters only, so the I2V dialog's Writer menu offers Base. Details:
+A finished adapter shows up in the **Writer** menu of the T2I dialog as `name · date · NN% pass`, where the rate is its pass rate on its blind scorecard (the share of its images in judged pairs that you graded ✓; left out until a pair is judged), plus `· untested · n/30` (judged pairs) until the scorecard promotes it. **Base** shows `baseline · NN% pass`, the base writer's rate on the same scorecards. Training creates T2I adapters only, so the I2V dialog's Writer menu offers Base.
+
+Adapters run only on the writer model they were trained on, Qwen3-VL 8B. If you set the prompt writer to Qwen4 in Config → Models, Qwen4 writes Base prompts only: the Writer menus list your adapters greyed out with the reason, and a scorecard can't start until the writer is Qwen3-VL 8B again. Your adapters are kept; switching the writer back makes them available again. Details:
 
 - A scope-`all` adapter is always offered; a one-category adapter is offered when that category is among the ones you selected. An adapter with fewer than 50 training examples for the chosen target model is shown disabled.
 - Your pick is remembered. When the picked adapter is not offered for the moment (its category deselected, a target model it has too few examples for, not servable, refused by the writer), the dialog uses **Base** and says so, and switches back by itself when the adapter is offered again. Only deleting the adapter resets the pick to Base.

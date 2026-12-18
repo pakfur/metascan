@@ -3,10 +3,11 @@
 Two roles share the llama-server pool:
 
 * ``writer`` -- T2I prompt writing (and its variants) and I2V prompt
-  writing. Defaults to ``qwen3vl-8b`` (``WRITER_DEFAULT_MODEL``): the taste
-  adapters of a later project are trained on it, so the base-writer
-  baseline must be measured with it. Never a model whose spec says
-  ``writer_allowed=False`` (``qwen38-27b``).
+  writing. Defaults to ``qwen3vl-8b`` (``WRITER_DEFAULT_MODEL``): writer
+  adapters are trained on it and the scorecard's base-writer baseline is
+  measured with it. A writer on another model (Qwen4) writes Base prompts
+  only: it loads no adapter (``writer_adapters_served`` is False, the
+  snapshot says so). Never a model whose spec says ``writer_allowed=False``.
 * ``general`` -- tagging, retag, chat, the prompt playground and
   storyboards. Defaults to the preloaded VLM, else the hardware pick.
 
@@ -54,7 +55,11 @@ from typing import (
 )
 
 from metascan.core.vlm_client import is_background_vlm_work
-from metascan.core.writer_adapters import AdapterFile
+from metascan.core.writer_adapters import (
+    ADAPTER_BASE_MODEL,
+    AdapterFile,
+    writer_serves_adapters,
+)
 from metascan.core.vlm_models import (
     REGISTRY,
     is_retired,
@@ -91,6 +96,9 @@ NOTE_TAKE_TURNS = (
     "writer and tagging models take turns — they don't fit in VRAM together"
 )
 NOTE_WRITER_FALLS_BACK = "writer falls back to general"
+NOTE_WRITER_BASE_ONLY = (
+    "the writer writes Base prompts only: writer adapters run on {base}"
+)
 
 _RESIDENT_STATES = ("spawning", "loading", "ready")
 
@@ -443,9 +451,21 @@ class VlmRoles:
             out.append(writer_missing_hint(str(self._models["writer"])))
         if self.writer_falls_back:
             out.append(NOTE_WRITER_FALLS_BACK)
+        if not self.writer_adapters_served:
+            out.append(
+                NOTE_WRITER_BASE_ONLY.format(
+                    base=REGISTRY[ADAPTER_BASE_MODEL].display_name
+                )
+            )
         if not self.co_resident:
             out.append(NOTE_TAKE_TURNS)
         return out
+
+    @property
+    def writer_adapters_served(self) -> bool:
+        """Whether the writer's model is the one writer adapters run on
+        (``ADAPTER_BASE_MODEL``); another writer serves Base prompts only."""
+        return writer_serves_adapters(self._models["writer"])
 
     def snapshot(self) -> Dict[str, Any]:
         def _row(role: Role) -> Dict[str, Any]:
@@ -463,6 +483,8 @@ class VlmRoles:
             "co_resident": self.co_resident,
             "writer_falls_back": self.writer_falls_back,
             "writer_missing": self.writer_missing,
+            "writer_adapters": self.writer_adapters_served,
+            "adapter_base_model": ADAPTER_BASE_MODEL,
             "notes": self.notes(),
         }
 

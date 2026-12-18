@@ -712,6 +712,7 @@ async def _library_services(app: FastAPI) -> AsyncIterator[None]:
             "training", event, data
         ),
         get_config=lambda: get_t2i_config(load_app_config()),
+        writer_model=lambda: vlm_roles.model_id("writer"),
     )
     await scorecard_service.recover()
     set_scorecard_service(scorecard_service)

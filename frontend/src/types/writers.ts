@@ -40,9 +40,15 @@ export const ADAPTER_UNAVAILABLE = 'adapter_unavailable'
 export const ADAPTER_LOADING = 'adapter_loading'
 export const ADAPTER_LOADING_TEXT = 'The writer is busy — try again when the current batch finishes.'
 
-/** The `adapter:<id>` ids of the servable adapters of `kind`. */
-export function servableAdapterIds(adapters: WriterAdapter[], kind: 't2i' | 'i2v'): string[] {
-  return adapters.filter((a) => a.kind === kind && SERVABLE_STATUSES.includes(a.status)).map((a) => a.writer_id)
+/** The `adapter:<id>` ids of the servable adapters of `kind` (on `writerModel`, when known). */
+export function servableAdapterIds(
+  adapters: WriterAdapter[],
+  kind: 't2i' | 'i2v',
+  writerModel: string | null = null,
+): string[] {
+  return adapters
+    .filter((a) => a.kind === kind && SERVABLE_STATUSES.includes(a.status) && !adapterBaseMismatch(a, writerModel))
+    .map((a) => a.writer_id)
 }
 
 /** The adapter (`adapter:<id>`) a 409 adapter refusal names, or null. */
@@ -82,6 +88,24 @@ export interface AdapterMenuContext {
   targetModel: string | null
   /** The blind scorecard results (GET /api/writers/scorecards), or null before they load. */
   scorecards: ScorecardSummary | null
+  /**
+   * The prompt writer's model (GET /api/vlm/roles), or null while unknown. An
+   * adapter built on another model is listed disabled: a base-only writer
+   * (Qwen4) serves none.
+   */
+  writerModel?: string | null
+  /** A model id's display name (defaults to the id). */
+  modelName?: (id: string) => string
+}
+
+/** Why an adapter cannot run on writer model `writerModel`, or '' when it can (or the model is unknown). */
+export function adapterBaseMismatch(
+  a: WriterAdapter,
+  writerModel: string | null | undefined,
+  modelName: (id: string) => string = (id) => id,
+): string {
+  if (!writerModel || a.base_model === writerModel) return ''
+  return `Runs on ${modelName(a.base_model)}; the prompt writer runs ${modelName(writerModel)}, which writes Base prompts only (Config → Models)`
 }
 
 /**
@@ -123,14 +147,18 @@ export function adapterMenuOptions(adapters: WriterAdapter[], ctx: AdapterMenuCo
     if (a.scope !== 'all' && !scopes.has(a.scope)) continue
     const perModel = a.counts?.by_target_model
     const n = ctx.targetModel && perModel ? (perModel[ctx.targetModel] ?? 0) : null
-    const disabled = n !== null && n < MIN_TARGET_MODEL_EXAMPLES
+    const mismatch = adapterBaseMismatch(a, ctx.writerModel, ctx.modelName)
+    const few = n !== null && n < MIN_TARGET_MODEL_EXAMPLES
+    const disabled = Boolean(mismatch) || few
     out.push({
       id: a.writer_id,
       label: adapterLabel(a, results.get(a.id), readyPairs),
       disabled,
-      title: disabled
-        ? `Trained on only ${n} example${n === 1 ? '' : 's'} for ${ctx.targetModel} (needs ${MIN_TARGET_MODEL_EXAMPLES})`
-        : '',
+      title:
+        mismatch ||
+        (few
+          ? `Trained on only ${n} example${n === 1 ? '' : 's'} for ${ctx.targetModel} (needs ${MIN_TARGET_MODEL_EXAMPLES})`
+          : ''),
       untested: a.status === 'untested',
     })
   }

@@ -73,8 +73,16 @@ the root CLAUDE.md still applies.
   model; unset general is the first VLM in `preload_at_startup`, else
   today's hardware pick. Equal ids share ONE
   client (one llama-server); `set_model` rebuilds and shuts down a client
-  no role uses. A spec with `writer_allowed=False` (Qwen4, `qwen38-27b`) is never
-  the writer (422 `writer_model_not_allowed`). Unloading for ComfyUI shuts
+  no role uses. A spec with `writer_allowed=False` (`qwen38-27b`) is never
+  the writer (422 `writer_model_not_allowed`). **Qwen4 is a base-only
+  writer:** adapters run only on `ADAPTER_BASE_MODEL` (`qwen3vl-8b`,
+  `writer_adapters.writer_serves_adapters`), so a writer on Qwen4 loads no
+  adapter (`_writer_adapter_files` filters by `base_model`), the roles
+  snapshot says `writer_adapters: false` (plus `adapter_base_model` and a
+  "Base prompts only" note), the T2I / I2V Writer menus list adapters
+  disabled with the reason (`types/writers.ts::adapterBaseMismatch`,
+  `composables/useWriterModel.ts`), and a scorecard start is refused (409
+  `writer_base_mismatch`, `ScorecardService(writer_model=...)`). Unloading for ComfyUI shuts
   down every distinct client once (`get_all_vlm_clients`), sparing only
   the writer while another T2I Random batch is still prompting.
   `pick_vlm_model` prefers the loaded model, then the client's

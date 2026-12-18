@@ -951,6 +951,30 @@ class TestScorecardRun(ScorecardCase):
         self.assertEqual(caught.exception.code, "gpu_busy_training")
         self.assertEqual(self.db.list_scorecards(self.adapter), [])
 
+    async def test_refused_while_the_writer_runs_another_model(self) -> None:
+        # A base-only writer (Qwen4) serves no adapter and is not its baseline.
+        writer = {"model": "qwen4-35b-a3b-q4"}
+        await self.service.aclose()
+        self.service = sc.ScorecardService(
+            self.db,
+            self.runner,
+            broadcast=lambda e, d: self.sent.append((e, dict(d))),
+            get_config=lambda: self.cfg,
+            briefs_path=self.briefs_path,
+            retry_delay_s=0.01,
+            writer_model=lambda: writer["model"],
+        )
+        with self.assertRaises(sc.ScorecardError) as caught:
+            await self.service.start(self.adapter)
+        exc = caught.exception
+        self.assertEqual((exc.status, exc.code), (409, "writer_base_mismatch"))
+        detail = exc.detail()
+        self.assertEqual(detail["writer_model"], "qwen4-35b-a3b-q4")
+        self.assertEqual(detail["base_model"], BASE)
+        self.assertIn("Config → Models", detail["message"])
+        self.assertEqual(self.db.list_scorecards(self.adapter), [])
+        self.assertEqual(self.vlm.calls if self.vlm else [], [])
+
     async def test_training_taking_the_gpu_mid_run_fails_the_scorecard(self) -> None:
         assert self.vlm is not None
         held = {"on": False}

@@ -29,6 +29,10 @@ export interface VlmRolesSnapshot {
   co_resident: boolean
   writer_falls_back: boolean
   writer_missing: boolean
+  /** False: the writer runs a model writer adapters are not trained on (Base prompts only). */
+  writer_adapters?: boolean
+  /** The model writer adapters run on. */
+  adapter_base_model?: string
   notes: string[]
 }
 

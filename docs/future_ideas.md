@@ -216,7 +216,9 @@ FN-1..FN-4 being in place.
 
 ## Engine / Infra Ideas
 
-- **EN-0: Move the prompt writer to Qwen4** once a small dense Qwen4
+- **EN-0: Writer adapters on Qwen4.** Qwen4 can already be the prompt
+  writer, Base prompts only (adapters and scorecards need `qwen3vl-8b`).
+  Training adapters for it waits until a small dense Qwen4
   (≤ 9B) ships with transformers support. Today the writer stays
   `qwen3vl-8b` because writer-LoRA training is built on Qwen3-VL-8B
   (`Qwen3VLForConditionalGeneration`, `LORA_TARGETS`, the converter and

@@ -74,6 +74,13 @@ ADAPTER_PEFT_DIRNAME = "peft"
 ADAPTER_BASE_MODEL = "qwen3vl-8b"
 
 
+def writer_serves_adapters(model_id: Optional[str]) -> bool:
+    """Whether a prompt writer on ``model_id`` can serve writer adapters:
+    only on the model they are trained on. Another writer model writes
+    Base prompts only (its adapter menus are disabled, scorecards refused)."""
+    return model_id == ADAPTER_BASE_MODEL
+
+
 def _default_train_repo() -> str:
     from metascan.core.vlm_models import REGISTRY
 

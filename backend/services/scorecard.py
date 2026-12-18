@@ -401,8 +401,12 @@ class ScorecardService:
         briefs_path: Path = SCORECARD_BRIEFS_PATH,
         retry_delay_s: float = 5.0,
         adapter_retries: int = 6,
+        writer_model: Optional[Callable[[], Optional[str]]] = None,
     ) -> None:
         self.db = db
+        # The prompt writer's model now: a scorecard needs it to be the
+        # adapter's base (a base-only writer such as Qwen4 serves none).
+        self._writer_model = writer_model
         self.runner = runner
         self._broadcast = broadcast
         self._get_config = get_config
@@ -527,6 +531,7 @@ class ScorecardService:
                 raise ScorecardError(404, "unknown_adapter")
             if row["kind"] != "t2i" or row["status"] not in SERVABLE_STATUSES:
                 raise ScorecardError(409, "adapter_unavailable")
+            self._check_writer_base(str(row["base_model"]))
             if target_model is not None and target_model not in MODEL_PROFILES:
                 raise ScorecardError(422, "unknown_model", model=target_model)
             briefs, _ = await asyncio.to_thread(load_briefs, self.briefs_path)
@@ -634,6 +639,29 @@ class ScorecardService:
         return out
 
     # ---- the background run ----------------------------------------------------
+
+    def _check_writer_base(self, base: str) -> None:
+        """Refuse (409 ``writer_base_mismatch``) while the prompt writer runs
+        another model than the adapter's base: it cannot serve the adapter,
+        and its Base drafts would not be the adapter's baseline."""
+        writer = self._writer_model() if self._writer_model is not None else None
+        if writer is None or writer == base:
+            return
+        from metascan.core.vlm_models import REGISTRY
+
+        def name(mid: str) -> str:
+            spec = REGISTRY.get(mid)
+            return spec.display_name if spec is not None else mid
+
+        raise ScorecardError(
+            409,
+            "writer_base_mismatch",
+            f"The prompt writer runs {name(writer)}, which writes Base prompts "
+            f"only; this adapter runs on {name(base)}. Set the writer to "
+            f"{name(base)} in Config → Models to run its scorecard.",
+            writer_model=writer,
+            base_model=base,
+        )
 
     def _check_gpu(self) -> None:
         if gpu_reserved():

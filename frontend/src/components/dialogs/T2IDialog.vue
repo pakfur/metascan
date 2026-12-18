@@ -55,6 +55,7 @@ import { useToast } from '../../composables/useToast'
 import { confirmLeave } from '../../utils/unsavedForm'
 import { useWebSocket } from '../../composables/useWebSocket'
 import { useWriterPick } from '../../composables/useWriterPick'
+import { useWriterModel } from '../../composables/useWriterModel'
 import { GPU_BUSY_TEXT, isGpuBusyTraining } from '../../utils/gpuBusy'
 import {
   buildBatchRequest,
@@ -376,13 +377,17 @@ const { selected: categoryIds, refresh: refreshCategories } = useGenerationCateg
 // Prompt-writer adapters after Base / Base + taste: the T2I ones scoped to
 // `all` or to a selected category, labelled with their pass rate on the
 // blind scorecard (Base with its baseline rate); one with too few examples
-// for the selected model is listed disabled.
+// for the selected model, or built on another model than the writer's (a
+// base-only writer such as Qwen4), is listed disabled.
+const { writerModel, modelName } = useWriterModel()
 const adapterOptions = computed(() =>
   adapterMenuOptions(store.adapters, {
     kind: 't2i',
     categoryIds: categoryIds.value,
     targetModel: form.model || null,
     scorecards: training.scorecards,
+    writerModel: writerModel.value,
+    modelName,
   }),
 )
 const builtinOptions = computed(() =>
@@ -950,7 +955,7 @@ function onSelectTile(item: ThumbItem) {
   // Re-rendering a writer's prompt keeps its lineage (writer, model, draft):
   // the tile's draft rides along as a one-entry set, never as a typed prompt.
   const image = store.images.find((i) => i.id === id)
-  store.setDrafts(image ? draftSetFromImage(image, form, servableAdapterIds(store.adapters, 't2i')) : null)
+  store.setDrafts(image ? draftSetFromImage(image, form, servableAdapterIds(store.adapters, 't2i', writerModel.value)) : null)
   // The form now equals what the server holds, so loading must not echo back
   // as a save. An untouched Generate would render the same image again.
   autosave.markLoaded()

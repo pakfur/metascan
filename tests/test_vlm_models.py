@@ -102,7 +102,8 @@ def test_qwen4_entries_shape(tmp_path):
         )
         # Reasoning off (grammar enforcement), the PLE table resident in RAM.
         assert spec.extra_args == ("--reasoning", "off", "--lazy-mode", "off")
-        assert spec.writer_allowed is False
+        # A base-only prompt writer: adapters run on qwen3vl-8b.
+        assert spec.writer_allowed is True
         assert spec.min_ram_gb == 32.0
         assert spec.parallel_slots == 4
         assert spec.large_vram_slots is None

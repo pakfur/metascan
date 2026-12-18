@@ -108,6 +108,10 @@ export function trainingErrorText(e: unknown): string {
       return typeof d.message === 'string' ? d.message : 'A training run still uses the base weights.'
     case 'briefs_running':
       return 'Briefs are already being written.'
+    case 'writer_base_mismatch':
+      return typeof d.message === 'string'
+        ? d.message
+        : 'The prompt writer runs another model than this adapter: set the writer to its base model in Config → Models.'
     case 'vlm_unavailable':
       return 'No VLM is available to write briefs — install one in Models.'
     case 'scorecard_running':
@@ -430,7 +434,7 @@ export const useTrainingStore = defineStore('training', () => {
       case 'scorecard_failed':
         scorecardRun.value = null
         scorecardOutcome.value = `Scorecard failed: ${trainingErrorText(
-          new ApiError(409, { code: data.code }, String(data.error ?? data.code ?? 'error')),
+          new ApiError(409, { code: data.code, message: data.error }, String(data.error ?? data.code ?? 'error')),
         )}`
         quietly(loadScorecards(), 'load the scorecards')
         break

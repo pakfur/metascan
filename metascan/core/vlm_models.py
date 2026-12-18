@@ -46,8 +46,9 @@ class VlmModelSpec:
       - ``cuda_gate_vram_gb``: CUDA availability floor for feature_gates;
         None means "use min_vram_gb".
       - ``writer_allowed``: False keeps the model out of the prompt-writer
-        role (T2I / I2V prompt writing). Fine-tune adapters build on the
-        writer model, so it must be one they can target.
+        role (T2I / I2V prompt writing). Writer adapters are trained on
+        ``ADAPTER_BASE_MODEL`` (``writer_adapters``) only: a writer on any
+        other model writes Base prompts and serves no adapter.
       - ``hf_train_repo``: the HF safetensors repo the GGUF was quantized
         from -- the weights writer LoRA training runs on (the GGUF repo's
         ``base_model``). None for models adapters are never trained on.
@@ -244,7 +245,7 @@ REGISTRY: dict[str, VlmModelSpec] = {
         min_ram_gb=32.0,
         parallel_slots=4,
         extra_args=QWEN4_ARGS,
-        writer_allowed=False,
+        # A base-only prompt writer: adapters are trained on qwen3vl-8b.
     ),
     "qwen4-35b-a3b-q3": VlmModelSpec(
         model_id="qwen4-35b-a3b-q3",
@@ -261,7 +262,7 @@ REGISTRY: dict[str, VlmModelSpec] = {
         min_ram_gb=32.0,
         parallel_slots=4,
         extra_args=QWEN4_ARGS,
-        writer_allowed=False,
+        # A base-only prompt writer: adapters are trained on qwen3vl-8b.
     ),
 }
 
