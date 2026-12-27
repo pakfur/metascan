@@ -38,6 +38,7 @@ from backend.api import (
     models,
     prompt as prompt_api,
     chat as chat_api,
+    llm_proxy,
     vlm,
     comfy as comfy_api,
     storyboard as storyboard_api,
@@ -1180,6 +1181,7 @@ def create_app() -> FastAPI:  # noqa: C901
     app.include_router(vlm.router)
     app.include_router(prompt_api.router)
     app.include_router(chat_api.router)
+    app.include_router(llm_proxy.router)
     app.include_router(comfy_api.router)
     app.include_router(upscale.router)
     app.include_router(storyboard_api.router)

@@ -117,6 +117,21 @@ export function setTagImageSize(maxEdge: number): Promise<TagImageSize> {
   return post<TagImageSize>('/models/tag-image-size', { max_edge: maxEdge })
 }
 
+export interface LlmProxyStatus {
+  enabled: boolean
+  path: string
+  models: { id: string; context_length: number }[]
+}
+
+/** Whether external tools may use the managed llama-server. */
+export function fetchLlmProxy(): Promise<LlmProxyStatus> {
+  return get<LlmProxyStatus>('/models/llm-proxy')
+}
+
+export function setLlmProxy(enabled: boolean): Promise<LlmProxyStatus> {
+  return post<LlmProxyStatus>('/models/llm-proxy', { enabled })
+}
+
 export function fetchHfTokenStatus(): Promise<{ set: boolean }> {
   return get('/models/hf-token')
 }

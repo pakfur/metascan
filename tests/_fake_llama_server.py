@@ -89,6 +89,14 @@ _FAKE_SCRIPT = textwrap.dedent(
         if args.reply_delay_ms:
             await asyncio.sleep(args.reply_delay_ms / 1000.0)
         state["served"] += 1
+        if body.get("stream"):
+            out = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
+            await out.prepare(request)
+            for word in ("one ", "two"):
+                chunk = {"choices": [{"index": 0, "delta": {"content": word}}]}
+                await out.write(f"data: {json.dumps(chunk)}\\n\\n".encode())
+            await out.write(b"data: [DONE]\\n\\n")
+            return out
         resp = {
             "choices": [{
                 "index": 0,

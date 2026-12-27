@@ -162,6 +162,14 @@ def get_tag_image_max_edge(config: dict) -> int:
     return TAG_IMAGE_MAX_EDGE_DEFAULT
 
 
+def get_llm_proxy_enabled(config: dict) -> bool:
+    """``models.llm_proxy.enabled``: whether external tools may use the
+    managed llama-server through ``/api/llm/v1``. Off unless exactly true."""
+    models = config.get("models")
+    proxy = models.get("llm_proxy") if isinstance(models, dict) else None
+    return isinstance(proxy, dict) and proxy.get("enabled") is True
+
+
 def get_vlm_roles_config(config: dict) -> dict:
     """Return the configured VLM role models, ``None`` where unset.
 

@@ -133,6 +133,12 @@ class AdapterLoadingError(AdapterNotLoadedError):
 LORA_IDLE_WAIT_S = 60.0
 
 
+# The longest silence of a forwarded request (``forward_chat``): a long answer
+# that is not streamed sends nothing until it is done. llama-server's own
+# default; a tool that hangs up earlier ends the request.
+FORWARD_READ_TIMEOUT_S = 3600.0
+
+
 _runtime_warned: Set[str] = set()
 
 
@@ -458,6 +464,10 @@ class VlmClient:
             str(gguf),
             "--mmproj",
             str(mmproj),
+            # The name responses carry; without it llama-server reports the
+            # GGUF's full local path (the proxy passes responses through).
+            "--alias",
+            spec.model_id,
             "--port",
             str(port),
             "--host",
@@ -1126,6 +1136,48 @@ class VlmClient:
                 timeout=timeout,
             ):
                 yield item
+        finally:
+            self._end_request()
+
+    @property
+    def explicit_stops(self) -> int:
+        """Counts explicit unloads: pass a value read earlier as
+        ``ensure_started(unless_stopped_since=...)``."""
+        return self._explicit_stops
+
+    @contextlib.asynccontextmanager
+    async def forward_chat(self, body: Dict[str, Any]) -> AsyncIterator[httpx.Response]:
+        """Send an external tool's chat completion body and yield the open
+        response, unread (``backend/api/llm_proxy.py``). The request counts
+        as in flight until the block ends, so a role swap or an adapter
+        restart waits for it. An error status is yielded, not raised;
+        transport failures raise ``VlmError``. Never retried.
+
+        ``lora`` is always this client's own (every adapter at 0): the
+        caller must not see whichever adapters the writer has loaded."""
+        if self.swapped_out and self.preferred_model_id and not self._is_resident():
+            await self._ensure_resident()
+        self._begin_request()
+        try:
+            http = self._http
+            if http is None or self._state != STATE_READY:
+                raise VlmNotReady(f"VlmClient not ready (state={self._state})")
+            payload = {k: v for k, v in body.items() if k != "lora"}
+            lora = self._lora_field(None)
+            if lora is not None:
+                payload["lora"] = lora
+            try:
+                async with http.stream(
+                    "POST",
+                    "/v1/chat/completions",
+                    json=payload,
+                    timeout=httpx.Timeout(FORWARD_READ_TIMEOUT_S, connect=10.0),
+                ) as response:
+                    yield response
+            except httpx.HTTPError as e:
+                raise VlmError(
+                    f"llama-server request failed: {type(e).__name__}"
+                ) from e
         finally:
             self._end_request()
 

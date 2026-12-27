@@ -4,6 +4,8 @@ paths:
   - "metascan/utils/llama_server.py"
   - "backend/api/vlm.py"
   - "backend/api/chat.py"
+  - "backend/api/llm_proxy.py"
+  - "tests/test_llm_proxy_api.py"
   - "backend/services/vlm_tag_pump.py"
   - "backend/services/scan_dispatch.py"
   - "frontend/src/api/vlm.ts"
@@ -437,6 +439,24 @@ the root CLAUDE.md still applies.
   promoted to WARNING. The 200-line ring buffer (`_stderr_ring`) is
   attached to crash reports by `_wait_exit` so debugging info still
   reaches the user on a real failure.
+
+- **External tools go through the proxy** (`backend/api/llm_proxy.py`,
+  `/api/llm/v1`, user guide `docs/llm-proxy.md`), never the server's port,
+  which changes with every spawn and whose direct use the residency rules
+  cannot see. Off unless `models.llm_proxy.enabled`. The prefix must stay
+  under `/api/`, which is all the API-key middleware covers; without a key
+  only loopback clients pass, and an `Origin` of another site is refused
+  (CORS is `*`). A request is interactive work (`interactive_vlm_hold`,
+  in flight for the whole stream through `VlmClient.forward_chat`), always
+  sends this client's own `lora` field, and names only a role or a role's
+  model. It never loads a model while generation is busy or training holds
+  the GPU (503 + `Retry-After`); a loaded model still answers during a
+  render. `normalize_thinking` is needed: with `--reasoning off` the server
+  ignores a top-level `enable_thinking`, refuses the string "true", and
+  answers 500 to a bare `reasoning_effort`, and 400 to the level `medium`
+  (measured, b13418, Qwen4).
+  `--alias <model_id>` keeps the GGUF's local path out of responses. Never
+  log bodies.
 
 ## Common tasks
 

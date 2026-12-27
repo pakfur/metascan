@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useModelsStore } from '../../stores/models'
-import type { ModelGroup, ModelRow, TagImageSize } from '../../api/models'
-import { fetchTagImageSize, setTagImageSize } from '../../api/models'
+import type { LlmProxyStatus, ModelGroup, ModelRow, TagImageSize } from '../../api/models'
+import { fetchLlmProxy, fetchTagImageSize, setLlmProxy, setTagImageSize } from '../../api/models'
 import { TIER_COLOR, TIER_LABEL } from '../../types/hardware'
 import { startRetag } from '../../api/vlm'
 import { useTrainingStore, trainingErrorText } from '../../stores/training'
@@ -31,7 +31,29 @@ async function onTagImageSizeChange(ev: Event) {
   }
 }
 
+// Lets other programs use the llama-server Metascan manages.
+const llmProxy = ref<LlmProxyStatus | null>(null)
+const llmProxyError = ref<string | null>(null)
+const llmProxyUrl = computed(() => `${window.location.origin}${llmProxy.value?.path ?? ''}`)
+const llmProxyContext = computed(
+  () => llmProxy.value?.models.find((m) => m.id === 'general')?.context_length ?? null,
+)
+
+async function onLlmProxyChange(ev: Event) {
+  const box = ev.target as HTMLInputElement
+  llmProxyError.value = null
+  try {
+    llmProxy.value = await setLlmProxy(box.checked)
+  } catch (e) {
+    box.checked = llmProxy.value?.enabled ?? false
+    llmProxyError.value = e instanceof Error ? e.message : String(e)
+  }
+}
+
 onMounted(async () => {
+  fetchLlmProxy()
+    .then((v) => { llmProxy.value = v })
+    .catch(() => { llmProxy.value = null })
   fetchTagImageSize()
     .then((v) => { tagImageSize.value = v })
     .catch(() => { tagImageSize.value = null })
@@ -458,6 +480,21 @@ async function onRetagLibrary() {
         </label>
         <div v-if="tagImageSize" class="muted role-hint">Longest side of each image the tagger sees. Smaller tags faster but may miss fine detail.</div>
         <div v-if="tagImageSizeError" class="err-text" data-testid="tag-image-size-error">{{ tagImageSizeError }}</div>
+        <label v-if="llmProxy" class="role-row">
+          <span class="role-label">External tools</span>
+          <input
+            type="checkbox"
+            data-testid="llm-proxy"
+            :checked="llmProxy.enabled"
+            @change="onLlmProxyChange"
+          />
+          <span>Let other programs use this model</span>
+        </label>
+        <div v-if="llmProxy?.enabled" class="muted role-hint" data-testid="llm-proxy-hint">
+          OpenAI-compatible base URL: <code>{{ llmProxyUrl }}</code>. Model: <code>general</code>.
+          <template v-if="llmProxyContext">Context size: {{ llmProxyContext }} tokens.</template>
+        </div>
+        <div v-if="llmProxyError" class="err-text" data-testid="llm-proxy-error">{{ llmProxyError }}</div>
         <div v-if="vlmRoles?.shared" class="muted role-hint">Sharing one model</div>
         <div v-for="n in vlmRoles?.notes ?? []" :key="n" class="muted role-hint" data-testid="role-note">{{ n }}</div>
         <div v-if="models.vlmRolesError" class="err-text" data-testid="role-error">{{ models.vlmRolesError }}</div>

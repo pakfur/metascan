@@ -218,6 +218,22 @@ only), then `{type: "done", elapsed_ms, vlm_model_id}` or
 failures are plain HTTP errors: 503 (VLM not ready), 404 (file
 missing), 422 (bad history, or a non-image file with `include_image`).
 
+## LLM proxy (`/api/llm/v1`)
+
+An OpenAI-compatible door to the managed llama-server for external tools:
+`GET /api/llm/v1/models` and `POST /api/llm/v1/chat/completions`. Setup and
+behaviour: [Using Metascan's language model from other tools](llm-proxy.md).
+
+Errors are `{"error": {"message", "type", "code"}}`: 403 `proxy_disabled` /
+`local_only`, 404 `model_not_found`, 400 `invalid_json`, 503 (all but
+`no_model` with `Retry-After`) `no_model` / `model_not_ready` /
+`model_load_failed` / `gpu_busy_generation` / `gpu_busy_training`, 502
+`upstream_failed`. llama-server's own errors pass through. A stream cut short
+ends with an error event, `stream_interrupted`.
+
+`GET /api/models/llm-proxy` returns `{enabled, path, models}`;
+`POST /api/models/llm-proxy` takes `{enabled}`.
+
 ## ComfyUI driver (`/api/comfy/*`)
 
 The `ComfyClient` singleton is constructed in the FastAPI lifespan from the

@@ -426,6 +426,37 @@ async def set_tag_image_size(body: TagImageSizeBody) -> Dict[str, Any]:
     return await get_tag_image_size()
 
 
+class LlmProxyBody(BaseModel):
+    enabled: bool
+
+
+@router.get("/llm-proxy")
+async def get_llm_proxy() -> Dict[str, Any]:
+    """Whether external tools may use the managed llama-server, the path to
+    give them, and the models (with their context sizes) they can name."""
+    from backend.api import llm_proxy
+    from backend.config import get_llm_proxy_enabled
+
+    config = await asyncio.to_thread(load_app_config)
+    return {
+        "enabled": get_llm_proxy_enabled(config),
+        "path": llm_proxy.PREFIX,
+        "models": await asyncio.to_thread(llm_proxy.model_rows),
+    }
+
+
+@router.post("/llm-proxy")
+async def set_llm_proxy(body: LlmProxyBody) -> Dict[str, Any]:
+    """Store ``models.llm_proxy.enabled``; the next request obeys it."""
+    config = await asyncio.to_thread(load_app_config)
+    models_cfg = config.setdefault("models", {})
+    if not isinstance(models_cfg.get("llm_proxy"), dict):
+        models_cfg["llm_proxy"] = {}
+    models_cfg["llm_proxy"]["enabled"] = body.enabled
+    await asyncio.to_thread(save_app_config, config)
+    return await get_llm_proxy()
+
+
 @router.get("/hf-token")
 async def get_hf_token_status() -> Dict[str, Any]:
     models_cfg = get_models_config(load_app_config())
