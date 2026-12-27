@@ -117,6 +117,22 @@ export function setTagImageSize(maxEdge: number): Promise<TagImageSize> {
   return post<TagImageSize>('/models/tag-image-size', { max_edge: maxEdge })
 }
 
+export interface ContextSize {
+  model_id: string | null
+  tokens: number | null
+  default: number | null
+  choices: { tokens: number; extra_gb: number }[]
+}
+
+/** Tokens of context one language-model request gets. */
+export function fetchContextSize(): Promise<ContextSize> {
+  return get<ContextSize>('/models/context-size')
+}
+
+export function setContextSize(tokens: number): Promise<ContextSize> {
+  return post<ContextSize>('/models/context-size', { tokens })
+}
+
 export interface LlmProxyStatus {
   enabled: boolean
   path: string

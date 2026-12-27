@@ -458,6 +458,16 @@ the root CLAUDE.md still applies.
   `--alias <model_id>` keeps the GGUF's local path out of responses. Never
   log bodies.
 
+- **Context size is per request, applied only in `serving_spec`.**
+  `models.context_per_request` (None = the model's own) goes config ->
+  `VlmRoles` -> `VlmClient.context_per_request` -> the next spawn. The largest
+  of `CONTEXT_CHOICES` up to it that leaves `CONTEXT_HEADROOM_GB` free is
+  served; slots never change. Its VRAM (`kv_kb_per_token`; a new model needs
+  its own value) is part of `approx_vram_gb`, so `co_resident` counts it. A
+  change restarts a client like an adapter change does (`context_stale`,
+  only when idle), and roles never co-reside while a resident server is
+  still on the old size.
+
 ## Common tasks
 
 ### Adding a new VLM caption style

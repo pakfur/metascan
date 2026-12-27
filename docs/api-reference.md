@@ -234,6 +234,10 @@ ends with an error event, `stream_interrupted`.
 `GET /api/models/llm-proxy` returns `{enabled, path, models}`;
 `POST /api/models/llm-proxy` takes `{enabled}`.
 
+`GET /api/models/context-size` returns `{model_id, tokens, default, choices:
+[{tokens, extra_gb}]}` for the general model; `POST` takes `{tokens}`, one of
+the choices (422 `invalid_context_size` otherwise).
+
 ## ComfyUI driver (`/api/comfy/*`)
 
 The `ComfyClient` singleton is constructed in the FastAPI lifespan from the

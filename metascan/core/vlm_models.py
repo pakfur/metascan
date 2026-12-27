@@ -69,6 +69,10 @@ class VlmModelSpec:
         the first ``replaced_by`` model that is installed and available on
         this host, and keeps the retired one until then (tagging never
         stops). Its Models row is delete-only.
+      - ``kv_kb_per_token``: VRAM (KiB) each token of context costs, what a
+        larger context (``serving_spec``) is charged. The Qwen3-VL values are
+        layers x KV heads x head size x 2 x bytes per value; Qwen4's is
+        measured.
     """
 
     model_id: str
@@ -92,6 +96,7 @@ class VlmModelSpec:
     min_ram_gb: Optional[float] = None
     retired: bool = False
     replaced_by: tuple[str, ...] = ()
+    kv_kb_per_token: float = 144.0
 
     def repo_files(self) -> tuple[tuple[str, str], ...]:
         """(filename in the repo, local filename) for every weight file."""
@@ -142,6 +147,7 @@ REGISTRY: dict[str, VlmModelSpec] = {
         approx_vram_gb=3.5,
         min_vram_gb=3.0,
         parallel_slots=2,
+        kv_kb_per_token=112.0,
     ),
     "qwen3vl-4b": VlmModelSpec(
         model_id="qwen3vl-4b",
@@ -184,6 +190,7 @@ REGISTRY: dict[str, VlmModelSpec] = {
         # 1.57 -> 2.10 img/s, VRAM 20.9 -> 22.5 GB.
         large_vram_slots=8,
         large_vram_extra_gb=1.6,
+        kv_kb_per_token=51.0,
         retired=True,
         replaced_by=QWEN4_IDS,
     ),
@@ -202,6 +209,7 @@ REGISTRY: dict[str, VlmModelSpec] = {
         # 0.74 -> 0.95 img/s, VRAM 21.2 -> 25.8 GB.
         large_vram_slots=8,
         large_vram_extra_gb=4.6,
+        kv_kb_per_token=64.0,
         # Hybrid Gated DeltaNet model: KV cache is ~64 KB/token (only 16 of
         # 64 layers are full attention), so 65536 ctx costs ~4 GB. Reasoning
         # MUST stay disabled: llama.cpp grammar enforcement is inactive
@@ -245,6 +253,8 @@ REGISTRY: dict[str, VlmModelSpec] = {
         min_ram_gb=32.0,
         parallel_slots=4,
         extra_args=QWEN4_ARGS,
+        # 32k -> 128k total context: 26.6 -> 29.1 GB (RTX 5090, b13418).
+        kv_kb_per_token=26.0,
         # A base-only prompt writer: adapters are trained on qwen3vl-8b.
     ),
     "qwen4-35b-a3b-q3": VlmModelSpec(
@@ -262,6 +272,8 @@ REGISTRY: dict[str, VlmModelSpec] = {
         min_ram_gb=32.0,
         parallel_slots=4,
         extra_args=QWEN4_ARGS,
+        # 32k -> 128k total context: 26.6 -> 29.1 GB (RTX 5090, b13418).
+        kv_kb_per_token=26.0,
         # A base-only prompt writer: adapters are trained on qwen3vl-8b.
     ),
 }
@@ -336,11 +348,45 @@ TAG_IMAGE_MAX_EDGES = (512, 640, 768, 896, 1024)
 TAG_IMAGE_MAX_EDGE_DEFAULT = 1024
 
 
-def serving_spec(spec: VlmModelSpec, vram_gb: Optional[float]) -> VlmModelSpec:
+# The context sizes (tokens per request) the owner may raise a model to
+# (``models.context_per_request``), and the VRAM kept free when one is applied.
+CONTEXT_CHOICES = (16384, 32768, 65536)
+CONTEXT_HEADROOM_GB = 2.0
+
+
+def slot_context(spec: VlmModelSpec) -> int:
+    """The context (tokens) one request gets: the total is split by slot."""
+    return spec.ctx_size // spec.parallel_slots
+
+
+def serving_spec(
+    spec: VlmModelSpec, vram_gb: Optional[float], context: Optional[int] = None
+) -> VlmModelSpec:
     """``spec`` as llama-server serves it on a GPU with ``vram_gb`` of CUDA
     VRAM (None: unknown, or not CUDA): with ``large_vram_slots`` slots on a
     large GPU -- ``ctx_size`` grown to keep each slot's context, and
-    ``approx_vram_gb`` by what they cost -- else unchanged."""
+    ``approx_vram_gb`` by what they cost -- else unchanged.
+
+    ``context`` asks for that many tokens per request. The largest of
+    ``CONTEXT_CHOICES`` up to it that fits the GPU is served, never less than
+    the model's own; unknown VRAM keeps the model's own."""
+    served = _with_slots(spec, vram_gb)
+    if context is None or vram_gb is None:
+        return served
+    for tokens in sorted(CONTEXT_CHOICES, reverse=True):
+        if slot_context(served) < tokens <= context:
+            total = tokens * served.parallel_slots
+            extra = (total - served.ctx_size) * served.kv_kb_per_token / 1024**2
+            if served.approx_vram_gb + extra <= vram_gb - CONTEXT_HEADROOM_GB:
+                return dataclasses.replace(
+                    served,
+                    ctx_size=total,
+                    approx_vram_gb=served.approx_vram_gb + extra,
+                )
+    return served
+
+
+def _with_slots(spec: VlmModelSpec, vram_gb: Optional[float]) -> VlmModelSpec:
     slots = spec.large_vram_slots
     if slots is None or vram_gb is None or vram_gb < LARGE_VRAM_GB:
         return spec

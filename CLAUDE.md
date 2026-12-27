@@ -199,6 +199,7 @@ Defaults to OpenFreeMap liberty if absent. Override to point MapLibre GL at any 
     "llama_cpp_dir": "",                     // optional: your llama.cpp checkout (LoRA converter); unset = data/llama.cpp, downloadable
     "writer_train_python": "",               // optional: interpreter for the training worker; unset = the server's own Python
     "tag_image_max_edge": 1024,              // longest side (px) of an image sent for tagging: 512, 640, 768, 896 or 1024
+    "context_per_request": null,             // tokens per LLM request: 16384, 32768 or 65536 if it fits the GPU; null = the model's own
     "llm_proxy": { "enabled": false }        // external tools may use the llama-server through /api/llm/v1
   }
 }

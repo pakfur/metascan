@@ -257,8 +257,11 @@ class VlmRoles:
         load_timeout_s: float = LOAD_TIMEOUT_S,
         background_grace_s: float = BACKGROUND_GRACE_S,
         adapter_source: Optional[Callable[[], Sequence[AdapterFile]]] = None,
+        context_per_request: Optional[int] = None,
     ) -> None:
         self._factory = client_factory
+        # models.context_per_request: every client's, see ``set_context``.
+        self._context = context_per_request
         # Reads the servable adapters off the registry (sync: DB + disk);
         # None means no adapters are served.
         self._adapter_source = adapter_source
@@ -316,7 +319,11 @@ class VlmRoles:
         model ``pick_vlm_model`` chose -- else the hardware pick. A failing
         hardware probe leaves it unset (and the VRAM unknown) rather than
         failing startup."""
-        from backend.config import get_models_config, get_vlm_roles_config
+        from backend.config import (
+            get_context_per_request,
+            get_models_config,
+            get_vlm_roles_config,
+        )
         from metascan.core.vlm_select import vlm_model_installed
 
         preloaded: List[str] = [
@@ -369,6 +376,7 @@ class VlmRoles:
             vram_gb=vram,
             cuda_vram_gb=cuda_vram,
             adapter_source=adapter_source,
+            context_per_request=get_context_per_request(config),
         )
 
     # ---- lookups -------------------------------------------------------
@@ -425,11 +433,21 @@ class VlmRoles:
             return True
         if self._vram_gb is None:
             return False
-        # As served here: a large GPU gives the big models more slots, and
-        # their VRAM with them (serving_spec).
-        need = (
-            serving_spec(REGISTRY[writer], self._cuda_vram_gb).approx_vram_gb
-            + serving_spec(REGISTRY[general], self._cuda_vram_gb).approx_vram_gb
+        if any(
+            getattr(c, "context_stale", False) is True
+            and getattr(c, "state", None) in _RESIDENT_STATES
+            for c in self._clients.values()
+        ):
+            # Still running with the old context size: its VRAM is not what
+            # the sum below says. It restarts at its next idle.
+            return False
+        # As served here: a large GPU gives the big models more slots, and a
+        # larger context costs VRAM too (serving_spec).
+        need = sum(
+            serving_spec(
+                REGISTRY[mid], self._cuda_vram_gb, self._context
+            ).approx_vram_gb
+            for mid in (writer, general)
         )
         return need <= self._vram_gb - VRAM_HEADROOM_GB
 
@@ -648,13 +666,15 @@ class VlmRoles:
         ]
 
     def _apply_loras(self) -> None:
-        """Give each client the adapter list its next spawn should load:
+        """Give each client the context size and the adapter list its next
+        spawn should load:
         the writer's adapters for the writer client (shared or not), none
         for a general-only client."""
         writer_paths = tuple(f.path for f in self._writer_adapter_files())
         writer_client = self._clients.get(self._models["writer"])
         for c in self._clients.values():
             c.lora_paths = writer_paths if c is writer_client else ()
+            c.context_per_request = self._context
 
     def writer_adapters(self) -> List[AdapterSlot]:
         """The writer's adapters with their ``--lora`` positions."""
@@ -677,9 +697,10 @@ class VlmRoles:
         return self._restart_task is not None and not self._restart_task.done()
 
     def _needs_adapter_restart(self, client: Any) -> bool:
-        return bool(getattr(client, "loras_stale", False)) and (
-            getattr(client, "state", None) in _RESIDENT_STATES
+        stale = getattr(client, "loras_stale", False) or (
+            getattr(client, "context_stale", False)
         )
+        return bool(stale) and getattr(client, "state", None) in _RESIDENT_STATES
 
     def _idle_for_restart(self, client: Any) -> bool:
         """Nothing in flight or waiting, no hold (a T2I Random batch's
@@ -725,6 +746,16 @@ class VlmRoles:
             # nothing left to keep out.
             listed = {f.adapter_id for f in files}
             self._withdrawn &= listed
+        await self._apply_and_restart()
+
+    async def set_context(self, tokens: Optional[int]) -> None:
+        """Serve every model with ``tokens`` of context per request (None:
+        its own; less when the GPU cannot hold it). A running server changes
+        like for an adapter: now when idle, else at its next idle moment."""
+        self._context = tokens
+        await self._apply_and_restart()
+
+    async def _apply_and_restart(self) -> None:
         self._apply_loras()
         if await self._restart_idle_stale() and not self.restart_pending:
             self._restart_task = asyncio.create_task(

@@ -1,8 +1,15 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useModelsStore } from '../../stores/models'
-import type { LlmProxyStatus, ModelGroup, ModelRow, TagImageSize } from '../../api/models'
-import { fetchLlmProxy, fetchTagImageSize, setLlmProxy, setTagImageSize } from '../../api/models'
+import type { ContextSize, LlmProxyStatus, ModelGroup, ModelRow, TagImageSize } from '../../api/models'
+import {
+  fetchContextSize,
+  fetchLlmProxy,
+  fetchTagImageSize,
+  setContextSize,
+  setLlmProxy,
+  setTagImageSize,
+} from '../../api/models'
 import { TIER_COLOR, TIER_LABEL } from '../../types/hardware'
 import { startRetag } from '../../api/vlm'
 import { useTrainingStore, trainingErrorText } from '../../stores/training'
@@ -50,10 +57,35 @@ async function onLlmProxyChange(ev: Event) {
   }
 }
 
-onMounted(async () => {
+const contextSize = ref<ContextSize | null>(null)
+const contextSizeError = ref<string | null>(null)
+
+// Both depend on the general model and on each other's setting.
+function loadModelLimits() {
   fetchLlmProxy()
     .then((v) => { llmProxy.value = v })
     .catch(() => { llmProxy.value = null })
+  fetchContextSize()
+    .then((v) => { contextSize.value = v })
+    .catch(() => { contextSize.value = null })
+}
+
+async function onContextSizeChange(ev: Event) {
+  const select = ev.target as HTMLSelectElement
+  contextSizeError.value = null
+  try {
+    await setContextSize(Number(select.value))
+  } catch (e) {
+    select.value = String(contextSize.value?.tokens ?? '')
+    contextSizeError.value = e instanceof Error ? e.message : String(e)
+  }
+  loadModelLimits()
+}
+
+watch(() => models.vlmRoles?.general.model_id, loadModelLimits)
+
+onMounted(async () => {
+  loadModelLimits()
   fetchTagImageSize()
     .then((v) => { tagImageSize.value = v })
     .catch(() => { tagImageSize.value = null })
@@ -480,6 +512,23 @@ async function onRetagLibrary() {
         </label>
         <div v-if="tagImageSize" class="muted role-hint">Longest side of each image the tagger sees. Smaller tags faster but may miss fine detail.</div>
         <div v-if="tagImageSizeError" class="err-text" data-testid="tag-image-size-error">{{ tagImageSizeError }}</div>
+        <template v-if="contextSize && contextSize.choices.length > 1">
+          <label class="role-row">
+            <span class="role-label">Context size</span>
+            <select
+              class="role-select"
+              data-testid="context-size"
+              :value="contextSize.tokens"
+              @change="onContextSizeChange"
+            >
+              <option v-for="c in contextSize.choices" :key="c.tokens" :value="c.tokens">
+                {{ c.tokens.toLocaleString() }} tokens{{ c.extra_gb ? ` (+${c.extra_gb} GB VRAM)` : ' (default)' }}
+              </option>
+            </select>
+          </label>
+          <div class="muted role-hint">Longest conversation one request can hold. A loaded model restarts with it once idle.</div>
+        </template>
+        <div v-if="contextSizeError" class="err-text" data-testid="context-size-error">{{ contextSizeError }}</div>
         <label v-if="llmProxy" class="role-row">
           <span class="role-label">External tools</span>
           <input

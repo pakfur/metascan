@@ -37,7 +37,12 @@ from backend.dependencies import interactive_vlm_hold
 from backend.services.auto_index import generation_busy
 from metascan.core.gpu_guard import GPU_BUSY_MESSAGE, GPU_BUSY_TRAINING, gpu_reserved
 from metascan.core.vlm_client import STATE_READY, VlmError, VlmNotReady
-from metascan.core.vlm_models import REGISTRY, detected_cuda_vram_gb, serving_spec
+from metascan.core.vlm_models import (
+    REGISTRY,
+    detected_cuda_vram_gb,
+    serving_spec,
+    slot_context,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -164,11 +169,11 @@ def model_rows() -> List[Dict[str, Any]]:
     rows: Dict[str, Dict[str, Any]] = {}
     vram = detected_cuda_vram_gb()
     for role in ROLE_NAMES:
-        _, model_id = _served(role)
+        client, model_id = _served(role)
         if model_id is None:
             continue
-        spec = serving_spec(REGISTRY[model_id], vram)
-        context = spec.ctx_size // spec.parallel_slots
+        wanted = getattr(client, "context_per_request", None)
+        context = slot_context(serving_spec(REGISTRY[model_id], vram, wanted))
         for name in (role, model_id):
             rows.setdefault(
                 name,

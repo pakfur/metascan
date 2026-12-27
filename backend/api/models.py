@@ -426,6 +426,66 @@ async def set_tag_image_size(body: TagImageSizeBody) -> Dict[str, Any]:
     return await get_tag_image_size()
 
 
+class ContextSizeBody(BaseModel):
+    tokens: int
+
+
+def _context_size() -> Dict[str, Any]:
+    """The general model's context per request, and the sizes it can have on
+    this GPU with the VRAM each adds to the model's own."""
+    from backend.api.vlm import get_vlm_client
+    from metascan.core import vlm_models as vm
+
+    client = get_vlm_client()
+    model_id = getattr(client, "preferred_model_id", None)
+    if model_id not in vm.REGISTRY:
+        return {"model_id": None, "tokens": None, "default": None, "choices": []}
+    spec, vram = vm.REGISTRY[model_id], vm.detected_cuda_vram_gb()
+    own = vm.serving_spec(spec, vram)
+    choices = [{"tokens": vm.slot_context(own), "extra_gb": 0.0}]
+    for tokens in vm.CONTEXT_CHOICES:
+        served = vm.serving_spec(spec, vram, tokens)
+        if vm.slot_context(served) == tokens > choices[-1]["tokens"]:
+            extra = round(served.approx_vram_gb - own.approx_vram_gb, 1)
+            choices.append({"tokens": tokens, "extra_gb": extra})
+    current = vm.serving_spec(spec, vram, client.context_per_request)
+    return {
+        "model_id": model_id,
+        "tokens": vm.slot_context(current),
+        "default": vm.slot_context(own),
+        "choices": choices,
+    }
+
+
+@router.get("/context-size")
+async def get_context_size() -> Dict[str, Any]:
+    return await asyncio.to_thread(_context_size)
+
+
+@router.post("/context-size")
+async def set_context_size(body: ContextSizeBody) -> Dict[str, Any]:
+    """Store ``models.context_per_request`` (the model's own size clears it;
+    422 for a size this GPU cannot hold). A loaded model restarts with it
+    once idle."""
+    from backend.api.vlm import get_vlm_roles
+
+    now = await asyncio.to_thread(_context_size)
+    offered = [c["tokens"] for c in now["choices"]]
+    if body.tokens not in offered:
+        raise HTTPException(
+            status_code=422,
+            detail={"code": "invalid_context_size", "choices": offered},
+        )
+    wanted = None if body.tokens == now["default"] else body.tokens
+    config = await asyncio.to_thread(load_app_config)
+    config.setdefault("models", {})["context_per_request"] = wanted
+    await asyncio.to_thread(save_app_config, config)
+    roles = get_vlm_roles()
+    if roles is not None:
+        await roles.set_context(wanted)
+    return await get_context_size()
+
+
 class LlmProxyBody(BaseModel):
     enabled: bool
 

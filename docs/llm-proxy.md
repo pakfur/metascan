@@ -26,7 +26,7 @@ Metascan runs a `llama-server` for tagging and prompt writing. It starts and sto
 
 ## Context size
 
-The size is fixed when the server starts, and a request cannot raise it. The server splits its context across parallel slots, so one request gets a share: 8,192 tokens with Qwen4 35B. That covers the whole conversation plus the answer, thinking included. Set the tool to this number so that it trims its history in time; a longer request fails with `exceed_context_size_error`. `GET /models` reports it as `context_length`.
+The size is fixed when the server starts, and a request cannot raise it. The default is 8,192 tokens per request with Qwen4 35B; raise it with **Config → Models → Context size**, which lists the sizes your GPU can hold and the memory each one adds (32,768 costs Qwen4 about 2.4 GB). A loaded model restarts with the new size once it is idle. The setting needs an NVIDIA GPU; elsewhere the model's own size is used. It also applies to the prompt writer, as far as that model fits. The size covers the whole conversation plus the answer, thinking included. Set the tool to this number so that it trims its history in time; a longer request fails with `exceed_context_size_error`. `GET /models` reports it as `context_length`.
 
 ## Thinking
 

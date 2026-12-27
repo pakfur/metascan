@@ -187,6 +187,9 @@ class VlmClient:
         self._loaded_lora_paths: Tuple[Path, ...] = ()
         self.lora_wait_s = LORA_IDLE_WAIT_S
         self._lora_restart_lock = asyncio.Lock()
+        # Tokens per request the owner asked for (VlmRoles sets it; None: the
+        # model's own). Applied by the next spawn (``serving_spec``).
+        self.context_per_request: Optional[int] = None
         # The model the role(s) this client serves are configured for
         # (set by backend.services.vlm_roles.VlmRoles); pick_vlm_model
         # starts it when nothing is loaded. None: no role preference.
@@ -397,7 +400,7 @@ class VlmClient:
             raise VlmNotReady("VLM was unloaded; not bringing it back")
 
         # On a large GPU the big models serve more slots (serving_spec).
-        self._spec = serving_spec(get_spec(model_id), detected_cuda_vram_gb())
+        self._spec = self._wanted_spec(model_id)
         self._model_id = model_id
         self._last_error = None
         self._last_progress = {}
@@ -503,6 +506,19 @@ class VlmClient:
         than ``lora_paths`` now asks for (a restart would change it)."""
         return tuple(self.lora_paths) != self._loaded_lora_paths
 
+    def _wanted_spec(self, model_id: str) -> VlmModelSpec:
+        return serving_spec(
+            get_spec(model_id), detected_cuda_vram_gb(), self.context_per_request
+        )
+
+    @property
+    def context_stale(self) -> bool:
+        """True when the server was spawned with another context size than
+        ``context_per_request`` now gives (a restart would change it)."""
+        if self._spec is None or self._model_id is None:
+            return False
+        return self._spec.ctx_size != self._wanted_spec(self._model_id).ctx_size
+
     def lora_position(self, path: Path) -> Optional[int]:
         """``path``'s ``id`` for a request to the running server, or None."""
         try:
@@ -546,18 +562,19 @@ class VlmClient:
         return True
 
     async def restart_for_loras(self) -> bool:
-        """Stop a resident server spawned with a stale adapter list so its
+        """Stop a resident server spawned with a stale adapter list (or
+        context size) so its
         next request brings it back with ``lora_paths`` (an eviction: the
         model comes back on demand, nothing is reloaded speculatively). A
         server that is not running just spawns with the new list next time.
         The caller makes sure it is idle. True when it was stopped."""
-        if not self.loras_stale or self._state not in (
+        if not (self.loras_stale or self.context_stale) or self._state not in (
             STATE_SPAWNING,
             STATE_LOADING,
             STATE_READY,
         ):
             return False
-        logger.info("Restarting VLM %s for its adapter list", self._model_id)
+        logger.info("Restarting VLM %s for its new settings", self._model_id)
         await self.evict()
         return True
 

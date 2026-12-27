@@ -170,6 +170,19 @@ def get_llm_proxy_enabled(config: dict) -> bool:
     return isinstance(proxy, dict) and proxy.get("enabled") is True
 
 
+def get_context_per_request(config: dict) -> Optional[int]:
+    """``models.context_per_request``: the tokens of context one language
+    model request gets, one of ``CONTEXT_CHOICES``; None (the model's own)
+    when unset or not one of them."""
+    from metascan.core.vlm_models import CONTEXT_CHOICES
+
+    models = config.get("models")
+    raw = models.get("context_per_request") if isinstance(models, dict) else None
+    if isinstance(raw, int) and not isinstance(raw, bool) and raw in CONTEXT_CHOICES:
+        return raw
+    return None
+
+
 def get_vlm_roles_config(config: dict) -> dict:
     """Return the configured VLM role models, ``None`` where unset.
 
