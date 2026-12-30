@@ -40,9 +40,8 @@ OUTDATED = "outdated"
 # them shows. Else it is the take they were written from.
 KEEP_BEATS = 0
 
-_BEAT_PROMPT_FIELDS = (
-    "action",
-    "duration_s",
+_STORY_FIELDS = ("action", "emotional_intent")
+_CAMERA_FIELDS = (
     "is_cut",
     "shot_size",
     "angle",
@@ -51,9 +50,13 @@ _BEAT_PROMPT_FIELDS = (
     "camera_motion",
     "camera_amplitude",
     "camera_speed",
+)
+_BEAT_PROMPT_FIELDS = (
+    *_STORY_FIELDS,
+    *_CAMERA_FIELDS,
+    "duration_s",
     "subject_ids",
     "sound",
-    "emotional_intent",
 )
 # What a clip that continues takes over from the end of the one before it.
 _HELD_BEAT_FIELDS = (
@@ -85,7 +88,6 @@ _SCENE_PROMPT_FIELDS = (
     "lighting",
     "mood",
     "reference_path",
-    "music",
 )
 _SCENE_BEATS_FIELDS = (
     "brief",
@@ -161,11 +163,12 @@ def beats_hash(
     return _digest(read)
 
 
-def video_hash(
+def video_parts(
     tree: Mapping[str, Any], scene: Mapping[str, Any], panel: Mapping[str, Any]
-) -> str:
-    """Everything the H3 compiler reads for a shot, except the ambience of the
-    shot before it: that would make one changed sound recompile a whole scene."""
+) -> Dict[str, str]:
+    """Everything the H3 compiler reads for a shot, hashed in named parts so that
+    a change can be named, except the ambience of the shot before it: that would
+    make one changed sound recompile a whole scene."""
     join = joins.board_join(tree, scene, panel)
     timing = join.timing
     opening: Any = None
@@ -179,22 +182,39 @@ def video_hash(
             opening += _pick(last, ("shot_size", "angle", "lens", "subject_ids"))
         if join.new_place:
             opening.append("new place")
-    return _digest(
-        [
-            _pick(tree, ("video_mode", "style_block")),
-            _pick(scene, _SCENE_PROMPT_FIELDS),
-            panel.get("action"),
-            [
-                [
-                    _pick(b, _BEAT_PROMPT_FIELDS),
-                    [_pick(d, _LINE_FIELDS) for d in b.get("dialog") or []],
-                ]
-                for b in panel.get("beats") or []
-            ],
+    beats = panel.get("beats") or []
+    # A prompt the user wrote holds its own music, and the scene's may be chosen
+    # later, by the first compile of another shot.
+    music = None if panel.get("video_prompt_locked") else scene.get("music") or None
+    parts: Dict[str, Any] = {
+        "look": _pick(tree, ("video_mode", "style_block")),
+        "scene": _pick(scene, _SCENE_PROMPT_FIELDS),
+        "beats": len(beats),
+        "story": [panel.get("action"), [_pick(b, _STORY_FIELDS) for b in beats]],
+        "camera": [_pick(b, _CAMERA_FIELDS) for b in beats],
+        "dialogue": [
+            [_pick(d, _LINE_FIELDS) for d in b.get("dialog") or []] for b in beats
+        ],
+        "sound": [music, [b.get("sound") or None for b in beats]],
+        "length": [
+            round(joins.wanted_s(panel) * joins.FPS),
+            [b.get("duration_s") or None for b in beats],
+        ],
+        "cast": [
             [_pick(s, _SUBJECT_FIELDS) for s in panel_subjects(tree, panel)],
-            [timing.frames, timing.signature, opening],
-        ]
-    )
+            [b.get("subject_ids") or None for b in beats],
+        ],
+        "start": panel.get("video_anchor") or None,
+        "join": [timing.held, timing.opening, opening],
+        "tail": timing.dropped,
+    }
+    return {name: _digest(value) for name, value in parts.items()}
+
+
+def video_hash(
+    tree: Mapping[str, Any], scene: Mapping[str, Any], panel: Mapping[str, Any]
+) -> str:
+    return _digest(video_parts(tree, scene, panel))
 
 
 def sound_hash(scene: Mapping[str, Any], panel: Mapping[str, Any]) -> str:
@@ -254,23 +274,6 @@ def prompt_stale(
     if known:
         return bool(known != video_hash(tree, scene, panel))
     return _older_than_beats(tree, scene, panel)
-
-
-def take_stale(
-    video: Mapping[str, Any],
-    panel: Mapping[str, Any],
-    previous: Optional[Mapping[str, Any]],
-) -> bool:
-    """The take was made from another prompt, or continues from a take that is
-    not the chosen one any more."""
-    used = video.get("prompt_used")
-    if used and used != panel.get("video_prompt"):
-        return True
-    source = video.get("continued_from_video_id")
-    if source is None:
-        return False
-    take = joins.chosen_take(previous) if previous is not None else None
-    return take is None or take["id"] != source
 
 
 def missing_fingerprints(tree: Mapping[str, Any]) -> Dict[int, Dict[str, str]]:
@@ -396,7 +399,6 @@ def _annotate_opening(
 
 def annotate_plan(tree: Dict[str, Any]) -> Dict[str, Any]:
     """Attach what the UI shows, and drop the stored fingerprints."""
-    before: Optional[Dict[str, Any]] = None  # a scene can continue the one before
     for scene in tree["scenes"]:
         panels = scene["panels"]
         fixed_scene = bool(scene.get("template_id"))
@@ -408,9 +410,6 @@ def annotate_plan(tree: Dict[str, Any]) -> Dict[str, Any]:
                 is_open[i + 1 :]
             )
             _annotate_opening(tree, scene, panel)
-            for video in panel.get("videos") or []:
-                video["stale"] = take_stale(video, panel, before)
-            before = panel
         scene["rewrite_due"] = bool(scene.get("rewrite_from")) and any(is_open)
         scene.pop("rewrite_from", None)
     for scene in tree["scenes"]:

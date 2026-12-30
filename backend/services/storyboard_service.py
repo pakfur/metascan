@@ -17,6 +17,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from metascan.core.clip_latents import sweep_clip_latents
 from metascan.core import clip_joins as joins
+from metascan.core import storyboard_film as film
 from metascan.core import storyboard_plan as plan
 from metascan.core.training_archive import purge_keeping_signal
 from metascan.utils.trash import remove_files_to_trash as _remove_files_sync
@@ -145,6 +146,20 @@ class StoryboardService:
                         )
 
         await asyncio.to_thread(_run)
+
+    async def keep_take(self, storyboard_id: int, panel_id: int) -> bool:
+        """The shot's chosen take counts as filmed from the board as it is now.
+        False when it has no take."""
+
+        def _run() -> bool:
+            tree = self.db.get_storyboard_tree(storyboard_id)
+            made = film.keep_take(tree, panel_id) if tree else None
+            if made is None:
+                return False
+            self.db.set_take_made_from(*made)
+            return True
+
+        return await asyncio.to_thread(_run)
 
     async def match_framing(self, storyboard_id: int, panel_id: int) -> Optional[int]:
         """See ``clip_joins.match_framing``; returns how many beats changed, or

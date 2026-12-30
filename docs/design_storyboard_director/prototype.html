@@ -1,0 +1,434 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Storyboard prototype</title>
+<style>
+/* Tokens copied from frontend/src/style.css */
+:root{--primary-color:#3b82f6;--surface-ground:#f8fafc;--surface-card:#fff;--surface-border:#e2e8f0;--surface-hover:#f1f5f9;--text-color:#1e293b;--text-color-secondary:#64748b;--danger-color:#ef4444;--warn:#b26b00;--ok:#15803d;--on-primary:#fff;color-scheme:light}
+:root[data-theme=dark]{--primary-color:#60a5fa;--surface-ground:#0f172a;--surface-card:#1e293b;--surface-border:#334155;--surface-hover:#334155;--text-color:#f1f5f9;--text-color-secondary:#94a3b8;--danger-color:#f87171;--warn:#e0a030;--ok:#4ade80;--on-primary:#0f172a;color-scheme:dark}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%;overflow:hidden;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',sans-serif;background:var(--surface-ground);color:var(--text-color);font-size:13px}
+button,input,select,textarea{font:inherit;color:inherit}
+button{cursor:pointer}
+:focus-visible{outline:2px solid var(--primary-color);outline-offset:1px}
+::-webkit-scrollbar{width:8px;height:8px}::-webkit-scrollbar-thumb{background:var(--surface-border);border-radius:4px}
+#app{height:100%;display:flex;flex-direction:column}
+.btn{padding:6px 12px;border-radius:6px;border:1px solid var(--surface-border);background:var(--surface-card);font-weight:600;white-space:nowrap}
+.btn:hover:not(:disabled){background:var(--surface-hover)}
+.btn:disabled{opacity:.5;cursor:default}
+.btn.primary{background:var(--primary-color);border-color:var(--primary-color);color:var(--on-primary)}
+.btn.primary:hover:not(:disabled){background:color-mix(in srgb,var(--primary-color) 88%,#000)}
+.btn.small{padding:3px 9px;font-size:12px}
+.quiet{background:none;border:0;color:var(--text-color-secondary);padding:4px 6px;border-radius:5px}
+.quiet:hover{background:var(--surface-hover);color:var(--text-color)}
+.muted{color:var(--text-color-secondary)}
+.grow{flex:1;min-width:0}
+.row{display:flex;align-items:center;gap:8px}
+/* top bar */
+.top{height:46px;flex:none;display:flex;align-items:center;gap:14px;padding:0 16px;border-bottom:1px solid var(--surface-border);background:var(--surface-card)}
+.brand{font-weight:700}
+.tabs{display:flex;gap:2px;align-self:stretch}
+.tab{background:none;border:0;border-bottom:2px solid transparent;padding:0 12px;color:var(--text-color-secondary);font-weight:600}
+.tab:hover{color:var(--text-color)}
+.tab.on{color:var(--text-color);border-color:var(--primary-color)}
+.crumb{display:flex;align-items:center;gap:6px;min-width:0;padding-left:12px;border-left:1px solid var(--surface-border)}
+.crumb .name{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.activity{display:flex;align-items:center;gap:7px;color:var(--text-color-secondary);font-size:12px;white-space:nowrap}
+.pulse{width:7px;height:7px;border-radius:50%;background:var(--primary-color);animation:p 1.1s infinite alternate}
+@keyframes p{to{opacity:.25}}
+/* library */
+.lib{flex:1;min-height:0;display:grid;grid-template-columns:210px 1fr 270px}
+.lib aside{padding:14px;border-right:1px solid var(--surface-border);overflow:auto}
+.lib aside.right{border:0;border-left:1px solid var(--surface-border)}
+.lib aside h4{font-size:12px;margin:14px 0 6px;color:var(--text-color-secondary)}
+.lib aside h4:first-child{margin-top:0}
+.fold{display:block;width:100%;text-align:left;border:0;background:none;padding:5px 8px;border-radius:5px}
+.fold:hover,.fold.on{background:var(--surface-hover)}
+.grid{overflow:auto;padding:14px;display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px;align-content:start}
+.cell{position:relative;border:2px solid transparent;border-radius:8px;overflow:hidden;padding:0;background:var(--surface-hover);aspect-ratio:16/10}
+.cell canvas{width:100%;height:100%;display:block;object-fit:cover}
+.cell.on{border-color:var(--primary-color)}
+.cell span{position:absolute;left:6px;bottom:6px;font-size:11px;background:#000a;color:#fff;padding:1px 6px;border-radius:4px}
+/* boards */
+.boards{flex:1;overflow:auto;padding:28px 24px}
+.boards>div{max-width:1040px;margin:0 auto}
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:16px;margin-top:18px}
+.card{text-align:left;padding:0;border:1px solid var(--surface-border);border-radius:10px;overflow:hidden;background:var(--surface-card)}
+.card:hover{border-color:var(--primary-color)}
+.card canvas{width:100%;aspect-ratio:16/8;display:block}
+.card .in{padding:12px 14px}
+.card b{font-size:14px}
+.bar{height:4px;border-radius:2px;background:var(--surface-hover);margin:10px 0 7px;overflow:hidden}
+.bar i{display:block;height:100%;background:var(--ok)}
+/* board bar */
+.bbar{height:44px;flex:none;display:flex;align-items:center;gap:10px;padding:0 16px;border-bottom:1px solid var(--surface-border)}
+.seg{display:flex;border:1px solid var(--surface-border);border-radius:7px;overflow:hidden}
+.seg button{border:0;background:none;padding:5px 14px;font-weight:600;color:var(--text-color-secondary)}
+.seg button.on{background:var(--surface-hover);color:var(--text-color)}
+/* film */
+.film{flex:1;min-height:0;display:grid;grid-template-columns:270px minmax(0,1fr)}
+.list{overflow:auto;border-right:1px solid var(--surface-border);padding:10px 8px 30px}
+.sc{margin-bottom:12px}
+.sch{display:flex;align-items:center;gap:4px;border-radius:6px;padding:4px 6px}
+.sch:hover,.sch.on{background:var(--surface-hover)}
+.sch button.t{flex:1;min-width:0;text-align:left;background:none;border:0;font-weight:700}
+.sch small{display:block;font-weight:400;color:var(--text-color-secondary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sh{position:relative;display:flex;gap:8px;width:100%;text-align:left;border:1px solid transparent;border-radius:6px;padding:6px;background:none;align-items:flex-start;cursor:pointer}
+.sh:hover{background:var(--surface-hover)}
+.sh.on{border-color:var(--primary-color);background:color-mix(in srgb,var(--primary-color) 10%,transparent)}
+.sh .n{width:18px;text-align:right;color:var(--text-color-secondary);font-variant-numeric:tabular-nums}
+.sh .x{flex:1;min-width:0;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;line-height:1.35}
+.sh .del{opacity:0;padding:0 5px}
+.sh:hover .del,.sh:focus-within .del{opacity:1}
+.drop{box-shadow:0 -2px 0 var(--primary-color)}
+.dot{flex:none;width:9px;height:9px;border-radius:50%;margin-top:4px;border:2px solid var(--text-color-secondary)}
+.dot.ok{background:var(--ok);border-color:var(--ok)}
+.dot.stale{background:var(--warn);border-color:var(--warn)}
+.dot.busy{border-color:var(--primary-color);background:var(--primary-color);animation:p .8s infinite alternate}
+.right{display:flex;flex-direction:column;min-height:0;min-width:0}
+.panel{flex:none;display:flex;flex-direction:column;padding:10px 14px 8px;gap:8px;min-height:0;overflow:hidden}
+.stage{flex:1;min-height:0;display:flex;gap:14px}
+.mon{height:100%;aspect-ratio:16/9;background:#05070c;border-radius:6px;overflow:hidden;position:relative;flex:none;max-width:68%}
+.mon canvas{width:100%;height:100%;display:block}
+.mon .tag{position:absolute;left:8px;top:8px;background:#000a;color:#fff;font-size:11px;padding:2px 7px;border-radius:4px}
+.takes{flex:1;min-width:0;display:flex;flex-direction:column;gap:8px;overflow:auto}
+.state{display:flex;gap:8px;line-height:1.4}
+.tks{display:flex;gap:8px;flex-wrap:wrap}
+.tk{position:relative;width:104px;padding:0;border:2px solid var(--surface-border);border-radius:6px;overflow:hidden;background:none}
+.tk.on{border-color:var(--primary-color)}
+.tk canvas{width:100%;aspect-ratio:16/9;display:block}
+.tk span{display:block;font-size:11px;padding:2px 5px;text-align:left}
+.trans{display:flex;align-items:center;gap:10px;flex:none}
+.play{width:30px;height:30px;border-radius:50%;border:0;background:var(--primary-color);color:var(--on-primary);font-size:12px}
+.time{font-variant-numeric:tabular-nums}
+.tl{flex:none;position:relative;height:82px;user-select:none}
+.tl .scn{position:absolute;top:0;height:17px;font-size:11px;color:var(--text-color-secondary);overflow:hidden;white-space:nowrap;text-overflow:ellipsis;padding-left:3px;cursor:pointer;background:none;border:0;border-left:1px solid var(--text-color-secondary);text-align:left}
+.tl .scn:hover{color:var(--text-color)}
+.tl .blk{position:absolute;top:20px;height:50px;border:1px solid var(--surface-border);border-radius:4px;overflow:hidden;background:var(--surface-card);padding:0}
+.tl .blk.un{border:1px dashed var(--text-color-secondary);background:var(--surface-hover)}
+.tl .blk.on{outline:2px solid var(--primary-color);outline-offset:0;z-index:2}
+.tl .blk canvas{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.tl .blk .n{position:absolute;left:4px;bottom:2px;font-size:11px;font-weight:700;padding:0 4px;border-radius:3px}
+.tl .blk:not(.un) .n{background:#000a;color:#fff}
+.tl .blk .fl{position:absolute;left:0;right:0;top:0;height:4px}
+.tl .fl.stale{background:#e0a030}.tl .fl.busy{background:var(--surface-border)}
+.tl .fl.busy i{display:block;height:100%;background:var(--primary-color)}
+.tl .jn{position:absolute;z-index:3;top:37px;width:18px;height:18px;margin-left:-9px;border-radius:50%;border:1px solid var(--surface-border);background:var(--surface-card);font-size:10px;line-height:15px;padding:0;color:var(--text-color-secondary)}
+.tl .jn:hover{border-color:var(--primary-color)}
+.tl .jn.c{background:var(--primary-color);border-color:var(--primary-color);color:var(--on-primary)}
+.tl .ph{position:absolute;top:14px;bottom:4px;width:2px;background:var(--danger-color);z-index:4;pointer-events:none}
+.tl .ph:before{content:'';position:absolute;left:-4px;top:0;border:5px solid transparent;border-top-color:var(--danger-color)}
+.tl .rule{position:absolute;left:0;right:0;bottom:0;height:12px;cursor:ew-resize;border-bottom:1px solid var(--surface-border)}
+.split{flex:none;height:7px;cursor:row-resize;border-top:1px solid var(--surface-border);border-bottom:1px solid var(--surface-border);background:var(--surface-hover)}
+.edit{flex:1;min-height:0;overflow:auto;padding:14px 18px 60px}
+.edit>div{max-width:1040px}
+h3{font-size:15px}
+.f{display:block;margin-top:10px}
+.f>span{display:block;font-size:12px;color:var(--text-color-secondary);margin-bottom:3px}
+textarea,input[type=text],input[type=number],select{width:100%;padding:6px 8px;border:1px solid var(--surface-border);border-radius:6px;background:var(--surface-card)}
+textarea{resize:none;overflow:hidden;line-height:1.45;display:block}
+.beat{display:grid;grid-template-columns:26px minmax(0,1fr) 74px;gap:4px 10px;padding:12px 0;border-top:1px solid var(--surface-border)}
+.beat .bn{font-weight:700;color:var(--text-color-secondary);padding-top:7px}
+.dur{display:flex;align-items:center;gap:3px}
+.dur input{padding:6px 4px;text-align:right}
+.ln{display:grid;grid-template-columns:112px minmax(0,1fr) 150px 26px;gap:6px;margin-top:6px;align-items:start}
+.chips{display:flex;flex-wrap:wrap;gap:5px;align-items:center;margin-top:7px}
+.chip{border:1px solid var(--surface-border);background:none;border-radius:999px;padding:2px 9px;font-size:12px;color:var(--text-color-secondary)}
+.chip.on{background:color-mix(in srgb,var(--primary-color) 14%,transparent);border-color:var(--primary-color);color:var(--text-color)}
+details{margin-top:8px}
+summary{cursor:pointer;color:var(--text-color-secondary);font-size:12px;padding:3px 0}
+summary:hover{color:var(--text-color)}
+.camrow{display:grid;grid-template-columns:repeat(auto-fit,minmax(104px,1fr));gap:6px;margin-top:9px}
+.camrow span{display:block;font-size:11px;color:var(--text-color-secondary);margin-bottom:2px}
+.camrow select{padding:4px 5px;font-size:12px}
+.cam{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:0 8px}
+.note{border:1px solid var(--surface-border);border-radius:6px;padding:7px 10px;display:flex;gap:10px;align-items:center;margin-top:10px}
+.busytext{color:var(--primary-color);font-size:12px}
+.flash{animation:fl 2.2s}
+@keyframes fl{0%{background:color-mix(in srgb,var(--primary-color) 28%,transparent)}}
+/* story */
+.story{flex:1;overflow:auto;padding:22px 24px 40px}
+.story>div{max-width:980px;margin:0 auto;display:grid;gap:26px}
+.story h3{margin-bottom:8px}
+.two{display:grid;grid-template-columns:2fr 1fr;gap:20px}
+.arc{display:grid;grid-template-columns:120px 1fr;gap:6px 10px;align-items:center}
+.cast{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:14px}
+.person{display:flex;gap:12px;border:1px solid var(--surface-border);border-radius:8px;padding:12px;background:var(--surface-card)}
+.person canvas{width:72px;height:96px;border-radius:6px;flex:none}
+#chg{position:sticky;bottom:12px}
+.change{display:flex;align-items:center;gap:12px;padding:12px 14px;border:1px solid var(--primary-color);border-radius:8px;background:var(--surface-card)}
+/* overlays */
+.ov{position:fixed;inset:0;background:#0007;display:grid;place-items:center;z-index:50}
+.dlg{width:min(560px,92vw);max-height:86vh;overflow:auto;background:var(--surface-card);border:1px solid var(--surface-border);border-radius:10px;padding:20px}
+.dlg h3{margin-bottom:6px}
+.dlg .acts{display:flex;gap:8px;justify-content:flex-end;margin-top:18px}
+.it{display:flex;gap:10px;padding:8px 0;border-top:1px solid var(--surface-border);align-items:flex-start;line-height:1.4}
+.it input{margin-top:3px}
+.menu{position:fixed;z-index:60;background:var(--surface-card);border:1px solid var(--surface-border);border-radius:8px;padding:5px;min-width:220px;box-shadow:0 8px 24px #0003}
+.menu button{display:block;width:100%;text-align:left;border:0;background:none;padding:7px 10px;border-radius:5px}
+.menu button:hover{background:var(--surface-hover)}
+.toast{position:fixed;left:50%;transform:translateX(-50%);bottom:18px;z-index:70;display:flex;gap:12px;align-items:center;background:var(--text-color);color:var(--surface-ground);padding:9px 14px;border-radius:8px;max-width:80vw}
+.toast button{background:none;border:0;font-weight:700;text-decoration:underline;color:inherit;white-space:nowrap}
+.try{position:fixed;right:14px;bottom:14px;z-index:40;width:270px;background:#fff7d6;color:#3b3000;border:1px solid #d9c26a;border-radius:8px;padding:10px 12px;line-height:1.45;font-size:12px}
+.try li{margin:4px 0 0 16px}.try button{background:none;border:0;text-decoration:underline;padding:0 0 0 10px}
+@media(max-width:1000px){.film{grid-template-columns:210px minmax(0,1fr)}.two{grid-template-columns:1fr}.lib{grid-template-columns:150px 1fr 220px}.ln{grid-template-columns:100px minmax(0,1fr) 26px}.ln .how{display:none}}
+@media(prefers-reduced-motion:reduce){*{animation:none!important}}
+</style>
+</head>
+<body>
+<div id="app"></div><div id="layer"></div>
+<script>
+'use strict'
+const $=(q,r=document)=>r.querySelector(q),$$=(q,r=document)=>[...r.querySelectorAll(q)]
+const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))
+const pl=(n,w)=>`${n} ${w}${n===1?'':'s'}`
+let uid=100;const id=()=>++uid
+/* Same choices as Metascan has today (types/storyboard.ts) */
+const SIZES=['Extreme close-up','Close-up','Medium close-up','Medium','Medium long','Wide','Extreme wide'],ANG=['Eye level','Low','High','Overhead','Dutch','Over the shoulder','Point of view'],LENS=['Wide','Normal','Telephoto','Macro'],LIGHT=['Hard','Soft','Dappled','Lamps in the scene','Window','Firelight','Ambient'],MOVE=['Still','Push in','Pull out','Zoom in','Zoom out','Pan left','Pan right','Truck left','Truck right','Tilt up','Tilt down','Pedestal up','Pedestal down','Arc','Tracking','Slight shake','Strong shake','Point of view','Roll clockwise','Roll anticlockwise'],FAR=['Small','Large'],FAST=['Slow','Fast']
+const CAM=[['size','Shot size',SIZES],['angle','Angle',ANG],['lens','Lens',LENS],['light','Light',LIGHT],['move','Camera move',MOVE],['far','How far',FAR],['fast','Speed',FAST]]
+
+/* ---------- invented sample data ---------- */
+const B=(text,dur,cast,cam,sound,lines=[],acting='')=>({id:id(),text,dur,cast,cam:{size:cam[0],angle:cam[1],lens:cam[2],light:cam[3],move:cam[4].replace(/^Slow (.)/,(_,c)=>c.toUpperCase()),far:'',fast:cam[4].startsWith('Slow')?'Slow':''},sound,lines:lines.map(([who,t,how])=>({id:id(),who,text:t,how:how||''})),acting,cut:false})
+const S_=(what,ends,beats,o={})=>({id:id(),what,ends,subtext:o.subtext||'',mine:false,join:o.join||'cut',alt:o.alt,beats,takes:[],pick:null,job:null,reasons:[]})
+function ferry(filmed){
+ const s=[
+ {id:id(),name:'The dock',location:'Harbour dock',time:'Dusk',setting:'A small island harbour. Wet planks, rope coils, one old ferry with its deck lights on.',light:'Blue dusk, warm deck lights',mood:'Quiet, final',music:'Low cello, one held note',brief:'Nora arrives for the ferry\'s last crossing and finds Eli already aboard.',art:0,shots:[
+  S_('Nora walks down the dock toward the Marigold for the last time.','Nora stands at the foot of the gangway, one hand on the rail.',[
+   B('Nora walks down the wet dock, cap in hand, toward the lit ferry.',4,['Nora'],['Wide','Eye level','Wide','Ambient','Tracking'],'Gulls, water against wood'),
+   B('She stops at the gangway and rests her palm on the rail.',3,['Nora'],['Medium','Eye level','Normal','Lamps in the scene','Still'],'A rope creaks')]),
+  S_('Eli leans out of the wheelhouse and tells her he has the engine warm.','Nora is on deck, looking up at Eli.',[
+   B('Eli leans out of the wheelhouse window and waves.',3,['Eli'],['Medium','Low','Normal','Lamps in the scene','Still'],'Diesel engine idling',[['Eli','Engine\'s warm. She\'s waiting on you.','bright, a little too loud']]),
+   B('Nora steps aboard without answering and looks up at him.',4,['Nora','Eli'],['Medium close-up','Eye level','Normal','Soft','Slow push in'],'Boots on metal',[],'Her jaw is set; her eyes are wet')],{join:'continue'}),
+  S_('Nora unties the last rope herself.','The rope is coiled on deck and the ferry drifts free.',[
+   B('Nora\'s hands work the wet knot loose.',4,['Nora'],['Close-up','High','Macro','Lamps in the scene','Still'],'Wet rope, breath'),
+   B('The rope drops into the water and the ferry drifts from the dock.',4,['Marigold'],['Wide','Eye level','Wide','Ambient','Slow pull out'],'Engine rises')])]},
+ {id:id(),name:'The crossing',location:'Ferry wheelhouse',time:'Night',setting:'A cramped wheelhouse. Brass wheel, a green instrument glow, rain on the front window.',light:'Green instruments, passing buoy light',mood:'Tense, close',music:'',brief:'Eli admits he sold the ferry. Nora hands him the wheel anyway.',art:1,shots:[
+  S_('Nora steers through the rain while Eli tries to begin a sentence.','Nora at the wheel, Eli behind her left shoulder.',[
+   B('Nora steers, eyes on the dark water. Eli hovers behind her.',5,['Nora','Eli'],['Medium','Eye level','Normal','Ambient','Still'],'Rain on glass, engine hum'),
+   B('Eli opens his mouth, then closes it.',3,['Eli'],['Close-up','Eye level','Telephoto','Soft','Slow push in'],'Wiper blade',[],'He swallows and looks at the floor')]),
+  S_('Eli admits that he is the one who sold the ferry.','Nora has stopped turning the wheel. Eli faces her.',[
+   B('Eli takes a folded paper from his coat and holds it out.',4,['Eli'],['Medium close-up','Eye level','Normal','Ambient','Still'],'Paper unfolding',[['Eli','It was me. I signed it.','barely above the engine']]),
+   B('Nora keeps her eyes on the water. Her hands go still on the wheel.',5,['Nora'],['Close-up','Eye level','Telephoto','Ambient','Slow push in'],'The hum drops',[['Nora','I know. You left the pen on the chart.','flat, almost kind']])],{join:'continue',subtext:'She has already forgiven him and does not want to say so.',alt:'Eli starts to confess, but Nora says it first: she already knows he sold the ferry.'}),
+  S_('Nora steps back and gives Eli the wheel.','Eli steers. Nora stands beside him, watching the water.',[
+   B('Nora takes Eli\'s hand and sets it on the wheel.',4,['Nora','Eli'],['Close-up','High','Normal','Ambient','Still'],'Brass clicks'),
+   B('She steps back. Eli steers alone, shoulders squared.',5,['Eli','Nora'],['Medium','Eye level','Normal','Ambient','Slow pull out'],'Rain easing',[['Nora','Mind the shoal.','dry']])],{alt:'Without a word, Nora steps back and leaves the wheel to Eli.'})]},
+ {id:id(),name:'First light',location:'Mainland pier',time:'Dawn',setting:'A plain concrete pier under a pale sky. The sea is flat.',light:'Pale gold, low sun',mood:'Open, relieved',music:'Cello returns, higher',brief:'They tie up together. Nora leaves her cap on the wheel.',art:2,shots:[
+  S_('The Marigold glides in to the mainland pier at dawn.','The ferry is alongside, engine off.',[
+   B('The ferry slides toward the pier across flat gold water.',6,['Marigold'],['Extreme wide','High','Wide','Soft','Still'],'Engine cuts to silence')]),
+  S_('Nora hangs her cap on the wheel and walks away.','The cap hangs on the wheel in the sun. The wheelhouse is empty.',[
+   B('Nora hangs her cap on the brass wheel.',4,['Nora'],['Close-up','Eye level','Normal','Window','Still'],'Cloth on brass'),
+   B('Through the window, she and Eli walk up the pier together.',6,['Nora','Eli'],['Wide','Eye level','Normal','Window','Slow push in'],'Gulls, footsteps fading',[['Eli','You forgot your cap.','off, distant'],['Nora','No, I didn\'t.','smiling']])],{join:'continue'})]}]
+ const all=s.flatMap(x=>x.shots)
+ filmed.forEach(([i,n])=>{for(let k=0;k<n;k++)addTake(all[i]);all[i].pick=all[i].takes.at(-1).id})
+ return s}
+function addTake(sh){const t={id:id(),n:sh.takes.length+1,dur:len(sh),seed:sh.id*7+sh.takes.length*13,old:false};sh.takes.push(t);return t}
+const len=sh=>sh.beats.reduce((a,b)=>a+(+b.dur||0),0)
+const CAST=()=>[{id:id(),name:'Nora',type:'Character',look:'Woman in her late 60s, grey braid, navy wool coat, captain\'s cap.',voice:'Low, dry, unhurried',hue:210},{id:id(),name:'Eli',type:'Character',look:'Her grandson, early 20s, dark curls, yellow rain jacket.',voice:'Light, quick, cracks when nervous',hue:45},{id:id(),name:'Marigold',type:'Object',look:'Small steel ferry, white over faded orange, one deck, round wheelhouse window.',voice:'',hue:20}]
+const mk=(name,filmed,when)=>({id:id(),name,when,premise:'A ferry captain makes her last crossing. Her grandson has to tell her that he is the one who sold the boat.',length:'Standard',style:'Cinematic, live action, soft film grain, muted sea colours',aspect:'16:9',
+ arc:[['Opening','Nora arrives for the Marigold\'s last crossing.'],['Turn','Eli confesses he sold the ferry; Nora already knew.'],['Ending','She leaves him the wheel, and her cap.']],cast:CAST(),scenes:ferry(filmed),sel:null,view:'film',at:0})
+
+const S={tab:'boards',board:null,boards:[],libSel:null,libScroll:0,playing:false,topH:350,writing:new Set(),writeMsg:'',modal:null,menu:null,toast:null,gaps:false,tryOpen:true}
+function reset(){uid=100;S.boards=[mk('The Last Ferry',[[0,2],[1,1],[2,1],[3,1]],'Edited 10 minutes ago'),mk('Two Clocks',[[0,1]],'Edited yesterday')]
+ const b2=S.boards[1];b2.premise='Two clockmakers share one shop and have not spoken in a year.';b2.scenes=b2.scenes.slice(0,1);b2.scenes[0].name='The shop';b2.scenes[0].shots=b2.scenes[0].shots.slice(0,2);b2.scenes[0].art=1
+ S.boards.forEach(b=>b.sel={k:'shot',id:shots(b)[0].id});Object.assign(S,{tab:'library',board:null,playing:false,modal:null,menu:null,toast:null,libSel:null})}
+const cur=()=>S.boards.find(b=>b.id===S.board)
+const shots=(b=cur())=>b?b.scenes.flatMap(s=>s.shots):[]
+const num=sh=>shots().indexOf(sh)+1
+const sceneOf=(sh,b=cur())=>b.scenes.find(s=>s.shots.includes(sh))
+const selShot=()=>cur()?.sel?.k==='shot'?shots().find(s=>s.id===cur().sel.id):null
+const take=sh=>sh.takes.find(t=>t.id===sh.pick)||sh.takes.at(-1)||null
+const stat=sh=>sh.job?'busy':!sh.takes.length?'un':take(sh).old?'stale':'ok'
+const LABEL={ok:'Up to date',stale:'Out of date',un:'Not filmed',busy:'Filming'}
+const dur=sh=>stat(sh)==='un'||!take(sh)?Math.max(1,len(sh)):take(sh).dur
+
+/* ---------- picture: fake footage ---------- */
+function draw(c,scene,sh,t,seed=1){
+ const x=c.getContext('2d'),w=c.width,h=c.height,a=scene?.art??0,r=n=>{const v=Math.sin(seed*12.9+n*78.2)*43758.5;return v-Math.floor(v)}
+ const sky=[['#1b2a49','#d07a5a'],['#07130f','#12352b'],['#8fb3cf','#f6d9a0']][a],g=x.createLinearGradient(0,0,0,h);g.addColorStop(0,sky[0]);g.addColorStop(1,sky[1]);x.fillStyle=g;x.fillRect(0,0,w,h)
+ let total=sh?len(sh):1,acc=0,b=sh?.beats[0];if(sh)for(const q of sh.beats){b=q;if(t<acc+ +q.dur)break;acc+= +q.dur}
+ const z=b?[2.1,1.7,1.3,1,.8,.62,.4][SIZES.indexOf(b.cam.size)]:.7,p=t/(total||1)
+ if(a===1){x.fillStyle='#0b1f1a';x.fillRect(0,h*.72,w,h*.28);x.strokeStyle='#28594a';x.lineWidth=h*.02;x.strokeRect(w*.08,h*.1,w*.84,h*.5);x.strokeStyle='#8fc7b255';x.lineWidth=1;for(let i=0;i<46;i++){const X=r(i)*w,Y=((r(i+50)+t*.9)%1)*h*.58+h*.1;x.beginPath();x.moveTo(X,Y);x.lineTo(X-3,Y+h*.05);x.stroke()}}
+ else{x.fillStyle=a?'#c9a869':'#16233d';x.fillRect(0,h*.62,w,h*.38);x.strokeStyle=a?'#fff6':'#8aa6d633';for(let i=0;i<9;i++){const Y=h*(.66+i*.04);x.beginPath();x.moveTo(0,Y);for(let X=0;X<=w;X+=w/14)x.lineTo(X,Y+Math.sin(X/w*20+t*1.6+i)*h*.006);x.stroke()}
+  if(a===2){x.fillStyle='#fff3c9';x.beginPath();x.arc(w*.74,h*.5,h*.09,0,7);x.fill()}
+  const bx=w*(.52+(b?.cast.includes('Marigold')?-p*.14:0)+r(3)*.06),by=h*.6;x.fillStyle='#e8e4da';x.fillRect(bx,by-h*.17,w*.2,h*.11);x.fillStyle='#c5683a';x.beginPath();x.moveTo(bx-w*.05,by-h*.06);x.lineTo(bx+w*.3,by-h*.06);x.lineTo(bx+w*.25,by+h*.05);x.lineTo(bx,by+h*.05);x.fill();x.fillStyle='#ffd98a';for(let i=0;i<4;i++)x.fillRect(bx+w*(.015+i*.045),by-h*.14,w*.022,h*.035)}
+ const people=(b?.cast||[]).filter(n=>n!=='Marigold');people.forEach((n,i)=>{const nora=n==='Nora',px=w*(people.length>1?(i?.66:.36):.38+r(1)*.12)+Math.sin(t*1.3+i)*w*.004+(b.cam.move==='Tracking'?p*w*.12:0),s=h*.3*z,py=h*(z<.8?.62:.6);x.fillStyle=nora?'#243a5e':'#e2b13c';x.beginPath();x.ellipse(px,py+s*1.15,s*.62,s*.95,0,0,7);x.fill();x.fillStyle=nora?'#d9a987':'#a86f4b';x.beginPath();x.arc(px,py,s*.32,0,7);x.fill();x.fillStyle=nora?'#c7ccd4':'#2a1a12';x.beginPath();x.arc(px,py-s*.06,s*.34,Math.PI,0);x.fill();if(nora){x.fillStyle='#142440';x.fillRect(px-s*.36,py-s*.26,s*.72,s*.12)}})
+}
+function card(c,sh,n){const x=c.getContext('2d'),w=c.width,h=c.height;x.fillStyle='#111827';x.fillRect(0,0,w,h);x.fillStyle='#94a3b8';x.font=`600 ${h*.06}px sans-serif`;x.fillText(`Shot ${n}: not filmed yet`,w*.08,h*.35);x.fillStyle='#f1f5f9';x.font=`${h*.065}px sans-serif`;let line='',y=h*.48;for(const wd of sh.what.split(' ')){if(x.measureText(line+wd).width>w*.84){x.fillText(line,w*.08,y);line='';y+=h*.09}line+=wd+' '}x.fillText(line,w*.08,y)}
+function paint(){ $$('canvas[data-shot]').forEach(c=>{for(const b of S.boards)for(const s of b.scenes)for(const sh of s.shots)if(sh.id==c.dataset.shot)draw(c,s,sh,+c.dataset.t||.6,+c.dataset.seed||sh.id)});$$('canvas[data-art]').forEach(c=>draw(c,{art:+c.dataset.art},c.dataset.who?{beats:[{dur:1,cast:[c.dataset.who],cam:{size:c.dataset.who==='Marigold'?'Wide':'Medium',move:''}}]}:null,1,+c.dataset.seed||1))}
+const thumb=(sh,w=208,h=117,t=.6)=>`<canvas width="${w}" height="${h}" data-shot="${sh.id}" data-t="${t}" data-seed="${take(sh)?.seed||sh.id}"></canvas>`
+
+/* ---------- views ---------- */
+function render(){
+ const b=cur(),e=$('.edit'),l=$('.list'),es=e?.scrollTop,ls=l?.scrollTop,ek=e?.dataset.k
+ $('#app').innerHTML=top_()+(S.tab==='library'?library():!b?boards():boardBar(b)+(b.view==='story'?story(b):film(b)))
+ layer();sizes();paint();const n=$('.edit');if(n&&n.dataset.k===ek)n.scrollTop=es||0;if($('.list'))$('.list').scrollTop=ls||0
+ if($('.grid'))$('.grid').scrollTop=S.libScroll;if($('.tl')){timeline();frame()}
+}
+function top_(){const b=cur();return `<header class="top"><span class="brand">Metascan</span><nav class="tabs"><button class="tab ${S.tab==='library'?'on':''}" data-a="lib">Library</button><button class="tab ${S.tab==='boards'?'on':''}" data-a="boards">Storyboards</button></nav>
+ ${S.tab==='boards'&&b?`<div class="crumb"><button class="quiet" data-a="all">All storyboards</button><span class="muted">/</span><button class="quiet name" data-a="switch" title="Switch storyboard" style="color:var(--text-color)">${esc(b.name)} ▾</button></div>`:''}<span class="grow"></span><span id="act" class="activity">${act()}</span></header>`}
+function act(){const all=S.boards.flatMap(b=>shots(b)),run=all.find(s=>s.job?.p>=0),q=all.filter(s=>s.job).length;if(run){const o=S.boards.find(b=>shots(b).includes(run));return `<i class="pulse"></i>Filming shot ${shots(o).indexOf(run)+1}${S.tab==='library'?' of '+esc(o.name):''}, ${q-1} waiting <button class="quiet" data-a="stop">Stop</button>`}if(S.writeMsg)return `<i class="pulse"></i>${esc(S.writeMsg)}`;return ''}
+function library(){const items=[];for(let i=0;i<48;i++){const f=shots(S.boards[0]).filter(s=>s.takes.length);if(i%7===2&&f[(i-2)/7])items.push({sh:f[(i-2)/7]});else items.push({art:i%3,seed:i+1,who:i%4===1?'Nora':i%4===3?'Eli':'Marigold'})}
+ const s=items[S.libSel];return `<div class="lib"><aside><h4>Folders</h4><button class="fold on">All media</button><button class="fold">Favourites</button><button class="fold">Storyboard: The Last Ferry</button><h4>Filters</h4><button class="fold">Images</button><button class="fold">Videos</button></aside>
+ <div class="grid">${items.map((m,i)=>`<button class="cell ${S.libSel===i?'on':''}" data-a="pick" data-i="${i}" data-shotid="${m.sh?.id||''}" aria-label="${m.sh?'Storyboard clip':'Image'} ${i+1}">${m.sh?thumb(m.sh,300,188):`<canvas width="300" height="188" data-art="${m.art}" data-seed="${m.seed}" data-who="${m.who}"></canvas>`}${m.sh?'<span>▶ Storyboard clip</span>':''}</button>`).join('')}</div>
+ <aside class="right">${s?`<h4>${s.sh?'Clip':'Image'}</h4>${s.sh?`<p>From <b>The Last Ferry</b>, shot ${shots(S.boards[0]).indexOf(s.sh)+1}</p><p class="muted" style="margin:6px 0 12px;line-height:1.45">${esc(s.sh.what)}</p><button class="btn primary" data-a="open" data-b="${S.boards[0].id}" data-s="${s.sh.id}">Open in storyboard</button>`:'<p class="muted">Sample picture</p>'}`:'<p class="muted" style="line-height:1.5">Select a picture or clip. Clips made by a storyboard link back to their shot.</p>'}</aside></div>`}
+function boards(){return `<div class="boards"><div><div class="row"><h2 class="grow" style="font-size:20px">Storyboards</h2><button class="btn primary" data-a="new">New storyboard</button></div><div class="cards">${S.boards.map(b=>{const a=shots(b),f=a.filter(s=>s.takes.length).length,o=a.filter(s=>stat(s)==='stale').length;return `<button class="card" data-a="open" data-b="${b.id}">${a[0]?thumb(a[0],600,300,4):'<canvas width="600" height="300" data-art="0"></canvas>'}<div class="in"><b>${esc(b.name)}</b><div class="bar"><i style="width:${a.length?f/a.length*100:0}%"></i></div><div class="muted">${a.length?`${f} of ${a.length} shots filmed${o?`, ${o} out of date`:''}`:'No story yet'}</div><div class="muted" style="margin-top:3px">${b.when}</div></div></button>`}).join('')}</div></div></div>`}
+function todo(){return shots().filter(s=>!s.job&&stat(s)!=='ok')}
+function boardBar(b){const n=todo().length,a=shots();return `<div class="bbar"><div class="seg" role="tablist"><button class="${b.view==='story'?'on':''}" data-a="view" data-v="story">Story</button><button class="${b.view==='film'?'on':''}" data-a="view" data-v="film" ${a.length?'':'disabled'}>Film</button></div><span class="muted" id="sum">${sum()}</span><span class="grow"></span>
+ <button class="btn" data-a="export" ${a.some(s=>s.takes.length)?'':'disabled'}>Export film</button><button class="btn primary" id="upd" data-a="update" ${n?'':'disabled'}>${updLabel(n)}</button><button class="btn" data-a="more" aria-label="More">⋯</button></div>`}
+const updLabel=n=>n?`Update film (${pl(n,'clip')})`:'Film is up to date'
+function sum(){const a=shots();if(!a.length)return '';const c=k=>a.filter(s=>stat(s)===k).length;return [c('ok')&&c('ok')+' up to date',c('stale')&&c('stale')+' out of date',c('un')&&c('un')+' not filmed',c('busy')&&c('busy')+' filming'].filter(Boolean).join(', ')}
+function listHtml(b){return b.scenes.map((s,i)=>`<div class="sc"><div class="sch ${b.sel?.k==='scene'&&b.sel.id===s.id?'on':''}" draggable="true" data-drag="scene" data-id="${s.id}"><button class="t" data-a="selscene" data-id="${s.id}">${i+1}. ${esc(s.name)}<small>${esc(s.location)}, ${esc(s.time.toLowerCase())}</small></button></div>
+ ${s.shots.map(sh=>`<div class="sh ${b.sel?.id===sh.id?'on':''} ${sh.flash?'flash':''}" draggable="true" data-drag="shot" data-a="selshot" data-id="${sh.id}" tabindex="0" role="button"><span class="n">${num(sh)}</span><span class="dot ${stat(sh)}" title="${LABEL[stat(sh)]}"></span><span class="x">${S.writing.has(sh.id)?'<span class="busytext">Rewriting to follow your change…</span>':esc(sh.what)}</span><button class="quiet del" data-a="delshot" data-id="${sh.id}" aria-label="Delete shot ${num(sh)}" title="Delete shot">×</button></div>`).join('')}
+ <button class="quiet" data-a="addshot" data-id="${s.id}">+ Shot</button></div>`).join('')+`<button class="quiet" data-a="addscene">+ Scene</button>`}
+function film(b){return `<div class="film"><div class="list">${listHtml(b)}</div><div class="right"><div class="panel"><div class="stage"><div class="mon"><canvas width="960" height="540" id="mon"></canvas><span class="tag" id="mtag"></span></div><div class="takes" id="takes">${takes()}</div></div>
+ <div class="trans"><button class="play" data-a="play" id="playb" aria-label="Play film" title="Play or pause (Space)">${S.playing?'❚❚':'▶'}</button><span class="time" id="time"></span><span class="grow"></span><label class="row muted"><input type="checkbox" data-c="gaps" ${S.gaps?'checked':''}> Show unfilmed shots as cards</label></div><div class="tl" id="tl"></div></div>
+ <div class="split" id="split" role="separator" aria-label="Resize" title="Drag to resize"></div><div class="edit" data-k="${b.sel?.id}">${editor(b)}</div></div></div>`}
+function takes(){const sh=selShot();if(!sh)return '<p class="muted">Select a shot to see its takes.</p>';const s=stat(sh),n=num(sh)
+ const why={ok:'This clip matches the story.',un:'The script is ready.',busy:sh.job?.p>=0?`Filming, ${Math.round(sh.job.p)}%`:'Waiting for its turn.',stale:sh.reasons.at(-1)||'This take was made from an older version of the shot.'}[s]
+ return `<div class="state"><span class="dot ${s}"></span><div><b>Shot ${n}: ${LABEL[s].toLowerCase()}</b><div class="muted">${esc(why)}</div></div></div>
+ <div class="row" style="flex-wrap:wrap"><button class="btn small" data-a="filmone" ${sh.job?'disabled':''}>${s==='un'?'Film this shot':'New take'}</button>${s==='stale'?'<button class="btn small" data-a="keepclip" title="Stop marking this clip as out of date">Keep this clip anyway</button>':''}</div>
+ ${sh.takes.length?`<div class="tks">${sh.takes.map(t=>`<button class="tk ${t===take(sh)?'on':''}" data-a="take" data-id="${t.id}" title="Use take ${t.n}"><canvas width="208" height="117" data-shot="${sh.id}" data-seed="${t.seed}" data-t="1"></canvas><span>Take ${t.n}${t===take(sh)?', in film':''}${t.old?' (older)':''}</span></button>`).join('')}</div>`:''}`}
+const opt=(l,v)=>l.map(o=>`<option ${o===v?'selected':''}>${o}</option>`).join('')
+const area=(v,f,ph='')=>`<textarea rows="1" data-f="${f}" placeholder="${ph}">${esc(v)}</textarea>`
+function editor(b){
+ if(b.sel?.k==='scene'){const s=b.scenes.find(x=>x.id===b.sel.id);if(!s)return '';return `<div><h3>Scene ${b.scenes.indexOf(s)+1}</h3>
+ <div class="two"><label class="f"><span>Name</span><input type="text" data-f="scene.name" value="${esc(s.name)}"></label><label class="f"><span>Music for the whole scene</span><input type="text" data-f="scene.music" value="${esc(s.music)}" placeholder="Metascan chooses"></label></div>
+ <label class="f"><span>What this scene must do</span>${area(s.brief,'scene.brief')}</label>
+ <div class="cam"><label class="f"><span>Location</span><input type="text" data-f="scene.location" value="${esc(s.location)}"></label><label class="f"><span>Time of day</span><input type="text" data-f="scene.time" value="${esc(s.time)}"></label><label class="f"><span>Lighting</span><input type="text" data-f="scene.light" value="${esc(s.light)}"></label><label class="f"><span>Mood</span><input type="text" data-f="scene.mood" value="${esc(s.mood)}"></label></div>
+ <label class="f"><span>Setting</span>${area(s.setting,'scene.setting')}</label><p style="margin-top:14px"><button class="btn" data-a="delscene">Delete scene</button></p></div>`}
+ const sh=selShot();if(!sh)return '<p class="muted">Select a shot or a scene.</p>'
+ if(!sh.beats.length)return `<div><h3>Shot ${num(sh)}</h3><label class="f"><span>What happens</span>${area(sh.what,'shot.what','One or two sentences. Metascan writes the beats.')}</label></div>`
+ return `<div><div class="row"><h3 class="grow">Shot ${num(sh)} <span class="muted" style="font-weight:400">in ${esc(sceneOf(sh).name)}, ${len(sh)} seconds</span></h3>${sh.mine?'<button class="btn small" data-a="unmine" title="Your text is kept when the story around it changes. Click to let Metascan rewrite it.">🔒 Your text is kept</button>':''}<button class="btn small" data-a="rewrite">Rewrite…</button><button class="btn small" data-a="shotmore" aria-label="More shot actions">⋯</button></div>
+ <label class="f"><span>What happens</span>${area(sh.what,'shot.what')}</label>
+ <details ${sh.open?'open':''}><summary>Story details: ends with “${esc(sh.ends)}”</summary><label class="f"><span>How the shot ends (the next shot starts here)</span>${area(sh.ends,'shot.ends')}</label><label class="f"><span>What it means but does not show</span>${area(sh.subtext,'shot.subtext')}</label></details>
+ <div style="margin-top:14px">${sh.beats.map((q,i)=>beat(q,i,b)).join('')}</div><button class="quiet" data-a="addbeat">+ Beat</button></div>`}
+function beat(q,i,b){return `<div class="beat" data-beat="${q.id}"><span class="bn">${i+1}</span><div>${area(q.text,'beat.text','What we see')}
+ ${q.lines.map(l=>`<div class="ln" data-line="${l.id}"><select data-f="line.who" aria-label="Speaker">${opt([...b.cast.filter(c=>c.type==='Character').map(c=>c.name),'Other voice'],l.who)}</select>${area(l.text,'line.text','What they say')}<input class="how" type="text" data-f="line.how" value="${esc(l.how)}" placeholder="How they say it" aria-label="How they say it"><button class="quiet" data-a="delline" aria-label="Remove line">×</button></div>`).join('')}
+ <div class="chips">${b.cast.map(c=>`<button class="chip ${q.cast.includes(c.name)?'on':''}" data-a="cast" data-n="${esc(c.name)}" aria-pressed="${q.cast.includes(c.name)}">${esc(c.name)}</button>`).join('')}<button class="quiet" data-a="addline">+ Line</button></div>
+ <div class="camrow">${CAM.map(([k,n,l])=>`<label><span>${n}</span><select data-f="cam.${k}" ${(k==='far'||k==='fast')&&q.cam.move==='Still'?'disabled':''}><option value="">Not set</option>${opt(l,q.cam[k])}</select></label>`).join('')}</div>
+ <details data-cam ${q.open?'open':''}><summary>${esc(['Sound: '+(q.sound||'none'),q.acting&&'Acting: '+q.acting,q.cut&&'Hard cut'].filter(Boolean).join(' · '))}</summary><div class="two" style="gap:8px"><label class="f"><span>Sound</span><input type="text" data-f="beat.sound" value="${esc(q.sound)}"></label><label class="f"><span>Visible acting</span><input type="text" data-f="beat.acting" value="${esc(q.acting)}"></label></div><label class="row f"><input type="checkbox" data-f="beat.cut" ${q.cut?'checked':''}> Hard cut into this beat</label></details></div>
+ <div><div class="dur"><input type="number" min="1" max="14" step=".5" data-f="beat.dur" value="${q.dur}" aria-label="Seconds"><span class="muted">s</span></div><button class="quiet" data-a="delbeat" style="margin-top:4px">Delete</button></div></div>`}
+function story(b){const has=b.scenes.length;return `<div class="story"><div><section><h3>What is the story?</h3>${`<textarea rows="3" data-f="b.premise" placeholder="A few sentences. Who is it about, and what goes wrong?">${esc(b.premise)}</textarea>`}
+ <div class="cam"><label class="f"><span>Title</span><input type="text" data-f="b.name" value="${esc(b.name)}"></label><label class="f"><span>Length</span><select data-f="b.length">${opt(['Short','Standard','Extended'],b.length)}</select></label><label class="f"><span>Aspect ratio</span><select data-f="b.aspect">${opt(['16:9','2.39:1','9:16','1:1'],b.aspect)}</select></label></div>
+ <label class="f"><span>Look, used for every shot</span><input type="text" data-f="b.style" value="${esc(b.style)}" placeholder="Cinematic, live action"></label>
+ ${has?'':`<p style="margin-top:16px"><button class="btn primary" data-a="write" ${b.premise.trim()&&!S.writeMsg?'':'disabled'}>Write the story</button> <span class="muted" style="margin-left:8px">You can change everything afterwards.</span></p>`}</section>
+ ${has?`<section><h3>Story arc</h3><div class="arc">${b.arc.map(([k,v],i)=>`<b>${k}</b><input type="text" data-f="b.arc" data-i="${i}" value="${esc(v)}" aria-label="${k}">`).join('')}</div></section>
+ <section><div class="row"><h3 class="grow">Cast and objects</h3><button class="btn small" data-a="addcast">Add</button></div><div class="cast">${b.cast.map(c=>`<div class="person" data-cast="${c.id}"><canvas width="144" height="192" data-art="2" data-who="${c.name==='Nora'||c.name==='Eli'||c.name==='Marigold'?c.name:'Eli'}" title="Reference picture"></canvas><div class="grow"><b>${esc(c.name)}</b> <span class="muted">${c.type}</span><label class="f"><span>Looks like</span>${area(c.look,'cast.look')}</label>${c.type==='Character'?`<label class="f"><span>Sounds like</span><input type="text" data-f="cast.voice" value="${esc(c.voice)}"></label>`:''}</div></div>`).join('')}</div></section>`:''}
+ <div id="chg">${chg(b)}</div></div></div>`}
+const chg=b=>b.dirty&&b.scenes.length?`<div class="change"><span class="grow"><b>The story changed.</b> The scenes still follow the old version.</span><button class="btn" data-a="undochg">Undo my change</button><button class="btn primary" data-a="review">See what would change</button></div>`:''
+
+/* ---------- overlays ---------- */
+function layer(){let h=''
+ const m=S.modal
+ if(m){let body='';if(m.k==='update'){body=`<h3>Update film</h3><p class="muted" style="line-height:1.5;margin-bottom:10px">These clips are missing or no longer match the story. Existing takes are kept.</p>${m.list.map(s=>`<label class="it"><input type="checkbox" data-m="${s.id}" ${m.on.has(s.id)?'checked':''}><span class="grow"><b>Shot ${num(s)}</b> <span class="muted">${LABEL[stat(s)].toLowerCase()}</span><br>${esc(stat(s)==='stale'?s.reasons.at(-1)||'Made from an older version.':s.what)}</span></label>`).join('')}<div class="acts"><button class="btn" data-a="close">Cancel</button><button class="btn primary" data-a="go" ${m.on.size?'':'disabled'}>Film ${pl(m.on.size,'clip')}</button></div>`}
+ if(m.k==='review'){body=`<h3>What would change</h3><p class="muted" style="line-height:1.5;margin-bottom:10px">Untick a scene to leave it as it is. Text you wrote and all takes are kept.</p>${cur().scenes.map(s=>{const f=s.shots.filter(x=>x.takes.length&&!x.mine).length,mine=s.shots.filter(x=>x.mine).length;return `<label class="it"><input type="checkbox" data-m="${s.id}" ${m.on.has(s.id)?'checked':''}><span><b>${esc(s.name)}</b><br><span class="muted">${pl(s.shots.length-mine,'shot')} rewritten${mine?`, ${mine} kept because you wrote it`:''}${f?`. ${pl(f,'clip')} will be out of date`:''}</span></span></label>`}).join('')}<div class="acts"><button class="btn" data-a="close">Cancel</button><button class="btn primary" data-a="applystory" ${m.on.size?'':'disabled'}>Rewrite ${pl(m.on.size,'scene')}</button></div>`}
+ if(m.k==='rewrite')body=`<h3>Rewrite shot ${num(selShot())}</h3><label class="f"><span>What should be different? (optional)</span><textarea rows="3" id="hint" placeholder="Make Eli more nervous"></textarea></label><div class="cam" style="margin-top:12px"><label class="row"><input type="radio" name="rw" checked> Beats and dialogue</label><label class="row"><input type="radio" name="rw"> Dialogue only</label></div><div class="acts"><button class="btn" data-a="close">Cancel</button><button class="btn primary" data-a="dorewrite">Rewrite</button></div>`
+ if(m.k==='adv')body=`<h3>Advanced</h3><p class="muted">Set once. Most stories never need these.</p>${[['Video workflow','MiniMax H3, continue preset'],['Video mode','Reference to video'],['Shot LoRAs','None'],['Base seed','1000'],['File name prefix','%m-%d-%y_'],['Output folder','Default']].map(([k,v])=>`<label class="f"><span>${k}</span><input type="text" value="${v}"></label>`).join('')}<label class="row f"><input type="checkbox" checked> Hide weak last frames where shots continue</label><div class="acts"><button class="btn primary" data-a="close">Done</button></div>`
+ if(m.k==='prompt'){const s=selShot();body=`<h3>Video prompt, shot ${num(s)}</h3><p class="muted" style="line-height:1.5">Written from the beats and kept in step with them. If you edit it here, it stops following the beats.</p><textarea rows="10" class="f" style="font-family:ui-monospace,Consolas,monospace;font-size:12px;overflow:auto">The target video is in a ${esc(cur().style.toLowerCase())} style.\n${s.beats.map((q,i)=>`\n[Beat ${i+1}] ${esc(q.text)} ${esc(q.cam.size)}, ${esc(q.cam.angle.toLowerCase())}, ${esc(q.cam.lens.toLowerCase())} lens. ${esc(q.cam.light)} light. ${esc([q.cam.move,q.cam.far,q.cam.fast].filter(Boolean).join(', ').toLowerCase())}. ${esc(q.sound)}.${q.lines.map(l=>` ${esc(l.who)} says: "${esc(l.text)}"`).join('')}`).join('')}</textarea><div class="acts"><button class="btn primary" data-a="close">Close</button></div>`}
+ h+=`<div class="ov" data-a="ov"><div class="dlg" role="dialog" aria-modal="true">${body}</div></div>`}
+ if(S.menu)h+=`<div class="menu" style="left:${S.menu.x}px;top:${S.menu.y}px">${S.menu.items.map(([t,a,d])=>`<button data-a="${a}" data-b="${d??''}">${esc(t)}</button>`).join('')}</div>`
+ if(S.toast)h+=`<div class="toast" role="status"><span>${esc(S.toast.t)}</span>${S.toast.b?`<button data-a="toastdo">${esc(S.toast.b)}</button>`:''}<button data-a="toastx" aria-label="Dismiss">×</button></div>`
+ h+=S.tryOpen?`<div class="try"><div class="row"><b class="grow">Prototype: things to try</b><button data-a="try">Hide</button></div><ol><li>In the library, open a storyboard clip in its shot, then go back.</li><li>Play the film. Click a clip in the timeline.</li><li>Edit “What happens” in shot 4 and watch later shots.</li><li>Click a circle between two clips to join or cut.</li><li>Press Update film.</li><li>On Story, change the premise.</li></ol><p style="margin-top:6px">Pictures and results are faked.</p><div style="margin-left:-10px;margin-top:4px"><button data-a="theme">Light/dark</button><button data-a="reset">Start over</button></div></div>`:`<button class="try" style="width:auto;text-decoration:none" data-a="try">Things to try</button>`
+ $('#layer').innerHTML=h}
+function toast(t,b,fn){S.toast={t,b,fn};layer();clearTimeout(toast.t);toast.t=setTimeout(()=>{S.toast=null;layer()},9000)}
+function menu(el,items){const r=el.getBoundingClientRect();S.menu={x:Math.min(r.left,innerWidth-240),y:r.bottom+4,items};layer()}
+
+/* ---------- timeline and playback ---------- */
+const plays=sh=>S.gaps||sh.takes.length
+function marks(){let t=0;return shots().map(sh=>{const d=dur(sh),o={sh,a:t,d};t+=d;return o})}
+const total=()=>marks().reduce((n,m)=>n+m.d,0)
+function timeline(){const el=$('#tl');if(!el)return;const b=cur(),W=el.clientWidth,T=total()||1,m=marks(),px=v=>v/T*W;let h='';b.scenes.forEach(s=>{const g=m.filter(x=>s.shots.includes(x.sh));if(g.length)h+=`<button class="scn" data-a="selscene" data-id="${s.id}" style="left:${px(g[0].a)}px;width:${px(g.reduce((n,x)=>n+x.d,0))-3}px">${esc(s.name)}</button>`})
+ m.forEach((x,i)=>{const s=stat(x.sh);h+=`<button class="blk ${s==='un'||!x.sh.takes.length?'un':''} ${b.sel?.id===x.sh.id?'on':''}" data-a="selshot" data-id="${x.sh.id}" style="left:${px(x.a)}px;width:${px(x.d)-3}px" title="Shot ${i+1}: ${LABEL[s]}" aria-label="Shot ${i+1}, ${LABEL[s]}">${x.sh.takes.length?thumb(x.sh,240,90,1):''}${s==='stale'?'<i class="fl stale"></i>':''}${s==='busy'?`<i class="fl busy"><i style="width:${Math.max(0,x.sh.job.p)}%"></i></i>`:''}<span class="n">${i+1}</span></button>`
+  if(i)h+=`<button class="jn ${x.sh.join==='continue'?'c':''}" data-a="join" data-id="${x.sh.id}" style="left:${px(x.a)-1.5}px" title="${x.sh.join==='continue'?`Shot ${i+1} continues from shot ${i}. Click for a cut.`:`Cut. Click to make shot ${i+1} continue from shot ${i}.`}" aria-label="Join between shots ${i} and ${i+1}">${x.sh.join==='continue'?'∞':'✂'}</button>`})
+ el.innerHTML=h+'<div class="rule" id="rule"></div><div class="ph" id="ph"></div>';paint();head()}
+function at(){const b=cur(),m=marks();return m.find(x=>b.at<x.a+x.d-1e-6)||m.at(-1)}
+function head(){const p=$('#ph');if(p)p.style.left=cur().at/(total()||1)*$('#tl').clientWidth+'px'}
+function frame(){const c=$('#mon'),m=at();if(!c||!m)return;const b=cur(),t=b.at-m.a;m.sh.takes.length?draw(c,sceneOf(m.sh),m.sh,t,take(m.sh).seed):card(c,m.sh,num(m.sh));const f=v=>`${Math.floor(v/60)}:${String(Math.floor(v%60)).padStart(2,'0')}`;$('#time').textContent=`${f(b.at)} / ${f(total())}`;$('#mtag').textContent=`Shot ${num(m.sh)}${stat(m.sh)==='stale'?' (out of date)':''}`;head()}
+let last=0;function tick(now){const d=Math.min(.1,(now-last)/1000);last=now;const b=cur();if(S.playing&&b&&S.tab==='boards'&&b.view==='film'){b.at+=d;const m=marks();let x=m.find(q=>b.at<q.a+q.d);if(x&&!plays(x.sh)){const n=m.find(q=>q.a>=x.a&&plays(q.sh));if(n)b.at=n.a;else x=null}if(!x){S.playing=false;const lastp=m.filter(q=>plays(q.sh)).at(-1);b.at=lastp?lastp.a+lastp.d-.01:0;syncSel();render()}else frame()}requestAnimationFrame(tick)}
+function syncSel(){const m=at();if(m)cur().sel={k:'shot',id:m.sh.id}}
+function play(){const b=cur();if(!S.playing){const m=marks().filter(x=>plays(x.sh));if(!m.length)return toast('No clip has been filmed yet.');const e=m.at(-1);if(b.at>=e.a+e.d-.05)b.at=0;S.playing=true;$('#playb').textContent='❚❚'}else{S.playing=false;syncSel();render()}}
+function select(sid,seek=true){const b=cur();S.playing=false;b.sel={k:'shot',id:sid};if(seek){const m=marks().find(x=>x.sh.id===sid);if(m)b.at=m.a}render()}
+function sizes(){const p=$('.panel');if(p){p.style.height=S.topH+'px';$('.stage').style.display=S.topH<220?'none':'flex'}$$('textarea').forEach(t=>{if(t.rows<8){t.style.height='auto';t.style.height=t.scrollHeight+2+'px'}})}
+/* refresh all but the editor, so typing keeps its focus */
+function soft(){const b=cur();$('#act')&&($('#act').innerHTML=act());if(!b||S.tab!=='boards')return;if($('#upd')){const n=todo().length;$('#sum').textContent=sum();$('#upd').textContent=updLabel(n);$('#upd').disabled=!n}if(b.view==='film'&&$('.list')){$('.list').innerHTML=listHtml(b);$('#takes').innerHTML=takes();timeline();frame()}}
+
+/* ---------- what follows an edit (simulated) ---------- */
+function outdate(sh,why,seen=new Set()){if(seen.has(sh))return;seen.add(sh);sh.takes.forEach(t=>t.old=true);if(sh.takes.length)sh.reasons.push(why);const a=shots(),n=a[a.indexOf(sh)+1];if(n&&n.join==='continue')outdate(n,`It continues from shot ${a.indexOf(sh)+1}, which changed.`,seen)}
+const wait=ms=>new Promise(r=>setTimeout(r,ms))
+async function follow(sh){const sc=sceneOf(sh),i=sc.shots.indexOf(sh),late=sc.shots.slice(i+1),open=late.filter(s=>!s.takes.length&&!s.mine&&s.alt),filmed=late.filter(s=>s.takes.length&&!s.mine);S.writeMsg='Updating the story after your edit';S.writing=new Set(open.map(s=>s.id));soft();await wait(1800)
+ const fresh=!sh.beats.length;if(fresh)sh.beats=[B(sh.what,5,['Nora'],['Medium','Eye level','Normal','Soft','Still'],'Room tone'),B('A pause. The moment lands.',3,['Nora'],['Close-up','Eye level','Normal','Soft','Slow push in'],'')]
+ const old=open.map(s=>[s,s.what]);open.forEach(s=>{s.what=s.alt;s.flash=true});S.writing.clear();S.writeMsg='';if(fresh)render();else soft();setTimeout(()=>open.forEach(s=>s.flash=false),2300)
+ if(open.length)toast(`${open.map(s=>'Shot '+num(s)).join(' and ')} ${open.length>1?'were':'was'} rewritten to follow your change.`,'Undo',()=>{old.forEach(([s,w])=>s.what=w);render()})
+ else if(filmed.length)toast(`Later shots are already filmed, so their text was kept.`,'Rewrite them too',()=>{filmed.forEach(s=>outdate(s,'The story before it changed.'));render()})}
+const timers={};function later(key,fn){clearTimeout(timers[key]);timers[key]=setTimeout(()=>{delete timers[key];fn()},1100)}
+function edited(sh,kind,why){later(sh.id+kind,()=>{outdate(sh,why);soft();if(kind==='plan')follow(sh)})}
+async function film_(list){list.forEach(s=>s.job={p:-1});S.modal=null;render();for(const s of list){if(!s.job)continue;for(let p=0;p<=100;p+=4){if(!s.job)break;s.job.p=p;const bar=$(`.blk[data-id="${s.id}"] .fl.busy i`);if(bar&&p){bar.style.width=p+'%';if(selShot()===s)$('#takes .state .muted').textContent=`Filming, ${p}%`}else soft();await wait(90)}if(!s.job)continue;s.job=null;const t=addTake(s);s.pick=t.id;s.reasons=[];soft()}if(list.length&&!shots().some(s=>s.job)&&list.some(s=>s.takes.length))toast('Filming finished.')}
+async function write(b){for(const m of ['Finding the story','Laying out the scenes','Breaking scenes into shots','Writing the beats','Writing the dialogue']){S.writeMsg=m;render();await wait(800)}S.writeMsg='';b.scenes=ferry([]);b.arc=S.boards[0].arc.map(a=>[...a]);b.cast=CAST();if(!b.name||b.name==='Untitled')b.name='New story';b.view='film';b.sel={k:'shot',id:b.scenes[0].shots[0].id};S.board===b.id&&render();toast('The story is ready. This prototype always writes the same sample.')}
+
+/* ---------- events ---------- */
+const A={
+ lib(){keep();S.playing=false;S.tab='library';render()},boards(){keep();S.tab='boards';render()},all(){S.playing=false;S.board=null;render()},
+ switch(el){menu(el,[...S.boards.filter(b=>b.id!==S.board).map(b=>[b.name,'open',b.id]),['New storyboard','new']])},
+ open(el){keep();S.menu=null;S.playing=false;S.tab='boards';S.board=+el.dataset.b;if(el.dataset.s){cur().view='film';select(+el.dataset.s)}else render()},
+ new(){const b=mk('Untitled',[],'Just now');Object.assign(b,{premise:'',scenes:[],view:'story'});S.boards.push(b);S.board=b.id;S.tab='boards';S.menu=null;render();$('[data-f="b.premise"]').focus()},
+ pick(el){keep();S.libSel=+el.dataset.i;render()},view(el){S.playing=false;cur().view=el.dataset.v;render()},write(){write(cur())},
+ selshot(el){select(+el.dataset.id)},selscene(el){S.playing=false;cur().sel={k:'scene',id:+el.dataset.id};const m=marks().find(x=>cur().scenes.find(s=>s.id===+el.dataset.id).shots.includes(x.sh));if(m)cur().at=m.a;render()},
+ delshot(el){const b=cur(),sh=shots().find(s=>s.id===+el.dataset.id),sc=sceneOf(sh),i=sc.shots.indexOf(sh),n=num(sh);sc.shots.splice(i,1);sh.job=null;const r=sc.shots[i]||shots()[0];b.sel=r?{k:'shot',id:r.id}:null;b.at=0;render();toast(`Shot ${n} deleted.`,'Undo',()=>{sc.shots.splice(i,0,sh);select(sh.id)})},
+ delscene(){const b=cur(),i=b.scenes.findIndex(s=>s.id===b.sel.id),s=b.scenes.splice(i,1)[0],r=shots()[0];b.sel=r?{k:'shot',id:r.id}:null;b.at=0;render();toast('Scene deleted.','Undo',()=>{b.scenes.splice(i,0,s);render()})},
+ addshot(el){const sc=cur().scenes.find(s=>s.id===+el.dataset.id),sh=S_('','',[]);sc.shots.push(sh);select(sh.id);$('[data-f="shot.what"]').focus()},
+ addscene(){const s={id:id(),name:'New scene',location:'Somewhere',time:'Day',setting:'',light:'',mood:'',music:'',brief:'',art:2,shots:[]};cur().scenes.push(s);cur().sel={k:'scene',id:s.id};render()},
+ play,stop(){S.boards.flatMap(b=>shots(b)).forEach(s=>s.job=null);render()},
+ take(el){const s=selShot();s.pick=+el.dataset.id;const a=shots(),n=a[a.indexOf(s)+1];if(n?.join==='continue'&&n.takes.length){n.takes.forEach(t=>t.old=true);n.reasons.push(`It continues from shot ${num(s)}, which now uses another take.`)}render()},
+ filmone(){film_([selShot()])},keepclip(){const s=selShot();take(s).old=false;s.reasons=[];render()},
+ join(el){const s=shots().find(x=>x.id===+el.dataset.id);s.join=s.join==='cut'?'continue':'cut';outdate(s,s.join==='cut'?'It now opens with a cut.':`It now continues from shot ${num(s)-1}.`);render()},
+ update(){S.modal={k:'update',list:todo(),on:new Set(todo().map(s=>s.id))};layer()},go(){film_(S.modal.list.filter(s=>S.modal.on.has(s.id)))},
+ close(){S.modal=null;layer()},ov(el,e){if(e.target===el){S.modal=null;layer()}},
+ more(el){menu(el,[['Import a script','soon'],['Advanced settings','adv'],['Delete storyboard','delboard']])},shotmore(el){menu(el,[['View video prompt','prompt'],['Shot LoRAs and seed','adv']])},
+ adv(){S.menu=null;S.modal={k:'adv'};layer()},prompt(){S.menu=null;S.modal={k:'prompt'};layer()},rewrite(){S.modal={k:'rewrite'};layer()},
+ async dorewrite(){const s=selShot();S.modal=null;S.writeMsg=`Rewriting shot ${num(s)}`;render();await wait(1600);S.writeMsg='';outdate(s,'You asked for a rewrite.');render();toast('Beats and dialogue rewritten. (Text is unchanged in this prototype.)')},
+ unmine(){selShot().mine=false;render()},
+ soon(){S.menu=null;toast('Not part of this prototype.')},export(){const g=shots().filter(s=>!s.takes.length).length;toast(g?`Would export the filmed shots and leave out ${pl(g,'unfilmed shot')}.`:'Would export the whole film as one video.')},
+ delboard(){const b=cur(),i=S.boards.indexOf(b);S.menu=null;if(i===0)return toast('The sample board stays in this prototype.');S.boards.splice(i,1);S.board=null;render();toast('Storyboard deleted.','Undo',()=>{S.boards.splice(i,0,b);render()})},
+ cast(el){const q=bt(el),n=el.dataset.n,i=q.cast.indexOf(n);i<0?q.cast.push(n):q.cast.splice(i,1);mine('You changed who is in it.');render()},
+ addline(el){bt(el).lines.push({id:id(),who:'Nora',text:'',how:''});render()},delline(el){const q=bt(el);q.lines=q.lines.filter(l=>l.id!=el.closest('.ln').dataset.line);mine('You removed a line.');render()},
+ addbeat(){selShot().beats.push(B('',3,[],['Medium','Eye level','Normal','Soft','Still'],''));mine('You added a beat.');render()},delbeat(el){const s=selShot();if(s.beats.length<2)return toast('A shot needs at least one beat.');s.beats=s.beats.filter(q=>q!==bt(el));mine('You removed a beat.');render()},
+ addcast(){cur().cast.push({id:id(),name:'New person',type:'Character',look:'',voice:'',hue:0});render()},
+ undochg(){const b=cur();Object.assign(b,b.dirty);b.arc=b.dirty.arc;b.dirty=null;render()},review(){S.modal={k:'review',on:new Set(cur().scenes.map(s=>s.id))};layer()},
+ async applystory(){const b=cur(),on=S.modal.on;S.modal=null;S.writeMsg='Rewriting the story';b.dirty=null;render();await wait(2200);S.writeMsg='';b.scenes.filter(s=>on.has(s.id)).forEach(s=>s.shots.forEach(sh=>{if(sh.mine)return;if(sh.alt)sh.what=sh.alt;outdate(sh,'The story changed.')}));b.view='film';render();toast(`Rewrote ${pl(on.size,'scene')}. Press Update film when you like the text.`)},
+ toastdo(){const f=S.toast?.fn;S.toast=null;layer();f?.()},toastx(){S.toast=null;layer()},try(){S.tryOpen=!S.tryOpen;layer()},theme(){const r=document.documentElement;r.dataset.theme=r.dataset.theme==='dark'?'light':'dark'},reset(){reset();render()}}
+function keep(){if($('.grid'))S.libScroll=$('.grid').scrollTop}
+const bt=el=>selShot().beats.find(q=>q.id==el.closest('.beat').dataset.beat)
+function mine(why){const s=selShot();s.mine=true;outdate(s,why)}
+document.addEventListener('click',e=>{const el=e.target.closest('[data-a]');if(S.menu&&!e.target.closest('.menu')){S.menu=null;layer();if(!el)return}if(el&&!el.disabled&&A[el.dataset.a])A[el.dataset.a](el,e)})
+document.addEventListener('change',e=>{const t=e.target;if(t.dataset.c==='gaps'){S.gaps=t.checked}if(t.dataset.m){const s=S.modal.on,k=+t.dataset.m;t.checked?s.add(k):s.delete(k);const y=$('.dlg').scrollTop;layer();$('.dlg').scrollTop=y}})
+document.addEventListener('toggle',e=>{const d=e.target;if(d.matches?.('[data-cam]')){const q=bt(d);if(q)q.open=d.open}else if(d.closest?.('.edit')&&selShot())selShot().open=d.open;if(d.open)sizes()},true)
+document.addEventListener('input',e=>{const t=e.target,f=t.dataset.f;if(!f)return;const b=cur(),[k,n]=f.split('.'),v=t.type==='checkbox'?t.checked:t.type==='number'?+t.value:t.value;if(t.tagName==='TEXTAREA')sizes()
+ if(k==='b'){if(!b.dirty&&n!=='name'&&b.scenes.length&&['premise','arc','length'].includes(n))b.dirty={premise:b.premise,length:b.length,arc:b.arc.map(a=>[...a])};if(n==='arc')b.arc[t.dataset.i][1]=v;else b[n]=v;if(n==='name')$('.crumb .name').textContent=v+' ▾';if(n==='style'&&b.scenes.length){later('style',()=>{shots(b).forEach(s=>outdate(s,'You changed the look of the film.'));soft()})}if(n==='premise'&&$('[data-a=write]'))$('[data-a=write]').disabled=!v.trim();if($('#chg'))$('#chg').innerHTML=chg(b);return}
+ if(k==='cast'){const c=b.cast.find(c=>c.id==t.closest('.person').dataset.cast);c[n]=v;later('c'+c.id,()=>{shots(b).filter(s=>s.beats.some(q=>q.cast.includes(c.name))).forEach(s=>outdate(s,`You changed ${c.name}.`));soft()});return}
+ if(k==='scene'){const s=b.scenes.find(s=>s.id===b.sel.id);s[n]=v;later('s'+s.id+n,()=>{if(n!=='name')s.shots.forEach(x=>outdate(x,`You changed the scene's ${({light:'lighting',time:'time of day',brief:'purpose'})[n]||n}.`));soft()});return}
+ const s=selShot(),had=s.mine;s.mine=true
+ if(k==='shot'){s[n]=v;if(v.trim())edited(s,n==='subtext'?'beat':'plan',n==='what'?'You changed what happens.':'You changed how it ends.')}
+ else{const q=bt(t);if(k==='beat')q[n]=v;if(k==='cam'){q.cam[n]=v;if(n==='move')$$('[data-f="cam.far"],[data-f="cam.fast"]',t.closest('.camrow')).forEach(x=>x.disabled=v==='Still')}if(k==='line')q.lines.find(l=>l.id==t.closest('.ln').dataset.line)[n]=v;edited(s,'beat',k==='line'?'You changed the dialogue.':k==='cam'?'You changed the camera.':n==='dur'?'You changed its length.':'You changed a beat.')}
+ if(!had&&s.beats.length){const h=$('.edit h3');if(h&&!$('[data-a=unmine]'))h.insertAdjacentHTML('afterend','<button class="btn small" data-a="unmine" title="Your text is kept when the story around it changes.">🔒 Your text is kept</button>')}})
+document.addEventListener('keydown',e=>{if(e.key==='Escape'){S.modal=S.menu=null;layer();return}const typing=/INPUT|TEXTAREA|SELECT/.test(e.target.tagName);if((e.key==='Enter')&&e.target.matches('.sh')){A.selshot(e.target);return}if(typing||S.modal||!$('#tl'))return;if(e.key===' '&&!(e.target.closest('button')&&!e.target.closest('.tl')&&e.target.id!=='playb')){e.preventDefault();play()}if(e.key==='ArrowRight'||e.key==='ArrowLeft'){const a=shots(),i=a.indexOf(at().sh)+(e.key==='ArrowRight'?1:-1);if(a[i])select(a[i].id)}})
+document.addEventListener('keyup',e=>{if(e.key===' '&&e.target.closest?.('.tl,#playb'))e.preventDefault()})
+/* splitter and scrubbing */
+let drag=null
+document.addEventListener('pointerdown',e=>{if(e.target.id==='split')drag={k:'s',y:e.clientY,h:S.topH};else if(e.target.id==='rule'){drag={k:'r'};S.playing=false;scrub(e)}if(drag)e.preventDefault()})
+document.addEventListener('pointermove',e=>{if(!drag)return;if(drag.k==='s'){S.topH=Math.max(136,Math.min(innerHeight-260,drag.h+e.clientY-drag.y));sizes();timeline()}else scrub(e)})
+document.addEventListener('pointerup',()=>{if(drag?.k==='r'){syncSel();render()}drag=null})
+function scrub(e){const r=$('#tl').getBoundingClientRect();cur().at=Math.max(0,Math.min(.999,(e.clientX-r.left)/r.width))*total();frame()}
+/* reorder shots and scenes */
+let dg=null
+document.addEventListener('dragstart',e=>{const d=e.target.closest?.('[data-drag]');if(d){dg={k:d.dataset.drag,id:+d.dataset.id};e.dataTransfer.setData('text/plain','x')}})
+document.addEventListener('dragover',e=>{const d=e.target.closest?.('[data-drag]');$$('.drop').forEach(x=>x.classList.remove('drop'));if(dg&&d&&(d.dataset.drag===dg.k||dg.k==='shot')){e.preventDefault();d.classList.add('drop')}})
+document.addEventListener('drop',e=>{const d=e.target.closest?.('[data-drag]');if(!dg||!d)return;e.preventDefault();const b=cur(),to=+d.dataset.id;if(to===dg.id)return;if(dg.k==='scene'){if(d.dataset.drag!=='scene')return;const s=b.scenes.splice(b.scenes.findIndex(x=>x.id===dg.id),1)[0];b.scenes.splice(b.scenes.findIndex(x=>x.id===to),0,s)}else{const sh=shots().find(x=>x.id===dg.id),next=shots()[shots().indexOf(sh)+1];sceneOf(sh).shots.splice(sceneOf(sh).shots.indexOf(sh),1);if(d.dataset.drag==='scene')b.scenes.find(x=>x.id===to).shots.unshift(sh);else{const t=shots().find(x=>x.id===to),sc=sceneOf(t);sc.shots.splice(sc.shots.indexOf(t),0,sh)}if(sh.join==='continue')outdate(sh,'It now follows a different shot.');if(next?.join==='continue')outdate(next,'It now follows a different shot.')}dg=null;render()})
+document.addEventListener('dragend',()=>{dg=null;$$('.drop').forEach(x=>x.classList.remove('drop'))})
+addEventListener('resize',()=>{sizes();timeline()})
+if(matchMedia('(prefers-color-scheme:dark)').matches)document.documentElement.dataset.theme='dark'
+reset();render();requestAnimationFrame(t=>{last=t;tick(t)})
+</script>
+</body>
+</html>

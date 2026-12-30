@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from metascan.core import storyboard_plan as plan
 from metascan.core import storyboard_story as story
@@ -150,10 +150,26 @@ class StoryRewriter:
         # A board built by hand may have no outline, which beats are written from.
         if free and tree.get("outline") and (pending.panels or pending.scenes):
             units = self._units(tree, pending.panels, pending.scenes)
-            if units:
-                await self.rewrite(storyboard_id, units)
+            unwritten = [
+                p["id"]
+                for s in tree["scenes"]
+                if not s.get("template_id")
+                for p in s["panels"]
+                if p["id"] in pending.panels and self._unwritten(p)
+            ]
+            if units or unwritten:
+                await self.rewrite(storyboard_id, units, unwritten=unwritten)
                 return
         await self.refresh_prompts(storyboard_id, allow_model=free)
+
+    @staticmethod
+    def _unwritten(panel: Dict[str, Any]) -> bool:
+        """A shot the user gave a text, and nothing else yet."""
+        return bool(
+            (panel.get("action") or "").strip()
+            and not panel["beats"]
+            and not panel.get("video_prompt_locked")
+        )
 
     @staticmethod
     def _units(tree: Dict[str, Any], panels: Set[int], scenes: Set[int]) -> List[Unit]:
@@ -219,9 +235,11 @@ class StoryRewriter:
         *,
         include_rendered: bool = False,
         scenes_after: bool = False,
+        unwritten: Sequence[int] = (),
     ) -> Dict[str, Any]:
         """Plan the units again, then beats, lines and prompts of what changed.
-        ``scenes_after``: the units are whole scenes that follow a changed one."""
+        ``scenes_after``: the units are whole scenes that follow a changed one.
+        ``unwritten``: new shots, which get their first beats and lines."""
         runner = self._runner
         run = runner._begin_run(storyboard_id, "rewrite")
         run.careful = True
@@ -252,6 +270,7 @@ class StoryRewriter:
                             scenes_after,
                             result,
                         )
+                    rebeat += await self._still_unwritten(storyboard_id, unwritten)
                     if rebeat:
                         for stage in ("beats", "dialogue"):
                             _, warnings, _ = await runner._run_stage(
@@ -282,6 +301,19 @@ class StoryRewriter:
             runner._end_run(run)
         await self.refresh_prompts(storyboard_id, allow_model=True)
         return result
+
+    async def _still_unwritten(
+        self, storyboard_id: int, panel_ids: Sequence[int]
+    ) -> List[int]:
+        if not panel_ids:
+            return []
+        tree = await asyncio.to_thread(self._db.get_storyboard_tree, storyboard_id)
+        return [
+            p["id"]
+            for s in (tree or {}).get("scenes") or []
+            for p in s["panels"]
+            if p["id"] in panel_ids and self._unwritten(p)
+        ]
 
     async def _replan(
         self,

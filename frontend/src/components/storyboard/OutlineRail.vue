@@ -49,7 +49,7 @@
                 <span v-if="p.is_turn === 1" class="or-turn" title="Story turn">★</span>
                 <span v-if="p.plan_locked === 1" title="Kept as written by a rewrite">🔒</span>
                 <span v-if="staleTitle(p)" class="or-stale" :title="staleTitle(p)">↻</span>
-                {{ store.shotNumbers.get(p.id) }}. {{ p.action }}
+                {{ store.shotNumbers.get(p.id) }}. {{ p.action || 'New shot' }}
               </span>
               <span class="or-shot-line2">
                 {{ p.beats.length }} beats · {{ shotSecs(p).toFixed(1) }}s
@@ -142,7 +142,8 @@ async function selectShot(scene: Scene, p: Panel): Promise<void> {
 }
 
 async function addShot(scene: Scene): Promise<void> {
-  await store.addPanel(scene.id, 'new shot')
+  // Empty: beats are written from the text once there is one.
+  await store.addPanel(scene.id, '')
   const panels = store.tree?.scenes.find((s) => s.id === scene.id)?.panels ?? []
   const last = panels[panels.length - 1]
   if (last) await selectShot(scene, last)

@@ -41,10 +41,12 @@ from metascan.core.database_sqlite import infer_subject_type
 from metascan.core import h3_compiler as h3
 from metascan.core import shot_templates as templates
 from metascan.core import storyboard_dialogue as talk
+from metascan.core import storyboard_film as film
 from metascan.core import storyboard_plan as plan
 from metascan.core import storyboard_story as story
 from metascan.core import storyboard_wording as wording
 from metascan.core.storyboard_rewrite import StoryRewriter
+from metascan.core.storyboard_update import FilmUpdater
 from metascan.core.storyboard_brief import (
     beat_seed,
     bucket_dims,
@@ -279,6 +281,7 @@ class StoryboardRunner:
         # Whether a run nobody asked for may start (not while paused or stopped).
         self.may_start_alone: Callable[[], bool] = lambda: True
         self.rewriter = StoryRewriter(self)
+        self.updater = FilmUpdater(self)
 
     def note_edit(
         self,
@@ -316,6 +319,7 @@ class StoryboardRunner:
             if storyboard_id is None or r.storyboard_id == storyboard_id:
                 r.cancelled = True
                 hit += 1
+        hit += self.updater.cancel(storyboard_id)
         # A continued shot must not follow a clip that is being stopped.
         for chain in self._chains:
             if storyboard_id is None or chain.storyboard_id == storyboard_id:
@@ -2427,31 +2431,10 @@ class StoryboardRunner:
 
     # ---- generate video --------------------------------------------------
 
-    async def generate_video(
-        self,
-        storyboard_id: int,
-        panel_ids: Optional[List[int]] = None,
-        only_failed: bool = False,
-        confirm: bool = False,
-    ) -> Dict[str, Any]:
-        """Submit ``ref2v`` (H3/MiniMax) jobs for a storyboard's panels.
-
-        Returns ``{"jobs": [job_id, ...], "skipped": [{"panel_id",
-        "error"}, ...]}``. Everything statically checkable (missing
-        prompt/preset/ref-audio-slot arithmetic/anchor prerequisites) is
-        validated upfront -- spec §8/§9 half-run avoidance -- and raised as
-        ONE ``StoryboardError`` listing every failing panel. The only
-        runtime-only failures (frame extraction, upload I/O) happen inside
-        the submit loop and skip just that panel instead of aborting the
-        whole run, since the upfront gate already caught everything else.
-
-        A prompt that is out of date is compiled again first. One the user wrote
-        is never replaced: rendering it needs ``confirm``
-        (``ConfirmRequiredError``), after which it counts as up to date.
-        """
-        tree = await asyncio.to_thread(self.db.get_storyboard_tree, storyboard_id)
-        if tree is None:
-            raise StoryboardError(f"no storyboard with id {storyboard_id}")
+    async def _video_bindings(self, tree: Dict[str, Any]) -> Bindings:
+        """The nodes of the board's video workflow; raises when none of its shots
+        can be rendered."""
+        storyboard_id = tree["id"]
         if tree.get("video_target") != "minimax":
             raise StoryboardError(
                 f"storyboard {storyboard_id} has video_target "
@@ -2486,7 +2469,113 @@ class StoryboardRunner:
                     f"{tagged!r} but the storyboard uses {expected!r}; pick "
                     "a matching preset in Settings"
                 )
-        bindings = resolve_bindings(json.loads(preset["workflow_json"]), "ref2v")
+        return resolve_bindings(json.loads(preset["workflow_json"]), "ref2v")
+
+    def _shot_problems(
+        self,
+        tree: Dict[str, Any],
+        scene: Dict[str, Any],
+        panel: Dict[str, Any],
+        before: Optional[Dict[str, Any]],
+        bindings: Bindings,
+        target_ids: Set[int],
+    ) -> List[str]:
+        """Why a shot cannot be rendered, its prompt aside ([] when it can).
+        ``before``: the shot before it on the board. ``target_ids``: the shots
+        rendered in the same run."""
+        out: List[str] = []
+        video_preset_id = tree["video_preset_id"]
+        mode = tree.get("video_mode") or "ref2va"
+        picture_slots = [bindings.ref_image, bindings.ref_image_2, bindings.ref_image_3]
+        ref_slots = sum(b is not None for b in picture_slots)
+        audio_slots = sum(b is not None for b in (bindings.audio, bindings.audio_2))
+        if panel.get("video_loras") and bindings.lora_stack is None:
+            out.append(
+                f"{len(panel['video_loras'])} video lora(s) but preset "
+                f"{video_preset_id} has no MS_LORA_STACK node"
+            )
+        subjects = self._panel_subjects(tree, panel)
+        refplan = h3.assign_reference_labels(subjects, scene)
+        if len(refplan.picture_labels) > ref_slots:
+            out.append(
+                f"{len(refplan.picture_labels)} reference picture(s) but preset "
+                f"{video_preset_id} provides {ref_slots} ref-image slot(s)"
+            )
+        speakers = h3.assign_speakers(panel.get("beats") or [], subjects, refplan)
+        active_audio = h3.active_audio_refs(refplan, speakers, subjects)
+        if len(active_audio) > audio_slots:
+            out.append(
+                f"{len(active_audio)} active audio reference(s) but preset "
+                f"{video_preset_id} provides {audio_slots} audio slot(s)"
+            )
+        out.extend(
+            f"voice reference for {audio_label} ({voice_path}) does not exist on disk"
+            for voice_path, audio_label in active_audio
+            if not Path(to_native_path(voice_path)).exists()
+        )
+
+        previous = joins.board_join(tree, scene, panel).previous
+        if previous is not None:
+            return out + self._continue_problems(
+                panel, previous, bindings, mode, target_ids
+            )
+
+        anchor = panel.get("video_anchor")
+        if mode in ("i2va", "fl2va") and not anchor:
+            out.append(f"video_mode {mode!r} requires a video_anchor")
+        if (anchor or mode in ("i2va", "fl2va")) and bindings.first_frame is None:
+            out.append("anchor set but the video preset has no MS_FIRST_FRAME node")
+        if anchor == "keeper":
+            image = _first_beat_keeper(panel)
+            if image is None:
+                out.append(
+                    "video_anchor 'keeper' requires the shot's first beat to have a "
+                    "selected keeper image"
+                )
+            elif _is_video_file(image["file_path"]):
+                out.append(
+                    "video_anchor 'keeper' requires the shot's first beat's selected "
+                    "image to be a still, not a video"
+                )
+        elif anchor == "prev_last":
+            if before is None:
+                out.append("video_anchor 'prev_last' requires a previous panel")
+            elif joins.chosen_take(before) is None:
+                out.append(
+                    "video_anchor 'prev_last' requires the previous shot to have a "
+                    "rendered take"
+                )
+        return out
+
+    async def generate_video(
+        self,
+        storyboard_id: int,
+        panel_ids: Optional[List[int]] = None,
+        only_failed: bool = False,
+        confirm: bool = False,
+        replace_pick: bool = False,
+    ) -> Dict[str, Any]:
+        """Submit ``ref2v`` (H3/MiniMax) jobs for a storyboard's panels.
+
+        Returns ``{"jobs": [job_id, ...], "skipped": [{"panel_id",
+        "error"}, ...]}``. Everything statically checkable (missing
+        prompt/preset/ref-audio-slot arithmetic/anchor prerequisites) is
+        validated upfront -- spec §8/§9 half-run avoidance -- and raised as
+        ONE ``StoryboardError`` listing every failing panel. The only
+        runtime-only failures (frame extraction, upload I/O) happen inside
+        the submit loop and skip just that panel instead of aborting the
+        whole run, since the upfront gate already caught everything else.
+
+        A prompt that is out of date is compiled again first. One the user wrote
+        is never replaced: rendering it needs ``confirm``
+        (``ConfirmRequiredError``), after which it counts as up to date.
+
+        ``replace_pick``: the new takes replace the ones the user picked.
+        """
+        tree = await asyncio.to_thread(self.db.get_storyboard_tree, storyboard_id)
+        if tree is None:
+            raise StoryboardError(f"no storyboard with id {storyboard_id}")
+        bindings = await self._video_bindings(tree)
 
         # Full board order (scene sort_order, then panel sort_order) --
         # unfiltered by panel_ids/only_failed -- so a 'prev_last' anchor can
@@ -2525,21 +2614,6 @@ class StoryboardRunner:
         # Validate every target panel before submitting anything. ALL
         # failures are collected -- not just the first -- so a bad batch
         # fails loudly, naming every affected panel in one error.
-        mode = tree.get("video_mode") or "ref2va"
-        ref_slots = len(
-            [
-                b
-                for b in (
-                    bindings.ref_image,
-                    bindings.ref_image_2,
-                    bindings.ref_image_3,
-                )
-                if b is not None
-            ]
-        )
-        audio_slots = len(
-            [b for b in (bindings.audio, bindings.audio_2) if b is not None]
-        )
         # (panel_id, reason) pairs -- identical reasons are grouped into
         # one line at raise time so a board-wide problem ("no compiled
         # video_prompt" x 17 panels) reads as one sentence, not a wall.
@@ -2551,53 +2625,9 @@ class StoryboardRunner:
             if not (panel.get("video_prompt") or "").strip():
                 issues.append((pid, "no compiled video_prompt — run Compile first"))
 
-            if panel.get("video_loras") and bindings.lora_stack is None:
-                issues.append(
-                    (
-                        pid,
-                        f"{len(panel['video_loras'])} video "
-                        f"lora(s) but preset {video_preset_id} has no "
-                        "MS_LORA_STACK node",
-                    )
-                )
-
-            subjects = self._panel_subjects(tree, panel)
-            refplan = h3.assign_reference_labels(subjects, scene)
-            if len(refplan.picture_labels) > ref_slots:
-                issues.append(
-                    (
-                        pid,
-                        f"{len(refplan.picture_labels)} reference "
-                        f"picture(s) but preset {video_preset_id} provides "
-                        f"{ref_slots} ref-image slot(s)",
-                    )
-                )
-            beats = panel.get("beats") or []
-            speakers = h3.assign_speakers(beats, subjects, refplan)
-            active_audio = h3.active_audio_refs(refplan, speakers, subjects)
-            if len(active_audio) > audio_slots:
-                issues.append(
-                    (
-                        pid,
-                        f"{len(active_audio)} active audio "
-                        f"reference(s) but preset {video_preset_id} provides "
-                        f"{audio_slots} audio slot(s)",
-                    )
-                )
-            for voice_path, audio_label in active_audio:
-                if not Path(to_native_path(voice_path)).exists():
-                    issues.append(
-                        (
-                            pid,
-                            f"voice reference for {audio_label} "
-                            f"({voice_path}) does not exist on disk",
-                        )
-                    )
-
             if pid in already_waiting:
                 issues.append((pid, "it is already waiting for the shot before it"))
                 continue
-            join = joins.board_join(tree, scene, panel)
             if self._must_compile(tree, scene, panel):
                 issues.append(
                     (
@@ -2606,66 +2636,18 @@ class StoryboardRunner:
                         "compile it again",
                     )
                 )
-            if join.previous is not None:
-                issues.extend(
-                    (pid, reason)
-                    for reason in self._continue_problems(
-                        panel, join.previous, bindings, mode, target_ids
-                    )
+            idx = panel_index[pid]
+            issues.extend(
+                (pid, reason)
+                for reason in self._shot_problems(
+                    tree,
+                    scene,
+                    panel,
+                    flat_panels[idx - 1][1] if idx else None,
+                    bindings,
+                    target_ids,
                 )
-                continue
-
-            anchor = panel.get("video_anchor")
-            if mode in ("i2va", "fl2va") and not anchor:
-                issues.append((pid, f"video_mode {mode!r} requires a video_anchor"))
-            if (anchor or mode in ("i2va", "fl2va")) and bindings.first_frame is None:
-                issues.append(
-                    (
-                        pid,
-                        "anchor set but the video preset has no " "MS_FIRST_FRAME node",
-                    )
-                )
-            if anchor == "keeper":
-                image = _first_beat_keeper(panel)
-                if image is None:
-                    issues.append(
-                        (
-                            pid,
-                            "video_anchor 'keeper' requires the "
-                            "shot's first beat to have a selected keeper image",
-                        )
-                    )
-                elif _is_video_file(image["file_path"]):
-                    issues.append(
-                        (
-                            pid,
-                            "video_anchor 'keeper' requires the "
-                            "shot's first beat's selected image to be a still, "
-                            "not a video",
-                        )
-                    )
-            elif anchor == "prev_last":
-                # idx == 0 (first panel on the board) and idx is None
-                # (shouldn't happen -- every target panel is in flat_panels)
-                # both correctly fall through to "no previous panel".
-                idx = panel_index.get(pid)
-                prev_panel = flat_panels[idx - 1][1] if idx else None
-                if prev_panel is None:
-                    issues.append(
-                        (
-                            pid,
-                            "video_anchor 'prev_last' requires a " "previous panel",
-                        )
-                    )
-                else:
-                    if joins.chosen_take(prev_panel) is None:
-                        issues.append(
-                            (
-                                pid,
-                                "video_anchor 'prev_last' requires the "
-                                "previous shot to have a rendered take",
-                            )
-                        )
+            )
 
         if issues:
             raise StoryboardError(_format_panel_issues(issues, tree))
@@ -2740,6 +2722,8 @@ class StoryboardRunner:
                     for _, p in members[1:]
                 )
                 continue
+            if replace_pick:
+                inputs["meta"] = {**(inputs.get("meta") or {}), "replace_pick": True}
             job_id = await self._submit_video(tree, scene, panel, bindings, inputs)
             jobs.append(job_id)
             if len(members) > 1:
@@ -2962,10 +2946,14 @@ class StoryboardRunner:
         width, height = bucket_dims(tree["aspect_ratio"], tree["target_model"])
         timing = joins.board_join(tree, scene, panel).timing
         timed = bindings.duration is not None
+        meta = inputs.get("meta") or {}
         inputs = {
             **inputs,
             "meta": {
-                **(inputs.get("meta") or {}),
+                **meta,
+                "made_from": film.made_from(
+                    tree, scene, panel, meta.get("continued_from_video_id")
+                ),
                 "tail_frames": timing.dropped if timed else 0,
             },
         }
@@ -3018,6 +3006,9 @@ class StoryboardRunner:
 
     def chains_running(self) -> bool:
         return bool(self._chains)
+
+    def film_updating(self, storyboard_id: int) -> bool:
+        return self.updater.updating(storyboard_id)
 
     def waiting_video_panels(self, storyboard_id: int) -> List[int]:
         """Shots that wait for the shot they continue from."""
@@ -3687,6 +3678,7 @@ class StoryboardRunner:
                     continued_from_video_id=meta.get("continued_from_video_id"),
                     geiru_drop=bool(meta.get("geiru_drop")),
                     tail_frames=meta.get("tail_frames"),
+                    made_from=meta.get("made_from"),
                 )
                 if first_id is None:
                     first_id = int(video_id)
@@ -3702,6 +3694,10 @@ class StoryboardRunner:
         if not inserted:
             return None
 
+        if meta.get("replace_pick"):
+            await asyncio.to_thread(
+                self.db.update_panel, panel_id, selected_video_id=None
+            )
         if folder_id is not None:
             await asyncio.to_thread(self.db.add_folder_items, folder_id, inserted)
             self._emit("folders", "folder_items_changed", {"folder_id": folder_id})
@@ -3720,6 +3716,7 @@ class StoryboardRunner:
     # ---- cancel ----------------------------------------------------------
 
     async def cancel(self, storyboard_id: int) -> int:
+        self.updater.cancel(storyboard_id)
         for chain in self._chains:
             if chain.storyboard_id == storyboard_id:
                 chain.cancelled = True

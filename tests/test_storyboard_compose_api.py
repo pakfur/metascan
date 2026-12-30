@@ -54,6 +54,9 @@ class StubRunner:
     def note_edit(self, storyboard_id, **steps):
         pass
 
+    def film_updating(self, storyboard_id):
+        return False
+
     def waiting_video_panels(self, storyboard_id):
         return []
 

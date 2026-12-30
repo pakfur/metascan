@@ -123,6 +123,9 @@ class FakeComfy:
     async def cancel(self, job_id):
         pass
 
+    async def free_memory(self):
+        pass
+
 
 @pytest.fixture
 def db(tmp_path):

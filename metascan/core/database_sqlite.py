@@ -2478,6 +2478,14 @@ class DatabaseManager:
                 "ending",
                 "ALTER TABLE panel_videos ADD COLUMN ending TEXT",
             )
+            # What the board said when the take was submitted (JSON,
+            # storyboard_film): tells whether the take still matches it.
+            _idempotent_add_column(
+                conn,
+                "panel_videos",
+                "made_from",
+                "ALTER TABLE panel_videos ADD COLUMN made_from TEXT",
+            )
             # When the panel's video_prompt was last compiled (UTC, SQLite
             # datetime('now') shape). The frontend flags "beats changed
             # since compile" when any beat's updated_at is newer.
@@ -5003,10 +5011,18 @@ class DatabaseManager:
         scene_id: int,
         *,
         action: str,
-        sort_order: int = 0,
+        sort_order: Optional[int] = None,
         duration_s: float = 12.0,
     ) -> int:
+        """``sort_order`` None: after the scene's other shots."""
         with self.lock, self._get_connection() as conn:
+            if sort_order is None:
+                row = conn.execute(
+                    "SELECT COALESCE(MAX(sort_order) + 1, 0) AS n FROM panels "
+                    "WHERE scene_id = ?",
+                    (scene_id,),
+                ).fetchone()
+                sort_order = int(row["n"])
             cur = conn.execute(
                 "INSERT INTO panels (scene_id, sort_order, action, duration_s) "
                 "VALUES (?, ?, ?, ?)",
@@ -6718,14 +6734,17 @@ class DatabaseManager:
         continued_from_video_id: Optional[int] = None,
         geiru_drop: bool = False,
         tail_frames: Optional[int] = None,
+        made_from: Optional[Mapping[str, Any]] = None,
     ) -> int:
+        import json as _json
+
         posix_path = to_posix_path(file_path)
         with self.lock, self._get_connection() as conn:
             cur = conn.execute(
                 "INSERT INTO panel_videos (panel_id, file_path, seed, "
                 "variant_index, prompt_used, preset_id, comfy_prompt_id, "
-                "latent_path, continued_from_video_id, geiru_drop, tail_frames) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "latent_path, continued_from_video_id, geiru_drop, tail_frames, "
+                "made_from) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     panel_id,
                     posix_path,
@@ -6738,6 +6757,7 @@ class DatabaseManager:
                     continued_from_video_id,
                     int(geiru_drop),
                     tail_frames,
+                    _json.dumps(made_from) if made_from else None,
                 ),
             )
             conn.commit()
@@ -6747,6 +6767,16 @@ class DatabaseManager:
         with self.lock, self._get_connection() as conn:
             conn.execute(
                 "UPDATE panel_videos SET ending = ? WHERE id = ?", (ending, video_id)
+            )
+            conn.commit()
+
+    def set_take_made_from(self, video_id: int, made_from: Mapping[str, Any]) -> None:
+        import json as _json
+
+        with self.lock, self._get_connection() as conn:
+            conn.execute(
+                "UPDATE panel_videos SET made_from = ? WHERE id = ?",
+                (_json.dumps(made_from), video_id),
             )
             conn.commit()
 

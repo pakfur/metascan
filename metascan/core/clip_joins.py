@@ -125,6 +125,15 @@ class ShotJoin:
     new_place: bool = False  # it continues, but plays somewhere else
 
 
+def wanted_s(panel: Mapping[str, Any]) -> float:
+    """How long a shot's own part of the clip should be."""
+    return float(
+        panel.get("duration_s")
+        or sum(float(b.get("duration_s") or 0) for b in panel.get("beats") or [])
+        or 12.0
+    )
+
+
 def shot_join(
     panels: Sequence[Mapping[str, Any]],
     index: int,
@@ -150,12 +159,7 @@ def shot_join(
         and panels[index + 1].get("join_mode") == JOIN_CONTINUE
     ):
         dropped = DROP_FRAMES
-    wanted = float(
-        panel.get("duration_s")
-        or sum(float(b.get("duration_s") or 0) for b in panel.get("beats") or [])
-        or 12.0
-    )
-    timing = clip_timing(wanted, held, opening, dropped)
+    timing = clip_timing(wanted_s(panel), held, opening, dropped)
     return ShotJoin(previous, timing, new_place and previous is not None)
 
 

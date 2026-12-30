@@ -41,6 +41,8 @@ ComfyUI and the vision model take turns on the GPU for this, so every continued 
 
 **Which take is used.** The take with the ✓ is the one the next shot continues from and the one that goes into the joined video. It is the newest take until you click ✓ on another. If you change it afterwards, render the next shot again; joining warns you when two takes do not follow from each other.
 
+**When a take is out of date.** A take is marked **older version** when the shot no longer matches what it was filmed from: its text, camera, dialogue, sound, length, cast, scene, look, clip LoRAs or aspect ratio. Take the edit back and the take is good again. A shot that continues from an out-of-date shot is out of date too.
+
 A take rendered before you switched to this preset has no saved ending, so a shot cannot continue from it. Render it once more.
 
 **A change of framing.** When the shot size, angle or lens differs from the end of the previous shot, the clip holds the old framing for about a second and then cuts. The same happens when the next scene plays in another place or at another time of day (the scene's **Location** and **Time**; without a location, its **Setting**): the clip shows the old place for about a second, then cuts to the new one.

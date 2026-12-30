@@ -225,6 +225,36 @@ the root CLAUDE.md still applies.
   images, locked prompts, user beats or lines), template scenes, and any
   `video_prompt` the user wrote. The replan call only rewrites text by shot number: ids,
   takes and order survive. `plan_versions` holds 10 per scene; a restore swaps.
+- **One state per shot's clip** (`storyboard_film.py`, pure; user guide in
+  `docs/storyboard-clip-joins.md`). `panel_videos.made_from` holds what a take was
+  made from, stamped at submit by `_submit_video` (through the job's `meta`) from the
+  board as it is then: `take_parts` (= `plan.video_parts` minus `tail`, plus the user's
+  own prompt, clip LoRAs, aspect ratio and first frame) and `source`, the take it
+  continues from. `video_hash` is the digest of `video_parts`: **a field the compiler
+  starts to read joins a named part there**, and `test_every_field_is_noticed_and_named`
+  gets a row. `film_states` compares the chosen take with the board now and gives
+  `panel["film"] = {state, reason}` and `videos[].stale` (`annotate_film`, before
+  `annotate_plan`); an edit taken back makes the clip good again. A shot that continues
+  from an out-of-date shot is out of date too. **Keep this clip**
+  (`POST /panels/{id}/keep-take`) stamps the take anew; `accepted` is the mark of the
+  out-of-date shot before it, so the next edit to either counts. It never touches
+  `continued_from_video_id`, which the joined file relies on. No `made_from` = out of
+  date. Workflow, seed and `tail` (the next shot was set to continue) never outdate.
+- **Update film** (`storyboard_update.py`, `FilmUpdater`, `runner.updater`).
+  `GET /{id}/film-plan` lists the shots to film with `reason` and `blockers`;
+  `POST /{id}/update-film {panel_ids?, confirm?}` (202, `GPU_FREE`, 409
+  `film_updating`) waits for a pending rewrite, writes missing beats and lines, compiles,
+  then calls `generate_video(replace_pick=True)`, so the new take is the chosen one.
+  Events: `film_update_progress {step: beats|prompts|filming, shots}`, then exactly one
+  of `film_update_complete {jobs, waiting, skipped: [{panel_id, error}]}` and
+  `film_update_error {error}`. A blocked shot never stops the others, and one that
+  continues from it is blocked too. It waits for every render before it loads the
+  writing model. Checks a render needs go in `_shot_problems`, which both paths use.
+  Without an outline a beatless shot is filmed from its action. **Filming never starts
+  by itself.**
+- **A new shot is written once it has text:** `create_panel` places it last, locks the
+  user's text and goes through `_edited`; `StoryRewriter` then writes its beats and
+  lines (`unwritten`) under the rules of every automatic run. An empty shot waits.
 - **A scene's shots compile in order, scenes in parallel**, so the sound call sees the
   previous shot's soundscape (`_previous_soundscape`: this run's, else read from the
   stored prompt). `scenes.music` is chosen by the first compile

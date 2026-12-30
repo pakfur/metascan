@@ -3,6 +3,7 @@ import type {
   Beat,
   BeatWithoutImages,
   ComposeStage,
+  FilmPlan,
   PanelWithoutBeats,
   ShotTemplateSummary,
   StoryboardSummary,
@@ -368,4 +369,22 @@ export function selectBeatImage(
   return post<BeatWithoutImages>(`/storyboard/beats/${beatId}/select`, {
     image_id: imageId,
   })
+}
+
+export function fetchFilmPlan(id: number): Promise<FilmPlan> {
+  return get<FilmPlan>(`/storyboard/${id}/film-plan`)
+}
+
+/** Writes what the shots lack and films them; `film_update_complete` or
+ * `film_update_error` on the `storyboard` channel ends it. */
+export function updateFilm(
+  id: number,
+  body: { panel_ids?: number[]; confirm?: boolean } = {},
+): Promise<{ status: string }> {
+  return post<{ status: string }>(`/storyboard/${id}/update-film`, body)
+}
+
+/** The shot's clip counts as up to date until the next edit. */
+export function keepTake(panelId: number): Promise<{ status: string }> {
+  return post<{ status: string }>(`/storyboard/panels/${panelId}/keep-take`, {})
 }

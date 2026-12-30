@@ -25,8 +25,32 @@ export interface PanelVideo {
   continued_from_video_id: number | null
   geiru_drop: 0 | 1
   created_at: string
-  /** Made from an older prompt, or continues from a take not used any more. */
+  /** The board says something else than when it was filmed. */
   stale: boolean
+}
+
+/** Whether the shot's chosen take still shows what the board says, worked out by
+ * the server on every tree load (metascan/core/storyboard_film.py). */
+export interface ShotFilm {
+  state: 'not_filmed' | 'out_of_date' | 'up_to_date'
+  /** A sentence for the user; null unless out of date. */
+  reason: string | null
+}
+
+/** A shot that needs filming (`GET /storyboard/{id}/film-plan`). */
+export interface FilmPlanShot extends ShotFilm {
+  panel_id: number
+  number: number
+  /** Why it cannot be filmed; empty when it can. */
+  blockers: string[]
+  /** The user wrote its prompt for an older version: filming needs `confirm`. */
+  own_prompt: boolean
+}
+
+export interface FilmPlan {
+  /** What stops the whole board, such as a missing workflow. */
+  problem: string | null
+  shots: FilmPlanShot[]
 }
 
 export type JoinMode = 'cut' | 'continue'
@@ -170,6 +194,7 @@ export interface Panel {
   beats: Beat[]
   videos: PanelVideo[]
   join: PanelJoin
+  film: ShotFilm
   // Worked out by the server on every tree load (core/storyboard_plan.py).
   beats_stale: boolean
   prompt_stale: boolean
@@ -184,7 +209,7 @@ export interface Panel {
 // back in from whatever they already have loaded.
 export type PanelWithoutBeats = Omit<
   Panel,
-  'beats' | 'videos' | 'join' | 'beats_stale' | 'prompt_stale' | 'rewrite_due'
+  'beats' | 'videos' | 'join' | 'film' | 'beats_stale' | 'prompt_stale' | 'rewrite_due'
 >
 
 export const VIDEO_ANCHORS = ['keeper', 'prev_last'] as const
@@ -304,6 +329,8 @@ export interface StoryboardTree extends StoryboardSummary {
   scenes: Scene[]
   /** Shots waiting for the clip they continue from. */
   video_waiting: number[]
+  /** Update film is running. */
+  film_updating: boolean
 }
 
 export const SHOT_SIZES = ['ECU', 'CU', 'MCU', 'MS', 'MLS', 'WS', 'EWS'] as const

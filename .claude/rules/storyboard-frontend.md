@@ -59,7 +59,7 @@ the root CLAUDE.md still applies.
   numbers in the writer's prompts stay per scene: that is all the model sees.
 - **What an edit leaves out of date comes from the server, never from the editor.**
   `GET /api/storyboard/{id}` flags it (`beats_stale`, `prompt_stale`, `rewrite_due`,
-  `videos[].stale`; `core/storyboard_plan.py`), but PATCH answers do not, so every
+  `videos[].stale`; `core/storyboard_plan.py`, and `panel.film`, `core/storyboard_film.py`), but PATCH answers do not, so every
   edit action calls `refreshFlagsSoon()` (a debounced `refresh()`); a new edit action
   must too. A new field a stage reads goes into the fingerprint there, not into the UI.
   `utils/storyboardDeps.ts` holds only the two edits that must be ASKED about: a beat's

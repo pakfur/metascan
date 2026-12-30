@@ -8,6 +8,7 @@ import re
 import pytest
 
 from metascan.core import h3_compiler as h3
+from metascan.core import storyboard_film as film
 from metascan.core import storyboard_plan as plan
 from metascan.core import storyboard_story as story
 from metascan.core.storyboard_runner import (
@@ -139,7 +140,7 @@ class Board:
     def shown(self):
         return {
             p["id"]: p
-            for s in plan.annotate_plan(self.tree())["scenes"]
+            for s in plan.annotate_plan(film.annotate_film(self.tree()))["scenes"]
             for p in s["panels"]
         }
 
@@ -169,8 +170,15 @@ class Board:
     def take(self, pid, **fields):
         path = f"/clips/{pid}-{self.db.count_panel_videos(pid)}.mp4"
         self.db.save_media(_media(path))
+        tree = self.tree()
+        scene, panel = next(
+            (s, p) for s in tree["scenes"] for p in s["panels"] if p["id"] == pid
+        )
         return self.db.create_panel_video(
             pid,
+            made_from=film.made_from(
+                tree, scene, panel, fields.get("continued_from_video_id")
+            ),
             file_path=path,
             seed=1,
             variant_index=0,
@@ -293,6 +301,7 @@ async def test_no_fingerprint_is_unknown_not_stale(board):
 
 async def test_a_take_is_stale_after_a_new_prompt_or_source_take(board):
     _, (a, b) = board.scene(2)
+    board.db.update_panel(b, join_mode="continue")
     await board.compile()
     first = board.take(a)
     board.take(b, continued_from_video_id=first)
@@ -301,7 +310,7 @@ async def test_a_take_is_stale_after_a_new_prompt_or_source_take(board):
     assert board.shown()[b]["videos"][0]["stale"]
     board.db.update_panel(a, selected_video_id=first)
     assert not board.shown()[b]["videos"][0]["stale"]
-    board.db.update_panel(b, video_prompt="another")
+    board.db.update_panel(b, video_prompt="another", video_prompt_locked=1)
     assert board.shown()[b]["videos"][0]["stale"]
 
 

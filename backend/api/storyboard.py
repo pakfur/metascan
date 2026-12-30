@@ -43,6 +43,7 @@ from metascan.core.comfy_client import ComfyError, GpuBusyError
 from metascan.core.database_sqlite import DatabaseManager
 from metascan.core.storyboard_brief import bucket_dims
 from metascan.core.storyboard_dialogue import mark_sources
+from metascan.core.storyboard_film import annotate_film
 from metascan.core.storyboard_parse import ParseError
 from metascan.core.storyboard_runner import ConfirmRequiredError, StoryboardError
 from metascan.core.storyboard_story import (
@@ -333,7 +334,7 @@ class MergeScenesRequest(BaseModel):
 
 class PanelCreate(BaseModel):
     action: str
-    sort_order: int = 0
+    sort_order: Optional[int] = None  # last in its scene
     duration_s: float = 12.0
 
 
@@ -383,6 +384,12 @@ class GenerateVideoRequest(BaseModel):
     panel_ids: Optional[List[int]] = None
     only_failed: bool = False
     # Render prompts the user wrote for an older version of the story.
+    confirm: bool = False
+
+
+class UpdateFilmRequest(BaseModel):
+    panel_ids: Optional[List[int]] = None  # None: every shot that needs filming
+    # Film prompts the user wrote for an older version of the story.
     confirm: bool = False
 
 
@@ -518,7 +525,10 @@ async def get_storyboard(storyboard_id: int) -> Dict[str, Any]:
     # A reloaded page learns here which shots still wait to be rendered.
     runner = _storyboard_runner
     tree["video_waiting"] = runner.waiting_video_panels(storyboard_id) if runner else []
-    return plan.annotate_plan(annotate_joins(shot_templates.annotate_tree(tree)))
+    tree["film_updating"] = bool(runner and runner.film_updating(storyboard_id))
+    return plan.annotate_plan(
+        annotate_film(annotate_joins(shot_templates.annotate_tree(tree)))
+    )
 
 
 @router.patch("/{storyboard_id}")
@@ -769,6 +779,49 @@ async def generate_storyboard_video(
     except ComfyError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     return result
+
+
+@router.get("/{storyboard_id}/film-plan")
+async def film_plan(storyboard_id: int) -> Dict[str, Any]:
+    """The shots that need filming, why, and what stands in the way of each
+    (``FilmUpdater.plan``)."""
+    runner = _require_runner()
+    try:
+        result: Dict[str, Any] = await runner.updater.plan(storyboard_id)
+    except StoryboardError as exc:
+        # Only raised for an unknown storyboard id.
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return result
+
+
+@router.post("/{storyboard_id}/update-film", status_code=202, dependencies=GPU_FREE)
+async def update_film(storyboard_id: int, body: UpdateFilmRequest) -> Dict[str, str]:
+    """Write what the shots lack and film them. ``film_update_complete`` or
+    ``film_update_error`` ends it; a shot that cannot be filmed is reported there
+    and does not stop the others."""
+    runner = _require_runner()
+    if runner.film_updating(storyboard_id):
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "film_updating",
+                "message": "The film is already being updated.",
+            },
+        )
+    wanted = set(body.panel_ids) if body.panel_ids is not None else None
+    try:
+        todo = await runner.updater.plan(storyboard_id, wanted, body.confirm)
+    except StoryboardError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    if todo["problem"]:
+        raise HTTPException(status_code=400, detail=todo["problem"])
+    await _notify_process()
+    task = asyncio.create_task(
+        runner.updater.update(storyboard_id, body.panel_ids, body.confirm)
+    )
+    _background_tasks.add(task)
+    task.add_done_callback(_background_tasks.discard)
+    return {"status": "started"}
 
 
 @router.post("/{storyboard_id}/compose", status_code=202, dependencies=GPU_FREE)
@@ -1152,8 +1205,12 @@ async def describe_scene(scene_id: int) -> Dict[str, Any]:
 
 @router.post("/scenes/{scene_id}/panels")
 async def create_panel(scene_id: int, body: PanelCreate) -> Dict[str, int]:
+    """A new shot, last in its scene unless placed. Its beats and lines are
+    written once the user pauses."""
+    svc = _service()
+    storyboard_id = await svc.before_edit("scenes", scene_id)
     try:
-        panel_id = await _service().create_panel(
+        panel_id = await svc.create_panel(
             scene_id,
             action=body.action,
             sort_order=body.sort_order,
@@ -1161,6 +1218,10 @@ async def create_panel(scene_id: int, body: PanelCreate) -> Dict[str, int]:
         )
     except ParentNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    if body.action.strip():
+        # The user's own text: no rewrite changes it.
+        await svc.update_panel(panel_id, plan_source="user", plan_locked=1)
+    _edited(storyboard_id, panel_id=panel_id)
     return {"id": panel_id}
 
 
@@ -1227,6 +1288,18 @@ async def patch_panel(panel_id: int, body: PanelPatch) -> Dict[str, Any]:
     updated = await svc.get_panel(panel_id)
     row = updated if updated is not None else existing
     return {k: v for k, v in row.items() if k not in plan.INTERNAL_FIELDS}
+
+
+@router.post("/panels/{panel_id}/keep-take")
+async def keep_take(panel_id: int) -> Dict[str, str]:
+    """Keep the shot's clip although the shot changed: it counts as up to date
+    until the next edit."""
+    storyboard_id = await _service().before_edit("panels", panel_id)
+    if storyboard_id is None:
+        raise HTTPException(status_code=404, detail=f"No panel {panel_id}")
+    if not await _service().keep_take(storyboard_id, panel_id):
+        raise HTTPException(status_code=400, detail="This shot has no clip to keep")
+    return {"status": "kept"}
 
 
 @router.post("/panels/{panel_id}/match-framing")

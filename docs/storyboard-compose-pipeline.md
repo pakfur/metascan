@@ -414,6 +414,8 @@ longer fits. Metascan works out what is out of date and brings it up to date:
 2. **New beats and dialogue** are written for the shots that changed, the edited one included.
 3. **Video prompts** that no longer match their shot are compiled again.
 
+A new shot gets its beats and dialogue the same way, once you have written its action.
+
 A bar then says what was rewritten and what was kept, with **Undo**.
 
 | Left as it is | What you see |
