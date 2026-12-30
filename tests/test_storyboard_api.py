@@ -87,6 +87,26 @@ class StubRunner:
             raise self.cancel_exc
         return self.cancel_result
 
+    def chains_running(self):
+        return False
+
+    def busy(self):
+        return False
+
+    def note_edit(self, storyboard_id, **steps):
+        pass
+
+    def waiting_video_panels(self, storyboard_id):
+        return []
+
+    async def join_scene(self, storyboard_id, scene_id):
+        self.calls.append(("join_scene", storyboard_id, scene_id))
+        if self.join_exc is not None:
+            raise self.join_exc
+        return {"file_path": "x.mp4", "duration_s": 1.0, "clips": 1, "warnings": []}
+
+    join_exc = None
+
     async def aclose(self):
         return None
 
@@ -1147,3 +1167,66 @@ def test_merge_scenes_route(client):
     assert [s["name"] for s in tree["scenes"]] == ["A", "C"]
     assert tree["scenes"][0]["brief"] == "one\n\ntwo"
     assert tree["scenes"][0]["composed_from"]["stage"] == "merge"
+
+
+def test_join_settings_and_takes(client, storyboard_id):
+    scene_id = client.db.create_scene(storyboard_id, name="S")
+    a = client.db.create_panel(scene_id, action="a", duration_s=4.0)
+    b = client.db.create_panel(scene_id, action="b", duration_s=4.0, sort_order=1)
+    url = "/api/storyboard/panels/"
+    assert client.patch(f"{url}{b}", json={"join_mode": "melt"}).status_code == 400
+    assert client.patch(f"{url}{b}", json={"join_mode": None}).status_code == 400
+    assert client.patch(f"{url}{b}", json={"join_mode": "continue"}).status_code == 200
+
+    def joins():
+        tree = client.get(f"/api/storyboard/{storyboard_id}").json()
+        assert tree["video_waiting"] == []
+        return [p["join"] for p in tree["scenes"][0]["panels"]]
+
+    first, second = joins()
+    assert not first["continues"] and second["continues"]
+    assert first["max_s"] == round(345 / 24, 2)
+    r = client.patch(f"/api/storyboard/{storyboard_id}", json={"geiru_drop": False})
+    assert r.status_code == 200
+    assert joins()[0]["max_s"] == round(362 / 24, 2)
+
+    r = client.patch(f"{url}{a}", json={"selected_video_id": 99})
+    assert r.status_code == 400
+
+
+def test_join_scene_route(client, storyboard_id):
+    url = f"/api/storyboard/{storyboard_id}/scenes/7/join"
+    assert client.post(url).json()["clips"] == 1
+    assert client.stub.calls[-1] == ("join_scene", storyboard_id, 7)
+    client.stub.join_exc = StoryboardError("no shot of this scene has a take yet")
+    r = client.post(url)
+    assert r.status_code == 400 and "no take" not in r.json()["detail"][:5]
+
+
+def test_dialogue_fields_and_line_sources(client, storyboard_id, panel_id, beat_id):
+    db = client.db
+    written = {
+        "subject_id": None,
+        "voice": "deep",
+        "delivery": None,
+        "language": "English",
+        "text": "Halt.",
+        "source": "llm",
+    }
+    db.update_beat(beat_id, dialog=[written])
+    base = "/api/storyboard"
+    scene = db.get_storyboard_tree(storyboard_id)["scenes"][0]["id"]
+    r = client.patch(f"{base}/scenes/{scene}", json={"music": "Slow cello."})
+    assert r.status_code == 200
+    assert db.get_scene(scene)["music"] == "Slow cello."
+    r = client.patch(f"{base}/panels/{panel_id}", json={"end_state": "She sits."})
+    assert r.json()["end_state"] == "She sits."
+    r = client.patch(f"{base}/beats/{beat_id}", json={"exchange": "He orders her"})
+    assert r.json()["exchange"] == "He orders her"
+    # An untouched line stays the model's; the new one is the user's.
+    r = client.patch(
+        f"{base}/beats/{beat_id}", json={"dialog": [written, {"text": "Never."}]}
+    )
+    lines = r.json()["dialog"]
+    assert [ln["source"] for ln in lines] == ["llm", "user"]
+    assert lines[1]["language"] == "English"

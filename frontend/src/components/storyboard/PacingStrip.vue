@@ -12,7 +12,12 @@ const props = defineProps<{ panel: Panel }>()
 const emit = defineEmits<{ (e: 'select-beat', beatId: number): void }>()
 const store = useStoryboardStore()
 
-const cap = computed(() => VIDEO_TARGET_CAPS[store.tree?.video_target ?? ''] ?? DEFAULT_SHOT_CAP)
+// A shot joined to its neighbours shares the clip with their frames.
+const cap = computed(() => {
+  const target = VIDEO_TARGET_CAPS[store.tree?.video_target ?? '']
+  if (target === undefined) return DEFAULT_SHOT_CAP
+  return Math.min(target, Math.floor(props.panel.join.max_s * 10) / 10)
+})
 const total = computed(() => props.panel.beats.reduce((s, b) => s + b.duration_s, 0))
 const over = computed(() => total.value > cap.value)
 const scale = computed(() => (over.value ? total.value : cap.value))

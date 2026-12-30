@@ -235,9 +235,9 @@ def extract_last_frame(video_path: Path, out_png: Path) -> None:
         "-0.5",
         "-i",
         str(video_path),
+        # Every frame of the last half second overwrites the one before, so the
+        # clip's real last frame is what stays.
         "-update",
-        "1",
-        "-frames:v",
         "1",
         str(out_png),
     ]

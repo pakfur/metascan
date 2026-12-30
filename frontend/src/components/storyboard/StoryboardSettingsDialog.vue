@@ -43,6 +43,8 @@ const videoMode = ref<string | null>(null)
 const videoPresetId = ref<number | null>(null)
 const videoOutputDir = ref<string | null>(null)
 const videoNameTemplate = ref('')
+const geiruDrop = ref(true)
+const autoRewrite = ref(true)
 
 // Library directories from config.json — the only valid choices for the
 // video output directory (the backend 400s anything else).
@@ -68,6 +70,8 @@ let original = {
   videoPresetId: null as number | null,
   videoOutputDir: null as string | null,
   videoNameTemplate: '',
+  geiruDrop: true,
+  autoRewrite: true,
 }
 
 function seedFromTree(): void {
@@ -84,6 +88,8 @@ function seedFromTree(): void {
   videoPresetId.value = t.video_preset_id
   videoOutputDir.value = t.video_output_dir
   videoNameTemplate.value = t.video_name_template ?? ''
+  geiruDrop.value = t.geiru_drop === 1
+  autoRewrite.value = t.auto_rewrite === 1
   original = {
     name: name.value,
     aspectRatio: aspectRatio.value,
@@ -96,6 +102,8 @@ function seedFromTree(): void {
     videoPresetId: videoPresetId.value,
     videoOutputDir: videoOutputDir.value,
     videoNameTemplate: videoNameTemplate.value,
+    geiruDrop: geiruDrop.value,
+    autoRewrite: autoRewrite.value,
   }
 }
 
@@ -141,6 +149,8 @@ async function saveFields(): Promise<void> {
     video_preset_id: number | null
     video_output_dir: string | null
     video_name_template: string | null
+    geiru_drop: 0 | 1
+    auto_rewrite: 0 | 1
   }> = {}
 
   const trimmedName = name.value.trim()
@@ -168,12 +178,17 @@ async function saveFields(): Promise<void> {
     body.video_name_template = videoNameTemplate.value.trim() || null
   }
 
+  if (geiruDrop.value !== original.geiruDrop) body.geiru_drop = geiruDrop.value ? 1 : 0
+  if (autoRewrite.value !== original.autoRewrite) body.auto_rewrite = autoRewrite.value ? 1 : 0
+
   if (Object.keys(body).length === 0) return
 
   saving.value = true
   store.error = null
   try {
     await store.patchStoryboardFields(body)
+    // The setting changes how every joined shot is timed.
+    if (body.geiru_drop !== undefined && !store.error) await store.refresh()
     if (store.error) {
       fieldsError.value = store.error
       store.error = null
@@ -483,6 +498,23 @@ function close(): void {
           The prefix is prepended to rendered clip filenames and expands strftime
           date tokens (%m, %d, %y, %Y, %H, %M) at generation time.
         </span>
+        <label class="geiru-row">
+          <input v-model="geiruDrop" type="checkbox" />
+          Remake the end of a clip when the next shot continues from it (Geiru drop)
+        </label>
+        <span class="hint">
+          Hides H3's weak last frames at the join: the next clip starts 0.7 seconds earlier and the
+          joined scene leaves that much out of the clip before it.
+        </span>
+        <label class="geiru-row">
+          <input v-model="autoRewrite" type="checkbox" />
+          Rewrite later shots automatically
+        </label>
+        <span class="hint">
+          A few seconds after you edit a shot, the shots after it that you did not write, lock or
+          render are brought in line with it, and video prompts that are out of date are compiled
+          again. Off: they are only marked, and "Rewrite from here" does it.
+        </span>
 
         <p v-if="fieldsError" class="error">{{ fieldsError }}</p>
 
@@ -763,6 +795,14 @@ function close(): void {
 </template>
 
 <style scoped>
+.geiru-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  cursor: pointer;
+}
+
 .dialog-overlay {
   position: fixed;
   inset: 0;

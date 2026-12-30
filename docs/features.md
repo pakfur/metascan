@@ -138,7 +138,9 @@ See [Hardware Detection](hardware-detection.md) for the full probe / tier / gate
 Desktop-only authoring canvas at `/storyboard/:id?` (nav button in the header action row), for scripting and generating multi-panel AI image sequences via a driven ComfyUI backend.
 - Create a storyboard with a name, aspect ratio, target model, and shared style block / negative prompt applied to every shot
 - Import a plain-text script and have it parsed into scenes and panels (shots), or build the scene/panel tree by hand
-- **Story engine** — from a premise, AI-build the outline, scenes, shots, and beats in sequence; re-roll any single level, and every generated field is editable afterward
+- **Story engine** — from a premise, AI-build the outline, scenes, shots, beats, and dialogue in sequence; re-roll any single level, and every generated field is editable afterward
+- **Rewrite forward** — edit a shot and, a few seconds later, the shots after it are rewritten to follow, with new beats, dialogue and video prompts where needed. Shots you wrote, locked or rendered are kept, later scenes are only offered, and one click undoes it. See [Rewriting after an edit](storyboard-compose-pipeline.md#rewriting-after-an-edit)
+- **Dialogue that fits** — lines are written scene by scene with the earlier ones in view, then fitted to the seconds each beat has: a line too long moves to a later beat, then the shot is lengthened, then you get a warning. Lines you write or edit are never changed
 - Define subjects (characters) with a LoRA and reference image, reused across beats
 - Attach up to two subject reference images plus a per-scene setting reference from the library, and have the VLM draft a description/voice or setting/lighting/mood suggestion for review before accepting it
 - Per-beat controls for shot size, camera angle, lens, and which subjects are on screen; prompts can be locked to protect hand edits from re-synthesis (a shot is the H3 generation unit — a video clip and its compiled prompt — while a beat is its internal timeline unit, carrying the framing, cast, and still-image keyframe)
@@ -147,8 +149,9 @@ Desktop-only authoring canvas at `/storyboard/:id?` (nav button in the header ac
 - Live synthesis and per-beat job progress over WebSocket, with cancel-all support
 - Candidate picker per beat — every rendered variant is kept as a candidate thumbnail; click one to make it the keeper. Non-keeper variants are hidden from the main library grid until picked
 - Hidden-media toggle ("Show hidden" in the view menubar) reveals those in-progress/non-keeper variants in the grid, each marked with an eye-slash badge
-- **Compile** — compile shots into MiniMax H3 video prompts (six-section format), rendering each beat as its own `[Shot n]` section with its framing and cast, with lint warnings, editable in the side panel
+- **Compile** — compile shots into MiniMax H3 video prompts (six-section format), opening a `[Shot n]` section at each cut and timing the uncut beats inside it, with the setting, lighting, framing, acting, cast and voices. Ambience follows on from shot to shot, and each scene keeps one piece of music (Edit scene → Music). Lint warnings are shown, editable in the side panel
 - **Generate video** — render shots to video via a local ComfyUI H3 workflow; clips land as hidden panel candidates for review/keeper selection/reroll
+- **Continue and join** — a shot can carry on the motion and sound of the shot before it, and a scene's chosen takes can be joined into one video. See [Joining storyboard clips](storyboard-clip-joins.md).
 
 ## Image to Video
 Right-click any image → "Image to Video…" opens a dialog to turn it into a short MiniMax H3 clip via a driven ComfyUI backend.

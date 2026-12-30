@@ -52,6 +52,18 @@ class StubRunner:
             raise self.compile_exc
         return self.compile_result
 
+    def chains_running(self):
+        return False
+
+    def busy(self):
+        return False
+
+    def note_edit(self, storyboard_id, **steps):
+        pass
+
+    def waiting_video_panels(self, storyboard_id):
+        return []
+
     async def aclose(self):
         return None
 

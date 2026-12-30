@@ -16,6 +16,11 @@
           <span v-if="scene.template_id" class="or-template" :title="`Shots from template ${scene.template_id}`">⧉</span>
           <span v-if="(scene.template_problems ?? []).length" class="or-problem" :title="(scene.template_problems ?? []).join('\n')">!</span>
           <span v-else-if="scene.outline_stale" class="or-stale" title="Outline changed since this scene was built">↻</span>
+          <span
+            v-if="scene.rewrite_due"
+            class="or-stale"
+            title="You changed this scene; its shots do not follow yet (⋯ → Rewrite this scene's shots)"
+          >↻</span>
           <span class="or-scene-count">{{ scene.panels.length }}</span>
           <button
             type="button"
@@ -42,6 +47,8 @@
             <span class="or-shot-text">
               <span class="or-shot-line1">
                 <span v-if="p.is_turn === 1" class="or-turn" title="Story turn">★</span>
+                <span v-if="p.plan_locked === 1" title="Kept as written by a rewrite">🔒</span>
+                <span v-if="staleTitle(p)" class="or-stale" :title="staleTitle(p)">↻</span>
                 {{ i + 1 }}. {{ p.action }}
               </span>
               <span class="or-shot-line2">
@@ -104,6 +111,14 @@ function shotSecs(p: Panel): number {
   return p.beats.reduce((s, b) => s + b.duration_s, 0)
 }
 
+function staleTitle(p: Panel): string {
+  const parts: string[] = []
+  if (p.rewrite_due) parts.push('Later shots do not follow this one yet')
+  if (p.beats_stale) parts.push('Beats written for an older version')
+  if (p.prompt_stale) parts.push('Video prompt is out of date')
+  return parts.join('\n')
+}
+
 function chargeClass(scene: Scene): string {
   const ci = scene.charge_in ?? 0
   const co = scene.charge_out ?? 0
@@ -151,9 +166,42 @@ const menuItems = computed<MenuItem[]>(() => {
       command: () => void renderScene(scene),
     })
   }
+  const takes = scene.panels.filter((p) => p.videos.length > 0).length
+  if (takes > 0) {
+    items.push({
+      label: store.joiningSceneId === scene.id ? 'Joining…' : 'Join takes into one video',
+      icon: 'pi pi-link',
+      disabled: store.joiningSceneId !== null,
+      command: () => void store.joinScene(scene.id),
+    })
+  }
   items.push({ label: 'Edit scene', icon: 'pi pi-pencil', command: () => openEditor(scene) })
   const scenes = store.tree?.scenes ?? []
   const next = scenes[scenes.findIndex((s) => s.id === scene.id) + 1]
+  if (scene.panels.length > 0 && !scene.template_id) {
+    items.push({
+      label: "Rewrite this scene's shots",
+      icon: 'pi pi-refresh',
+      disabled: store.story.running,
+      command: () => void store.rewriteForward({ scene_id: scene.id }),
+    })
+  }
+  if (next) {
+    items.push({
+      label: 'Rewrite the scenes after this one',
+      icon: 'pi pi-angle-double-down',
+      disabled: store.story.running,
+      command: () => void store.rewriteForward({ scene_id: scene.id, scenes_after: true }),
+    })
+  }
+  if (scene.plan_version) {
+    items.push({
+      label: scene.plan_version.reason === 'undo' ? 'Redo the rewrite' : 'Undo the last rewrite',
+      icon: 'pi pi-undo',
+      disabled: store.story.running || store.compile.running,
+      command: () => void store.undoRewrite([scene.id]),
+    })
+  }
   items.push({
     label: 'Merge with next scene',
     icon: 'pi pi-arrow-down',

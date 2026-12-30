@@ -309,12 +309,29 @@ class StoryboardProcess(_GenerationProcess):
     noun = "Storyboard"
     unit = "steps"
 
-    _NOUNS = {"synthesis": "Synthesis", "compile": "Compile", "compose": "Story"}
+    _NOUNS = {
+        "synthesis": "Synthesis",
+        "compile": "Compile",
+        "compose": "Story",
+        "rewrite": "Rewrite",
+    }
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self._runner.on_runs_changed = self.poke
         self._runner.is_paused = lambda: not self._gate.is_set()
+        self._runner.may_start_alone = self._may_start_alone
+
+    def _may_start_alone(self) -> bool:
+        """A rewrite after an edit is not the owner starting a run: it does not
+        clear a stop, and it does not queue behind a pause."""
+        if not self._gate.is_set():
+            return False
+        try:
+            return bool(self._registry.status(self.id).state != State.STOPPED)
+        except Exception:
+            logger.debug("%s status probe failed", self.id, exc_info=True)
+            return False
 
     def _job_count(self) -> int:
         try:
@@ -335,7 +352,9 @@ class StoryboardProcess(_GenerationProcess):
         runs = self._runner.active_runs()
         if not runs:
             # generate / generate_story jobs belong to no run.
-            return (0, 0, "Rendering") if self._job_count() else None
+            if self._job_count() or self._runner.chains_running():
+                return 0, 0, "Rendering"
+            return None
         ended = sum(int(r["done"]) for r in runs)
         total = sum(int(r["total"]) for r in runs)
         return ended, total, self._NOUNS.get(str(runs[0]["kind"]), "Storyboard")
@@ -343,7 +362,8 @@ class StoryboardProcess(_GenerationProcess):
     def _activity(self, ended: int, total: int, phase: str) -> str:
         # ``phase`` is the first run's kind word here.
         if phase == "Rendering":
-            return f"Rendering {self._job_count()} jobs"
+            # A continued shot is between jobs for a moment: still rendering.
+            return f"Rendering {self._job_count() or 1} jobs"
         if not total:
             return f"{phase} starting"
         return f"{phase} {min(ended + 1, total)} of {total}"

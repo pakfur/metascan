@@ -97,8 +97,8 @@ def test_scene_function_round_trips_db(tmp_path):
 # ---- B2: dialogue lint ----------------------------------------------------
 
 _SUBJECTS = [
-    {"id": 1, "name": "Ana", "subject_type": "character"},
-    {"id": 2, "name": "Bo", "subject_type": "character"},
+    {"id": 1, "name": "Ana", "subject_type": "character", "voice": "low"},
+    {"id": 2, "name": "Bo", "subject_type": "character", "voice": "dry"},
     {"id": 3, "name": "Cabin", "subject_type": "location"},
 ]
 
@@ -132,6 +132,10 @@ def test_lint_scene_dialogue_catches_each_rule():
     assert len(warns) == 2
     assert any("40%" in w and "1 of 5" in w for w in warns)
     assert any(w.startswith("Bo is present in 5 beats") for w in warns)
+    # A thing typed as a character has no voice and is never asked to speak.
+    brooch = [_SUBJECTS[0], dict(_SUBJECTS[1], name="the brooch", voice=None)]
+    warns = story.lint_scene_dialogue(panels, brooch, "negotiation")
+    assert len(warns) == 1 and "40%" in warns[0]
 
     # Speaker share: Ana 3 of 3 lines with Bo speaking never but present
     # in only 2 beats (below the presence floor).

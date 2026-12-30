@@ -118,7 +118,7 @@ def test_scenes_grammar_and_validator_carry_brief():
 
 def test_scenes_prompt_includes_premise():
     p = story.build_scenes_user_prompt('{"logline": "L"}', "Two rivals meet.")
-    assert "Premise:\nTwo rivals meet." in p and "Story outline:" in p
+    assert "Two rivals meet." in p and "Premise" in p and "Story outline:" in p
 
 
 def test_shots_validator_slim_shape():
@@ -129,6 +129,7 @@ def test_shots_validator_slim_shape():
             "action": "The chase begins",
             "duration_s": 10.0,
             "subtext": None,
+            "end_state": None,
             "is_turn": 0,
         }
     ]
@@ -278,8 +279,12 @@ def test_build_beats_user_prompt_reinjects_bible_and_context():
         [],
         _guidance(),
         prev_panel_action="He watches",
-        prev_beat_summary="MCU, low, soft",
+        prev_framing="MCU, low, soft",
+        premise="Maya must cross the yard.",
+        prev_end_state="He is at the gate, one hand on the latch.",
     )
+    assert "Premise: Maya must cross the yard." in p
+    assert "one hand on the latch" in p
     assert "Tone: grim" in p
     assert "rusting hulls" in p and "sodium lamps" in p and "dusk" in p
     assert "Shot subtext: she is afraid" in p
@@ -357,7 +362,8 @@ def test_grammars_carry_repetition_bounds():
     assert '(ws "," ws shot){0,5}' in SHOTS_GRAMMAR
     assert '(ws "," ws scene){1,7}' in SCENES_GRAMMAR
     assert '(ws "," ws beat){1,5}' in BEATS_GRAMMAR
-    assert '(ws "," ws line){0,3}' in BEATS_GRAMMAR
+    # The words are the dialogue stage's; the beats only say what is wanted.
+    assert "dialog" not in BEATS_GRAMMAR and "exchange" in BEATS_GRAMMAR
     assert '(ws "," ws arcitem){1,6}' in OUTLINE_GRAMMAR
 
 
@@ -609,8 +615,18 @@ def test_lint_scene_charges_catches_each_rule():
 
 def test_lint_shots_turn_and_subtext():
     ok = [
-        {"action": "she waits", "subtext": "she is afraid to knock", "is_turn": 0},
-        {"action": "he opens", "subtext": "he knew she'd come", "is_turn": 1},
+        {
+            "action": "she waits",
+            "subtext": "she is afraid to knock",
+            "end_state": "e",
+            "is_turn": 0,
+        },
+        {
+            "action": "he opens",
+            "subtext": "he knew she'd come",
+            "end_state": "e",
+            "is_turn": 1,
+        },
     ]
     assert story.lint_shots(ok, scene_is_turn=True) == []
     v = story.lint_shots(ok, scene_is_turn=False)
@@ -625,6 +641,23 @@ def test_lint_shots_turn_and_subtext():
     assert any("restates" in m for m in v)
     v = story.lint_shots([{"action": "a", "subtext": None, "is_turn": 1}], True)
     assert any("empty subtext" in m for m in v)
+    assert any("empty end_state" in m for m in v)
+
+
+def test_repeated_actions_are_linted():
+    first = "Anna lifts the brass lantern from the table"
+    again = "Anna slowly lifts the brass lantern from the table"
+    beats = [dict(_beat("WS"), action=again), dict(_beat("CU"), action="She smiles")]
+    v = story.lint_beats(
+        beats, is_turn_panel=False, is_scene_opener=False, prev_actions=[first]
+    )
+    assert len(v) == 1 and v[0].startswith("beat 1 repeats")
+    assert not story.lint_beats(
+        beats,
+        is_turn_panel=False,
+        is_scene_opener=False,
+        prev_actions=["Tom lifts his cup from the shelf"],
+    )
 
 
 def _beat(size, motion=None, motivation=None, reveals="something new"):

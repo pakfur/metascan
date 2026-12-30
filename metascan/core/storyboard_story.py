@@ -9,15 +9,17 @@ enum constants — deviation from spec §4.6, recorded there.
 from __future__ import annotations
 
 import json
+import re
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
+from metascan.core.storyboard_wording import lint_choices, says_speech
 from metascan.core.storyboard_parse import (
     ANGLE_VALUES,
     LENS_VALUES,
     SHOT_SIZE_VALUES,
 )
 
-STAGES = ("outline", "scenes", "shots", "beats")
+STAGES = ("outline", "scenes", "shots", "beats", "dialogue")
 
 # Per-storyboard story length (storyboards.story_scale). "standard" must
 # stay byte-identical to the pre-scale behavior: same grammar caps, same
@@ -150,6 +152,7 @@ _PROMPT_KEYS = frozenset(
         "STORY_SCENES_SYSTEM",
         "STORY_SHOTS_SYSTEM",
         "STORY_BEATS_SYSTEM",
+        "STORY_REPLAN_SYSTEM",
     }
 )
 
@@ -262,7 +265,7 @@ charge ::= "-"? [0-5]
 
 _SHOTS_TEMPLATE = (
     r"""root ::= "[" ws shot (ws "," ws shot){{0,{shot_hi}}} ws "]"
-shot ::= "{{" ws "\"action\"" ws ":" ws string ws "," ws "\"duration_s\"" ws ":" ws number ws "," ws "\"subtext\"" ws ":" ws string ws "," ws "\"is_turn\"" ws ":" ws boolean ws "}}"
+shot ::= "{{" ws "\"action\"" ws ":" ws string ws "," ws "\"duration_s\"" ws ":" ws number ws "," ws "\"subtext\"" ws ":" ws string ws "," ws "\"end_state\"" ws ":" ws string ws "," ws "\"is_turn\"" ws ":" ws boolean ws "}}"
 """
     + _COMMON_RULES
 )
@@ -310,7 +313,7 @@ SHOTS_GRAMMAR = _SCALE_GRAMMARS["standard"]["shots"]
 
 _BEATS_TEMPLATE = (
     r"""root ::= "[" ws beat (ws "," ws beat){{1,5}} ws "]"
-beat ::= "{{" ws "\"duration_s\"" ws ":" ws number ws "," ws "\"action\"" ws ":" ws string ws "," ws "\"reveals\"" ws ":" ws string ws "," ws "\"emotional_intent\"" ws ":" ws string ws "," ws "\"shot_size\"" ws ":" ws shotsize ws "," ws "\"angle\"" ws ":" ws angle ws "," ws "\"lens\"" ws ":" ws lens ws "," ws "\"composition\"" ws ":" ws composition ws "," ws "\"light_quality\"" ws ":" ws lightq ws "," ws "\"subjects\"" ws ":" ws namelist ws "," ws "\"camera_motion\"" ws ":" ws motion ws "," ws "\"camera_amplitude\"" ws ":" ws amplitude ws "," ws "\"camera_speed\"" ws ":" ws speed ws "," ws "\"movement_motivation\"" ws ":" ws nullable ws "," ws "\"is_cut\"" ws ":" ws boolean ws "," ws "\"sound\"" ws ":" ws nullable ws "," ws "\"dialog\"" ws ":" ws dialog ws "}}"
+beat ::= "{{" ws "\"duration_s\"" ws ":" ws number ws "," ws "\"action\"" ws ":" ws string ws "," ws "\"reveals\"" ws ":" ws string ws "," ws "\"emotional_intent\"" ws ":" ws string ws "," ws "\"shot_size\"" ws ":" ws shotsize ws "," ws "\"angle\"" ws ":" ws angle ws "," ws "\"lens\"" ws ":" ws lens ws "," ws "\"composition\"" ws ":" ws composition ws "," ws "\"light_quality\"" ws ":" ws lightq ws "," ws "\"subjects\"" ws ":" ws namelist ws "," ws "\"camera_motion\"" ws ":" ws motion ws "," ws "\"camera_amplitude\"" ws ":" ws amplitude ws "," ws "\"camera_speed\"" ws ":" ws speed ws "," ws "\"movement_motivation\"" ws ":" ws nullable ws "," ws "\"is_cut\"" ws ":" ws boolean ws "," ws "\"sound\"" ws ":" ws nullable ws "," ws "\"exchange\"" ws ":" ws nullable ws "}}"
 shotsize ::= {shotsize_alts}
 angle ::= {angle_alts}
 lens ::= {lens_alts}
@@ -320,8 +323,6 @@ namelist ::= "[" ws (string (ws "," ws string){{0,5}})? ws "]"
 motion ::= {motion_alts}
 amplitude ::= {amplitude_alts}
 speed ::= {speed_alts}
-dialog ::= "[" ws (line (ws "," ws line){{0,3}})? ws "]"
-line ::= "{{" ws "\"subject\"" ws ":" ws nullable ws "," ws "\"voice\"" ws ":" ws nullable ws "," ws "\"delivery\"" ws ":" ws nullable ws "," ws "\"language\"" ws ":" ws string ws "," ws "\"text\"" ws ":" ws string ws "}}"
 """
     + _COMMON_RULES
 )
@@ -346,6 +347,18 @@ def _roster_lines(subjects: Sequence[Mapping[str, Any]]) -> str:
         "\n".join(f"- {s['name']}: {s['description']}" for s in subjects)
         or "(none yet)"
     )
+
+
+# Longest premise repeated in every later call. The outline call always gets the
+# whole text.
+_PREMISE_CHARS = 4000
+
+
+def premise_text(premise: Optional[str]) -> str:
+    text = (premise or "").strip()
+    if len(text) <= _PREMISE_CHARS:
+        return text
+    return text[:_PREMISE_CHARS].rsplit(" ", 1)[0] + " …"
 
 
 def castable_subjects(
@@ -373,7 +386,11 @@ def build_outline_user_prompt(
 
 
 def build_scenes_user_prompt(outline_json: str, premise: str = "") -> str:
-    premise_block = f"Premise:\n{premise.strip()}\n\n" if premise.strip() else ""
+    premise_block = (
+        f"Premise (wins where the outline differs):\n{premise.strip()}\n\n"
+        if premise.strip()
+        else ""
+    )
     return (
         f"{premise_block}Story outline:\n{outline_json}\n\n"
         "Write the scene list JSON."
@@ -388,6 +405,7 @@ def build_shots_user_prompt(
     next_scene_name: Optional[str],
     guidance: Mapping[str, float],
     is_turn_scene: bool,
+    premise: str = "",
 ) -> str:
     arc = ", ".join(scene.get("arc_beats") or []) or "unspecified"
     turn_directive = (
@@ -398,10 +416,16 @@ def build_shots_user_prompt(
         else "This scene does not contain the story's turn: every shot "
         "sets is_turn false.\n"
     )
+    brief = f"Brief: {scene['brief']}\n" if scene.get("brief") else ""
     return (
-        f"Story outline:\n{outline_json}\n\n"
-        f"Scene to break into shots: {scene['name']}"
+        "When two sections disagree, the earlier one in this list wins: "
+        "LENGTH, STORY, SCENE, OUTLINE.\n\n"
+        f"STORY\nPremise: {premise_text(premise) or 'not given'}\n\n"
+        f"OUTLINE\n{outline_json}\n\n"
+        f"SUBJECTS (use these exact names)\n{_roster_lines(subjects)}\n\n"
+        f"SCENE\nScene to break into shots: {scene['name']}"
         f" — {scene.get('setting') or scene.get('location') or ''}\n"
+        f"{brief}"
         f"Mood: {scene.get('mood') or 'unspecified'}; "
         f"lighting: {scene.get('lighting') or 'unspecified'}; "
         f"time: {scene.get('time_of_day') or 'unspecified'}\n"
@@ -409,14 +433,14 @@ def build_shots_user_prompt(
         f"Emotional charge (protagonist's POV, -5..+5): opens at "
         f"{scene.get('charge_in')}, closes at {scene.get('charge_out')}\n"
         f"Previous scene: {prev_scene_name or '(story opening)'}\n"
-        f"Next scene: {next_scene_name or '(story ending)'}\n\n"
-        f"Subjects (use these exact names):\n{_roster_lines(subjects)}\n\n"
-        f"{turn_directive}"
-        "Write the shot list JSON.\n"
+        f"Next scene: {next_scene_name or '(story ending)'}\n"
+        f"{turn_directive}\n"
+        "LENGTH\n"
         f"Produce between {int(guidance['shots_min'])} and "
         f"{int(guidance['shots_max'])} shots, each lasting between "
         f"{guidance['panel_min_s']:.0f} and {guidance['panel_max_s']:.0f} "
-        "seconds."
+        "seconds.\n\n"
+        "Write the shot list JSON."
     )
 
 
@@ -441,6 +465,15 @@ def scene_context_block(outline: Mapping[str, Any], scene: Mapping[str, Any]) ->
     return "".join(parts)
 
 
+def closing_state(panel: Mapping[str, Any]) -> Optional[str]:
+    """Where a shot leaves people: its ``end_state``, else what its last beat
+    does."""
+    if panel.get("end_state"):
+        return str(panel["end_state"])
+    beats = panel.get("beats") or []
+    return str(beats[-1]["action"]) if beats else None
+
+
 def build_beats_user_prompt(
     outline: Mapping[str, Any],
     scene: Mapping[str, Any],
@@ -448,8 +481,12 @@ def build_beats_user_prompt(
     subjects: Sequence[Mapping[str, Any]],
     guidance: Mapping[str, float],
     prev_panel_action: Optional[str],
-    prev_beat_summary: Optional[str],
+    prev_framing: Optional[str],
+    premise: str = "",
+    prev_end_state: Optional[str] = None,
 ) -> str:
+    """``prev_end_state`` is the state people are in when this shot starts;
+    for a scene's first shot it comes from the scene before."""
     duration = float(panel.get("duration_s") or 12.0)
     turn_line = (
         "This shot is the story's TURN: reserve its tightest framing for "
@@ -459,34 +496,44 @@ def build_beats_user_prompt(
     )
     if prev_panel_action:
         prev_block = f"Previous shot in this scene: {prev_panel_action}\n"
-        if prev_beat_summary:
-            prev_block += (
-                f"The previous shot's last beat ended on: {prev_beat_summary}\n"
-            )
+        if prev_end_state:
+            prev_block += f"It left people like this: {prev_end_state}\n"
+        if prev_framing:
+            prev_block += f"Its last framing: {prev_framing}\n"
     else:
         prev_block = (
             "This is the scene's opening shot: the first beat must "
             "establish the space wide (WS or EWS).\n"
         )
+        if prev_end_state:
+            prev_block += f"The scene before it ended with: {prev_end_state}\n"
+    end_line = (
+        f"The shot must end with: {panel['end_state']}\n"
+        if panel.get("end_state")
+        else ""
+    )
     return (
+        "When two sections disagree, the earlier one in this list wins: "
+        "LENGTH, THIS SHOT, BEFORE THIS SHOT, SCENE, STORY.\n\n"
+        f"STORY\nPremise: {premise_text(premise) or 'not given'}\n"
         f"Story logline: {outline.get('logline') or ''}\n"
-        f"Tone: {outline.get('tone') or 'unspecified'}\n"
-        f"Scene: {scene['name']} — setting: "
+        f"Tone: {outline.get('tone') or 'unspecified'}\n\n"
+        f"SUBJECTS (assign per beat; exact names)\n"
+        f"{_roster_lines(subjects)}\n\n"
+        f"SCENE\n{scene['name']} — setting: "
         f"{scene.get('setting') or scene.get('location') or 'unspecified'}\n"
         f"Time: {scene.get('time_of_day') or 'unspecified'}; "
         f"lighting: {scene.get('lighting') or 'unspecified'}; "
         f"mood: {scene.get('mood') or 'unspecified'}\n"
-        f"{scene_context_block(outline, scene)}"
-        f"Shot: {panel['action']}\n"
+        f"{scene_context_block(outline, scene)}\n"
+        f"BEFORE THIS SHOT\n{prev_block}\n"
+        f"THIS SHOT\nShot: {panel['action']}\n"
         f"Shot subtext: {panel.get('subtext') or 'unspecified'}\n"
-        f"{turn_line}"
-        f"{prev_block}"
-        f"Target duration: {duration:.0f} seconds\n"
+        f"{end_line}{turn_line}\n"
+        f"LENGTH\nTarget duration: {duration:.0f} seconds\n"
         f"Produce {int(guidance['beats_min'])} to "
         f"{int(guidance['beats_max'])} beats of roughly "
-        f"{guidance['beat_asl_s']:.0f} seconds each.\n"
-        f"Subject roster (assign per beat; exact names):\n"
-        f"{_roster_lines(subjects)}\n\n"
+        f"{guidance['beat_asl_s']:.0f} seconds each.\n\n"
         "Write the beat list JSON."
     )
 
@@ -661,6 +708,7 @@ def validate_shots_response(raw: str) -> List[Dict[str, Any]]:
                 "action": action,
                 "duration_s": duration if duration > 0 else 12.0,
                 "subtext": _clean(p.get("subtext")),
+                "end_state": _clean(p.get("end_state")),
                 "is_turn": 1 if p.get("is_turn") else 0,
             }
         )
@@ -740,6 +788,7 @@ def validate_beats_response(
             "is_cut": 1 if b.get("is_cut") else 0,
             "sound": _clean(b.get("sound")),
             "dialog": dialog,
+            "exchange": _clean(b.get("exchange")),
             "composition": (
                 b.get("composition")
                 if b.get("composition") in COMPOSITION_VALUES
@@ -846,8 +895,11 @@ def lint_scene_dialogue(
             sid = d.get("subject_id")
             if sid in name_by_id:
                 lines[sid] = lines.get(sid, 0) + 1
+    # The roster also holds things typed as characters ("the brooch"). The
+    # outline gives a voice to whoever can speak, so only they are missed.
+    voiced = {int(s["id"]) for s in characters if (s.get("voice") or "").strip()}
     for sid, n in presence.items():
-        if n >= presence_floor and lines.get(sid, 0) == 0:
+        if sid in voiced and n >= presence_floor and lines.get(sid, 0) == 0:
             out.append(
                 f"{name_by_id[sid]} is present in {n} beats of this "
                 f"{scene_function} scene but never speaks — give them at "
@@ -863,6 +915,14 @@ def lint_scene_dialogue(
                     "alternate the exchange"
                 )
     return out
+
+
+def lint_outline(outline: Mapping[str, Any]) -> List[str]:
+    return [
+        problem
+        for s in outline.get("subjects") or []
+        for problem in lint_choices(s["name"], s, ("description", "voice"))
+    ]
 
 
 def lint_scene_charges(
@@ -934,6 +994,38 @@ def lint_shots(panels: Sequence[Mapping[str, Any]], scene_is_turn: bool) -> List
                 f"shot {i}'s subtext restates its action — subtext is what "
                 "the shot means but does not show"
             )
+        if not (p.get("end_state") or "").strip():
+            out.append(
+                f"shot {i} has an empty end_state — say where each person is "
+                "when it ends, their posture and what they hold"
+            )
+        out.extend(lint_choices(f"shot {i}", p, ("action", "end_state")))
+    out.extend(_lint_repeats("shot", panels, ()))
+    return out
+
+
+def _content_words(text: Any) -> frozenset:
+    """A text's words worth comparing: no short words, no plural or verb s."""
+    words = re.findall(r"[^\W\d_]{4,}", str(text or "").lower())
+    return frozenset(w.rstrip("s") for w in words)
+
+
+def _lint_repeats(
+    kind: str, items: Sequence[Mapping[str, Any]], earlier: Sequence[str]
+) -> List[str]:
+    """Actions that say nearly the same as one before them."""
+    out: List[str] = []
+    seen = [_content_words(a) for a in earlier]
+    for i, item in enumerate(items, 1):
+        words = _content_words(item.get("action"))
+        if len(words) >= 3 and any(
+            len(words & s) >= 0.75 * len(words | s) for s in seen
+        ):
+            out.append(
+                f"{kind} {i} repeats an action that already happened: "
+                f'"{item["action"]}" — move the story on instead'
+            )
+        seen.append(words)
     return out
 
 
@@ -943,8 +1035,10 @@ def lint_beats(
     is_turn_panel: bool,
     is_scene_opener: bool,
     prev_shot_sizes: Sequence[Optional[str]] = (),
+    prev_actions: Sequence[str] = (),
 ) -> List[str]:
-    out: List[str] = []
+    """``prev_actions``: the beats of the scene's earlier shots."""
+    out: List[str] = _lint_repeats("beat", beats, prev_actions)
     sizes = list(prev_shot_sizes) + [b.get("shot_size") for b in beats]
     run = 1
     for i in range(1, len(sizes)):
@@ -965,6 +1059,16 @@ def lint_beats(
                 "the space wide: use WS or EWS"
             )
     for i, b in enumerate(beats, 1):
+        out.extend(
+            lint_choices(f"beat {i}", b, ("action", "emotional_intent", "sound"))
+        )
+        spoken = says_speech(b.get("action")) or says_speech(b.get("emotional_intent"))
+        if spoken and not (b.get("exchange") or "").strip():
+            out.append(
+                f'beat {i} says that someone speaks ("{spoken}") but has no '
+                "exchange — describe the exchange, or describe what they do "
+                "without speaking"
+            )
         motion = b.get("camera_motion")
         if (
             motion

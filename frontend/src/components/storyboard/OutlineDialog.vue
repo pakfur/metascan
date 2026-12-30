@@ -15,6 +15,7 @@ const STAGE_LABEL: Record<ComposeStage, string> = {
   scenes: 'Scenes',
   shots: 'Shots',
   beats: 'Beats',
+  dialogue: 'Dialogue',
 }
 
 const props = defineProps<{ open: boolean }>()
@@ -46,7 +47,7 @@ function syncField(local: Ref<string>, snap: Ref<string>, serverVal: string): vo
   }
 }
 
-// One checkbox per COMPOSE_STAGES entry. Defaults to scenes+shots+beats
+// One checkbox per COMPOSE_STAGES entry. Defaults to all but the outline
 // checked the first time an outline exists (spec §6: partial re-runs) --
 // `stagesInitialized` makes that a one-shot default so a user who
 // deliberately unchecks everything doesn't get overridden on the next
@@ -56,6 +57,7 @@ const stageChecks = reactive<Record<ComposeStage, boolean>>({
   scenes: false,
   shots: false,
   beats: false,
+  dialogue: false,
 })
 let stagesInitialized = false
 
@@ -81,6 +83,7 @@ watch(
       stageChecks.scenes = true
       stageChecks.shots = true
       stageChecks.beats = true
+      stageChecks.dialogue = true
       stagesInitialized = true
     }
   },

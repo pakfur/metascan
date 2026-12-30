@@ -44,6 +44,12 @@ _REQUIRED_WIDGETS: Dict[str, Tuple[str, ...]] = {
     # Longest output edge in pixels on a primitive the graph caps its scale
     # with; 0 means no limit. The graph never goes below the source size.
     "MS_MAX_SIZE": ("value",),
+    # Carrying a clip's motion and sound into the next one (the H3 Motion
+    # Context nodes): the loader of the previous clip's latent, the node that
+    # holds its ending at the start of the new clip, and the latent saver.
+    "MS_CONTEXT_LATENT": ("latent_path", "clip_index", "folder"),
+    "MS_CONTEXT": ("context_length", "geiru_drop"),
+    "MS_SAVE_LATENT": ("filename_prefix",),
     # MS_DENOISE is special-cased: a sampler's "denoise" (KSampler, Ultimate SD
     # Upscale) or a primitive's "value" feeding one. A node has one title, so
     # a sampler already titled MS_SEED takes its denoise from a primitive.
@@ -108,6 +114,14 @@ class Bindings:
     denoise_widget: Optional[str] = None
     model: Optional[str] = None
     model_widget: Optional[str] = None
+    context_latent: Optional[str] = None
+    context: Optional[str] = None
+    save_latent: Optional[str] = None
+
+    @property
+    def can_continue(self) -> bool:
+        """Whether this workflow can carry one clip into the next."""
+        return None not in (self.context_latent, self.context, self.save_latent)
 
     def to_json(self) -> str:
         return json.dumps(asdict(self), sort_keys=True)
@@ -274,6 +288,9 @@ def resolve_bindings(workflow: Dict[str, Any], kind: str) -> Bindings:
         denoise_widget=_denoise_widget(workflow, denoise) if denoise else None,
         model=model,
         model_widget=_model_widget(workflow, model) if model else None,
+        context_latent=found.get("MS_CONTEXT_LATENT"),
+        context=found.get("MS_CONTEXT"),
+        save_latent=found.get("MS_SAVE_LATENT"),
     )
 
 
@@ -310,6 +327,13 @@ class GenerationParams:
     max_size: Optional[int] = None
     denoise: Optional[float] = None
     model: Optional[str] = None
+    # ComfyUI-side name of the previous clip's latent; None starts afresh.
+    context_latent: Optional[str] = None
+    context_frames: int = 22
+    geiru_drop: bool = False
+    # The submitter's own notes for when the job's output comes back. Never
+    # written to the graph.
+    meta: Dict[str, Any] = field(default_factory=dict)
 
     def to_json(self) -> str:
         return json.dumps(asdict(self), sort_keys=True)
@@ -332,6 +356,35 @@ def _is_lora_entry(key: str, value: Any) -> bool:
     if _LORA_ENTRY_KEY.match(key):
         return True
     return isinstance(value, dict) and "lora" in value
+
+
+def _drop_unused_reference_slots(
+    graph: Dict[str, Any], bindings: Bindings, params: GenerationParams
+) -> None:
+    """Take the reference slots this job does not fill out of the graph.
+
+    Left in, a slot would feed the picture or voice baked into the workflow
+    file to the video, or fail the job when that file is gone. Only slots that
+    feed nothing but the optional ``ref_images.*`` / ``ref_audios.*`` inputs of
+    MiniMax H3 are removed; any other wiring is left as it is."""
+    images = (bindings.ref_image, bindings.ref_image_2, bindings.ref_image_3)
+    voices = (bindings.audio, bindings.audio_2)
+    used = len(params.ref_images) or (1 if params.ref_image is not None else 0)
+    unused = [b for b in images if b is not None][used:]
+    unused += [b for b in voices if b is not None][len(params.audio_refs) :]
+    for slot in unused:
+        links = [
+            (node["inputs"], key)
+            for node in graph.values()
+            for key, value in (node.get("inputs") or {}).items()
+            if isinstance(value, list) and value and str(value[0]) == slot
+        ]
+        if links and all(
+            key.startswith(("ref_images.", "ref_audios.")) for _, key in links
+        ):
+            for inputs, key in links:
+                del inputs[key]
+            del graph[slot]
 
 
 def apply_overrides(
@@ -528,6 +581,28 @@ def apply_overrides(
                 "A model was supplied but this workflow has no MS_MODEL node."
             )
         write(bindings.model, bindings.model_widget, params.model)
+
+    if params.context_latent is not None and not bindings.can_continue:
+        raise BindingError(
+            "A clip to continue from was supplied but this workflow lacks one "
+            "of the MS_CONTEXT_LATENT, MS_CONTEXT and MS_SAVE_LATENT nodes."
+        )
+    _drop_unused_reference_slots(graph, bindings, params)
+
+    # Always written, so nothing baked into the graph is ever continued from.
+    # clip_index 0 loads nothing: the graph then runs as an ordinary clip.
+    if bindings.context_latent is not None:
+        write(bindings.context_latent, "folder", "input")
+        write(bindings.context_latent, "latent_path", params.context_latent or "")
+        write(bindings.context_latent, "clip_index", 1 if params.context_latent else 0)
+    if bindings.context is not None:
+        # A combo of strings, not a number.
+        write(bindings.context, "context_length", str(params.context_frames))
+        write(
+            bindings.context,
+            "geiru_drop",
+            bool(params.context_latent and params.geiru_drop),
+        )
 
     return graph
 

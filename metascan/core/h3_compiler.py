@@ -31,7 +31,7 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Dict, FrozenSet, List, Mapping, Optional, Sequence, Set, Tuple
 
 from metascan.core.storyboard_brief import ANGLES, LENSES, SHOT_SIZES
@@ -95,6 +95,10 @@ class SpeakerLine:
 class SpeakerPlan:
     lines: List[SpeakerLine]
     voice_by_id: Dict[str, str]  # "S1" -> establishing voice description
+    # "S1" -> the roster subject's own ``voice``; only speakers that have one.
+    # Unlike ``voice_by_id`` it never holds a line's voice or a placeholder,
+    # so it is safe to write into the prompt.
+    roster_voice_by_id: Dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -110,11 +114,19 @@ class Timeline:
     duration_s: float
     alignment_line: Optional[str]  # None for t2va/ref2va
     # Per-beat rescaled start times, index-aligned with the beats passed to
-    # compute_timeline. Equal to the shot starts in the normal beat==shot
-    # mapping; in POV mode (single merged [Shot 1]) these are what the
-    # prose renderer embeds as in-shot "At MM:SS.mmm" timestamps. Default
+    # compute_timeline. A shot can hold several beats; the prose renderer
+    # embeds the later ones' starts as in-shot "At MM:SS.mmm" times. Default
     # keeps direct Timeline(...) constructions in older tests valid.
     beat_starts: Tuple[float, ...] = ()
+    # A clip that continues from the previous one (clip_joins.ClipTiming).
+    # start_s: where its own beats begin; end_s: where they end, None for the
+    # end of the clip; opening_framing: the previous framing it holds, as its
+    # own [Shot 1], before cutting to a new one; opening_cast: who of its
+    # subjects is in that opening.
+    start_s: float = 0.0
+    end_s: Optional[float] = None
+    opening_framing: Optional[str] = None
+    opening_cast: Tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -257,6 +269,7 @@ def assign_speakers(
     subject_by_id = {s["id"]: s for s in subjects}
     key_to_speaker: Dict[Tuple[str, Any], str] = {}
     voice_by_id: Dict[str, str] = {}
+    roster_voice_by_id: Dict[str, str] = {}
     lines: List[SpeakerLine] = []
     next_n = 1
 
@@ -276,6 +289,9 @@ def assign_speakers(
                 next_n += 1
                 if subject_id is not None:
                     subject = subject_by_id.get(subject_id) or {}
+                    roster_voice = str(subject.get("voice") or "").strip()
+                    if roster_voice:
+                        roster_voice_by_id[speaker_id] = roster_voice
                     voice_by_id[speaker_id] = (
                         subject.get("voice") or d.get("voice") or "a voice"
                     )
@@ -300,7 +316,11 @@ def assign_speakers(
                 )
             )
 
-    return SpeakerPlan(lines=lines, voice_by_id=voice_by_id)
+    return SpeakerPlan(
+        lines=lines,
+        voice_by_id=voice_by_id,
+        roster_voice_by_id=roster_voice_by_id,
+    )
 
 
 # -- Timeline --------------------------------------------------------------
@@ -349,47 +369,65 @@ def compute_timeline(
     mode: str,
     refplan: RefPlan,
     pov: bool = False,
+    start_s: float = 0.0,
+    end_s: Optional[float] = None,
+    opening_framing: Optional[str] = None,
+    opening_cast: Sequence[int] = (),
 ) -> Timeline:
-    """Rescale beat durations to sum exactly to ``duration_s`` and map
-    every beat to its own ``[Shot n]``.
+    """Rescale beat durations to sum exactly to ``duration_s`` and group
+    the beats into ``[Shot n]`` sections.
 
-    Beat == shot is deliberate: the storyboard's beat breakdown IS the
-    shot script, and the compiled ``detailed_description`` must follow it
-    exactly — one ``[Shot n]`` per beat, each carrying its start
-    timestamp (the end time of the previous beat). ``is_cut`` no longer
-    changes the grouping; it only tunes the deterministic phrasing in
-    ``render_detailed_description`` ("the shot cuts" vs a continuous
-    transition).
+    A new ``[Shot n]`` starts only at a beat with ``is_cut`` set: the
+    ref-guide defines a later shot's ``At MM:SS.mmm`` as a cut time, so
+    giving an uncut beat its own section asks H3 for a cut. Uncut beats
+    join the running shot, and their timing moves into its prose via
+    ``Timeline.beat_starts``. The first beat always opens ``[Shot 1]``.
 
-    ``pov=True`` instead merges every beat into a single ``[Shot 1]``:
-    MiniMax only retains a first-person vantage when the whole video is
-    one continuous shot, so the beat timing moves into the shot's prose
-    ("At MM:SS.mmm, ...") via ``Timeline.beat_starts``, which carries the
-    per-beat rescaled start times in both modes."""
+    ``pov=True`` merges every beat into a single ``[Shot 1]``, cuts
+    included: MiniMax only retains a first-person vantage when the whole
+    video is one continuous shot.
+
+    In a joined clip the beats fill ``start_s`` to ``end_s`` of the
+    ``duration_s`` H3 samples. ``opening_framing`` (not with ``pov``) puts a
+    beat-less ``[Shot 1]`` in front that holds the previous clip's framing;
+    the clip's own first beat then opens ``[Shot 2]`` with a cut."""
     n = len(beats)
+    span_s = (duration_s if end_s is None else end_s) - start_s
     orig_durations = [float(b.get("duration_s") or 0.0) for b in beats]
     total = sum(orig_durations)
     if total > 0:
-        scale = duration_s / total
+        scale = span_s / total
         rescaled = [d * scale for d in orig_durations]
     elif n > 0:
-        rescaled = [duration_s / n] * n
+        rescaled = [span_s / n] * n
     else:
         rescaled = []
 
     starts: List[float] = []
-    cum = 0.0
+    cum = start_s
     for i in range(n):
         starts.append(cum)
         cum += rescaled[i]
 
-    if pov and n > 0:
-        shots = [TimelineShot(number=1, start_s=0.0, beat_indices=list(range(n)))]
-    else:
-        shots = [
-            TimelineShot(number=i + 1, start_s=starts[i], beat_indices=[i])
-            for i in range(n)
-        ]
+    shots: List[TimelineShot] = []
+    if pov:
+        opening_framing = None
+    if opening_framing is not None:
+        shots.append(TimelineShot(number=1, start_s=0.0, beat_indices=[]))
+    for i, beat in enumerate(beats):
+        if not shots and start_s > 0:
+            # The held frames belong to the first shot.
+            shots.append(TimelineShot(number=1, start_s=0.0, beat_indices=[i]))
+        elif (
+            not shots
+            or (opening_framing is not None and i == 0)
+            or (beat.get("is_cut") and not pov)
+        ):
+            shots.append(
+                TimelineShot(number=len(shots) + 1, start_s=starts[i], beat_indices=[i])
+            )
+        else:
+            shots[-1].beat_indices.append(i)
 
     alignment_line = _build_alignment_line(mode, refplan, duration_s, shots)
     return Timeline(
@@ -397,6 +435,10 @@ def compute_timeline(
         duration_s=duration_s,
         alignment_line=alignment_line,
         beat_starts=tuple(starts),
+        start_s=start_s,
+        end_s=end_s,
+        opening_framing=opening_framing,
+        opening_cast=tuple(opening_cast),
     )
 
 
@@ -635,9 +677,9 @@ def render_retention_analysis(
     """Section 3 retention lines.
 
     With ``beats`` (index-aligned with ``timeline``), each subject's
-    ``(appears in ...)`` list is computed per beat from
-    ``beat["subject_ids"]`` -- a subject cast in beats 0 and 2 of a
-    three-beat panel is told to appear in ``[Shot 1], [Shot 3]`` only.
+    ``(appears in ...)`` list holds the shots with a beat that casts it
+    (``beat["subject_ids"]``) -- a subject cast in the first and last of
+    three shots is told to appear in ``[Shot 1], [Shot 3]`` only.
     Telling H3 every panel subject is present in every shot (the old
     panel-scoped behavior, kept when ``beats`` is None) staged absent
     characters into shots and drifted identity across in-clip cuts. A
@@ -658,19 +700,18 @@ def render_retention_analysis(
         cast: List[int] = []
         spoken: List[int] = []
         for shot in timeline.shots:
-            for i in shot.beat_indices:
-                if i >= len(beats):
-                    continue
-                beat = beats[i]
-                if subject_id in (beat.get("subject_ids") or []):
-                    cast.append(shot.number)
-                    break
-                if any(
-                    d.get("subject_id") == subject_id
-                    for d in (beat.get("dialog") or [])
-                ):
-                    spoken.append(shot.number)
-                    break
+            if not shot.beat_indices and subject_id in timeline.opening_cast:
+                cast.append(shot.number)
+                continue
+            shot_beats = [beats[i] for i in shot.beat_indices if i < len(beats)]
+            if any(subject_id in (b.get("subject_ids") or []) for b in shot_beats):
+                cast.append(shot.number)
+            elif any(
+                d.get("subject_id") == subject_id
+                for b in shot_beats
+                for d in (b.get("dialog") or [])
+            ):
+                spoken.append(shot.number)
         numbers = cast or spoken
         if not numbers:
             return shot_list
@@ -719,7 +760,12 @@ def render_retention_analysis(
     return "\n".join(lines)
 
 
-def _dialog_clause(sl: SpeakerLine) -> str:
+_LEADING_ARTICLE_RE = re.compile(r"^(?:an?|the)\s+", re.IGNORECASE)
+
+
+def _dialog_clause(sl: SpeakerLine, roster_voice: str = "") -> str:
+    """``<Subject N> (Sx) says in a {voice}, {delivery}, <d>...</d>``. The
+    line's own voice wins; ``roster_voice`` fills in when it has none."""
     # The beats stage sometimes parrots the line text into ``voice`` (it
     # should be a timbre like "soft female voice") — treat that as unset
     # rather than rendering "says in a Hello? voice". Containment either
@@ -730,6 +776,7 @@ def _dialog_clause(sl: SpeakerLine) -> str:
     voice_norm = voice.lower()
     if text_norm and (text_norm in voice_norm or voice_norm in text_norm):
         voice = ""
+    voice = _LEADING_ARTICLE_RE.sub("", (voice or roster_voice).strip(" ."))
     speaker = (
         f"{sl.subject_label} ({sl.speaker_id})"
         if sl.subject_label
@@ -738,7 +785,8 @@ def _dialog_clause(sl: SpeakerLine) -> str:
     clause = "says"
     if voice:
         suffix = "" if "voice" in voice.lower() else " voice"
-        clause += f" in a {voice}{suffix}"
+        article = "an" if voice[0].lower() in "aeiou" else "a"
+        clause += f" in {article} {voice}{suffix}"
     if sl.delivery:
         clause += f", {sl.delivery.strip()},"
     return f"{speaker} {clause} <d>[{sl.language}] {sl.text}</d>"
@@ -778,6 +826,91 @@ def _sentence(text: str) -> str:
     return s if s[-1] in ".!?" else s + "."
 
 
+def _intro_voices(speakers: SpeakerPlan) -> Dict[Tuple[int, int], str]:
+    """``(beat_index, line_index)`` -> roster voice, for each speaker's first
+    line. Later lines rely on the stable ``(Sx)`` id; a speaker whose first
+    line carries its own voice is already introduced."""
+    out: Dict[Tuple[int, int], str] = {}
+    seen: Set[str] = set()
+    for sl in speakers.lines:
+        if sl.speaker_id in seen:
+            continue
+        seen.add(sl.speaker_id)
+        voice = speakers.roster_voice_by_id.get(sl.speaker_id)
+        if voice:
+            out[(sl.beat_index, sl.line_index)] = voice
+    return out
+
+
+def _lower_article(text: str) -> str:
+    """Lowercase a leading "A"/"An"/"The" for use mid-sentence. Any other
+    first word is left alone: it may be a name."""
+    return _LEADING_ARTICLE_RE.sub(lambda m: m.group(0).lower(), text)
+
+
+def _carry_on_sentence(end_s: float) -> str:
+    """For the frames that the next clip makes again."""
+    return (
+        f"From {format_timecode(end_s)} to the end, the same movement carries "
+        "on and nobody speaks."
+    )
+
+
+def framing_phrase(beat: Mapping[str, Any]) -> str:
+    """A beat's shot size, angle and lens in words; empty when none is set."""
+    bits = [
+        SHOT_SIZES.get(beat.get("shot_size") or ""),
+        ANGLES.get(beat.get("angle") or ""),
+        LENSES.get(beat.get("lens") or ""),
+    ]
+    return ", ".join(b for b in bits if b)
+
+
+# What a beat's light_quality adds to the scene's lighting. ``composition`` is
+# not rendered: the beats stage answers "centered" nearly every time.
+_LIGHT_PHRASES: Dict[str, str] = {
+    "hard": "Hard directional light cuts crisp shadows.",
+    "soft": "The light is soft and diffuse.",
+    "dappled": "Dappled light breaks across the scene.",
+    "practical": "The light comes from the lamps visible in the scene.",
+    "window": "The light falls in from a window.",
+    "firelight": "Flickering firelight lights the scene.",
+    "ambient": "The light is even and ambient.",
+}
+
+
+def _scene_sentences(scene: Mapping[str, Any], refplan: Optional[RefPlan]) -> List[str]:
+    """Where, when and in what light the clip plays. The setting is left out
+    when the scene has an environment Subject: its definition carries it."""
+    has_environment = refplan is not None and refplan.environment_label is not None
+    setting = "" if has_environment else scene.get("setting") or scene.get("location")
+    out: List[str] = []
+    for lead, value in (
+        ("The setting is", setting),
+        ("The time of day is", scene.get("time_of_day")),
+        ("The lighting is", scene.get("lighting")),
+    ):
+        text = " ".join(str(value or "").split())
+        if text:
+            out.append(_sentence(f"{lead} {_lower_article(text)}"))
+    return out
+
+
+def _unchanged_scene_sentences(scene: Mapping[str, Any]) -> List[str]:
+    """What a cut must not change. H3 draws the shot after a cut largely from
+    that shot's own text: told the weather and light only at the top, it
+    turned a storm into blue sky two cuts later."""
+    out = ["The place and the weather are unchanged."]
+    for lead, key in (
+        ("The time of day is still", "time_of_day"),
+        ("The lighting is still", "lighting"),
+    ):
+        text = " ".join(str(scene.get(key) or "").split())
+        if text:
+            out.append(_sentence(f"{lead} {_lower_article(text)}"))
+    return out if len(out) > 1 else []
+
+
 def render_detailed_description(
     style: str,
     beats: Sequence[Mapping[str, Any]],
@@ -785,20 +918,23 @@ def render_detailed_description(
     speakers: SpeakerPlan,
     subjects: Sequence[Mapping[str, Any]] = (),
     refplan: Optional[RefPlan] = None,
+    scene: Optional[Mapping[str, Any]] = None,
 ) -> str:
     """Deterministic ``detailed_description``: the beat breakdown IS the
     shot script, rendered verbatim rather than paraphrased by the VLM.
 
-    One ``[Shot n]`` per beat (beat == shot, see ``compute_timeline``);
-    every shot after the first carries its ``At MM:SS.mmm`` start
-    timestamp per the ref-guide §5 cut-time convention. Each shot block
-    is the beat's action prose (roster-name mentions swapped for their
-    ``<Subject N>`` labels), an optional framing sentence rendered from
-    the beat's ``shot_size``/``angle``/``lens`` (via the
-    ``SHOT_SIZES``/``ANGLES``/``LENSES`` phrase maps in
-    ``storyboard_brief``; omitted entirely when the beat carries none of
-    the three), its canonical camera phrase, its dialog as
-    ``(Sx)``-tagged ``<d>`` spans, and its sound event."""
+    Opens with the style and, given ``scene``, its setting, time of day
+    and lighting. Then one block per ``[Shot n]`` (see
+    ``compute_timeline``); every shot after the first carries its
+    ``At MM:SS.mmm`` cut time per the ref-guide §5 convention, and every
+    later beat inside a shot opens with its own start time; a shot after a
+    cut repeats the scene's time of day and lighting. A beat is its
+    action prose (roster names swapped for their ``<Subject N>`` labels),
+    its acting (``emotional_intent``), its framing
+    (``SHOT_SIZES``/``ANGLES``/``LENSES`` phrases), its light, its
+    canonical camera phrase, its dialog as ``(Sx)``-tagged ``<d>`` spans,
+    and its sound event. Within a shot, framing and camera are written
+    again only when they change."""
 
     def _labeled(text: str) -> str:
         if refplan is None or not subjects:
@@ -809,7 +945,18 @@ def render_detailed_description(
     for sl in speakers.lines:
         lines_by_beat.setdefault(sl.beat_index, []).append(sl)
 
-    parts = [f"The target video is in a {style} style."]
+    intro_voices = _intro_voices(speakers)
+
+    def _dialog(bi: int) -> List[str]:
+        return [
+            _dialog_clause(sl, intro_voices.get((bi, sl.line_index), ""))
+            for sl in sorted(lines_by_beat.get(bi, []), key=lambda x: x.line_index)
+        ]
+
+    opening = [f"The target video is in a {style} style."]
+    if scene is not None:
+        opening.extend(_labeled(s) for s in _scene_sentences(scene, refplan))
+    parts = [" ".join(opening)]
 
     pov = pov_subject(subjects, refplan) if refplan is not None else None
     if pov is not None:
@@ -829,57 +976,100 @@ def render_detailed_description(
             action = _labeled(str(beat.get("action") or "")).strip()
             if action:
                 pieces.append(("sentence", action))
-            for sl in sorted(lines_by_beat.get(bi, []), key=lambda x: x.line_index):
-                pieces.append(("raw", _dialog_clause(sl)))
+            acting = _labeled(str(beat.get("emotional_intent") or "")).strip()
+            if acting:
+                pieces.append(("sentence", acting))
+            pieces.extend(("raw", clause) for clause in _dialog(bi))
             sound = beat.get("sound")
             if sound:
                 pieces.append(("sentence", _labeled(str(sound))))
             if not pieces:
                 continue
+            timed = bi > 0 or timeline.start_s > 0
             for j, (kind, piece) in enumerate(pieces):
-                if bi > 0 and j == 0 and bi < len(timeline.beat_starts):
+                if timed and j == 0 and bi < len(timeline.beat_starts):
                     piece = f"At {format_timecode(timeline.beat_starts[bi])}, {piece}"
                 pov_sentences.append(_sentence(piece) if kind == "sentence" else piece)
+        if timeline.end_s is not None:
+            pov_sentences.append(_carry_on_sentence(timeline.end_s))
         parts.append(" ".join(pov_sentences))
         return "\n".join(parts)
 
     for shot in timeline.shots:
-        bi = shot.beat_indices[0]
-        beat = beats[bi] if bi < len(beats) else {}
-        if shot.number == 1:
-            header = "[Shot 1]"
-        elif beat.get("is_cut"):
-            header = f"[Shot {shot.number}] At {format_timecode(shot.start_s)}, the shot cuts."
-        else:
-            header = (
-                f"[Shot {shot.number}] At {format_timecode(shot.start_s)}, "
-                "continuing without a cut."
-            )
+        header = f"[Shot {shot.number}]"
+        if shot.number > 1:
+            header += f" At {format_timecode(shot.start_s)}, the shot cuts."
 
         sentences: List[str] = []
-        action = _sentence(_labeled(str(beat.get("action") or "")))
-        if action:
-            sentences.append(action)
-        framing_bits = [
-            SHOT_SIZES.get(beat.get("shot_size") or ""),
-            ANGLES.get(beat.get("angle") or ""),
-            LENSES.get(beat.get("lens") or ""),
-        ]
-        framing = ", ".join(b for b in framing_bits if b)
-        if framing:
-            sentences.append(f"The shot is framed as a {framing}.")
-        camera = render_camera(
-            beat.get("camera_motion"),
-            beat.get("camera_amplitude"),
-            beat.get("camera_speed"),
-        )
-        if camera:
-            sentences.append(f"The camera {camera}.")
-        for sl in sorted(lines_by_beat.get(bi, []), key=lambda x: x.line_index):
-            sentences.append(_dialog_clause(sl))
-        sound = beat.get("sound")
-        if sound:
-            sentences.append(_sentence(_labeled(str(sound))))
+        if shot.number == 1 and timeline.opening_framing is not None:
+            framing = timeline.opening_framing
+            sentences.append(
+                "The shot continues from the previous clip without a break, "
+                + (f"still framed as a {framing}. " if framing else "")
+                + "Everyone in it carries on with small natural movements and "
+                "nobody speaks."
+            )
+        elif shot.number == 1 and timeline.start_s > 0:
+            sentences.append(
+                "The shot continues from the previous clip without a break, "
+                "in the same framing and with the same movement."
+            )
+        shown_framing = shown_light = ""
+        shown_camera: Optional[str] = None
+        for bi in shot.beat_indices:
+            beat = beats[bi] if bi < len(beats) else {}
+            beat_sentences: List[str] = []
+            action = _labeled(str(beat.get("action") or "")).strip()
+            if action:
+                beat_sentences.append(_sentence(action))
+            acting = _labeled(str(beat.get("emotional_intent") or "")).strip()
+            if acting:
+                beat_sentences.append(_sentence(acting))
+            framing = framing_phrase(beat)
+            if framing and framing != shown_framing:
+                beat_sentences.append(
+                    f"The framing becomes a {framing}."
+                    if shown_framing
+                    else f"The shot is framed as a {framing}."
+                )
+                shown_framing = framing
+            if (
+                scene is not None
+                and shot.number > 1
+                and bi == shot.beat_indices[0]
+                and beat_sentences
+            ):
+                beat_sentences.extend(
+                    _labeled(s) for s in _unchanged_scene_sentences(scene)
+                )
+            light = _LIGHT_PHRASES.get(str(beat.get("light_quality") or ""), "")
+            if light and light != shown_light:
+                beat_sentences.append(light)
+                shown_light = light
+            camera = render_camera(
+                beat.get("camera_motion"),
+                beat.get("camera_amplitude"),
+                beat.get("camera_speed"),
+            )
+            if camera and camera != shown_camera:
+                beat_sentences.append(f"The camera {camera}.")
+                shown_camera = camera
+            beat_sentences.extend(_dialog(bi))
+            sound = beat.get("sound")
+            if sound:
+                beat_sentences.append(_sentence(_labeled(str(sound))))
+            opens_shot = bi == shot.beat_indices[0]
+            if (
+                beat_sentences
+                # A continued clip's first beat waits for the held frames.
+                and (not opens_shot or (shot.number == 1 and timeline.start_s > 0))
+                and bi < len(timeline.beat_starts)
+            ):
+                start = format_timecode(timeline.beat_starts[bi])
+                beat_sentences[0] = f"At {start}, {_lower_article(beat_sentences[0])}"
+            sentences.extend(beat_sentences)
+        if timeline.end_s is not None and shot is timeline.shots[-1]:
+            sentences.append(_carry_on_sentence(timeline.end_s))
 
         parts.append(f"{header} {' '.join(sentences)}".strip())
     return "\n".join(parts)
@@ -1116,13 +1306,23 @@ def build_retry_user_prompt(scaffold: str, errors: List[LintError]) -> str:
 
 
 def build_sound_user_prompt(
-    beats: Sequence[Mapping[str, Any]], tone: Optional[str]
+    beats: Sequence[Mapping[str, Any]],
+    scene: Mapping[str, Any],
+    previous_soundscape: Optional[str] = None,
 ) -> str:
     events = [str(b["sound"]) for b in beats if b.get("sound")]
     event_lines = "\n".join(f"- {e}" for e in events) or "(no sound events listed)"
-    tone_line = f"Tone/mood: {tone}\n" if tone else ""
+    actions = "\n".join(f"- {b['action']}" for b in beats if b.get("action"))
+    music = scene.get("music")
     return (
-        f"{tone_line}Sound events across this shot's beats:\n{event_lines}\n\n"
+        f"PLACE\n{scene.get('setting') or scene.get('location') or 'unspecified'}\n"
+        f"Time: {scene.get('time_of_day') or 'unspecified'}; "
+        f"mood: {scene.get('mood') or 'unspecified'}\n\n"
+        "PREVIOUS SHOT'S SOUNDSCAPE\n"
+        f"{previous_soundscape or '(this is the first shot of the scene)'}\n\n"
+        f"MUSIC OF THIS SCENE\n{music or '(not chosen yet: choose it now)'}\n\n"
+        f"WHAT HAPPENS\n{actions or '(nothing listed)'}\n\n"
+        f"SOUND EVENTS\n{event_lines}\n\n"
         "Write the sound JSON for this shot."
     )
 
@@ -1275,6 +1475,16 @@ def _extract_sections(text: str) -> Dict[str, str]:
     return sections
 
 
+def soundscape_of(document: str) -> Optional[str]:
+    """The ``overall_soundscape`` of a compiled prompt."""
+    return _clean(_extract_sections(document).get("overall_soundscape"))
+
+
+def music_of(document: str) -> Optional[str]:
+    """The ``non_diegetic_music`` of a compiled prompt."""
+    return _clean(_extract_sections(document).get("non_diegetic_music"))
+
+
 def _lint_missing_sections(text: str) -> List[LintError]:
     errors: List[LintError] = []
     found = [
@@ -1415,7 +1625,10 @@ def _lint_camera_vocab(
         seg_end = marks[i + 1].start() if i + 1 < len(marks) else len(dd)
         segment = dd[seg_start:seg_end].lower()
         shot_no = m.group(1)
+        expected = expected_by_number.get(int(shot_no), ())
         for a, b in _OPPOSITE_CAMERA_PAIRS:
+            if a in expected and b in expected:
+                continue  # two beats of one shot, one move after the other
             if a in segment and b in segment:
                 errors.append(
                     LintError(
@@ -1426,7 +1639,6 @@ def _lint_camera_vocab(
                     )
                 )
 
-        expected = expected_by_number.get(int(shot_no))
         if expected:
             found = [p for p in all_phrases if p in segment]
             unexpected = [p for p in found if p not in expected]

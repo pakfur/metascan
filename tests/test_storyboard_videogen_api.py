@@ -38,11 +38,25 @@ class StubRunner:
     def handle_job_event(self, event, payload):
         pass
 
-    async def generate_video(self, storyboard_id, panel_ids=None, only_failed=False):
+    async def generate_video(
+        self, storyboard_id, panel_ids=None, only_failed=False, confirm=False
+    ):
         self.calls.append(("generate_video", storyboard_id, panel_ids, only_failed))
         if self.generate_video_exc is not None:
             raise self.generate_video_exc
         return self.generate_video_result
+
+    def chains_running(self):
+        return False
+
+    def busy(self):
+        return False
+
+    def note_edit(self, storyboard_id, **steps):
+        pass
+
+    def waiting_video_panels(self, storyboard_id):
+        return []
 
     async def aclose(self):
         return None

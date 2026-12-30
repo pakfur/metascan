@@ -238,9 +238,12 @@ class ComfyClient:
         request_timeout_s: float = 30.0,
         client_id: Optional[str] = None,
         transfer_timeout_s: float = 600.0,
+        latent_root: Optional[Path] = None,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.output_root = Path(output_root)
+        # Where the latents MS_SAVE_LATENT nodes save are kept; None keeps none.
+        self.latent_root = Path(latent_root) if latent_root else None
         self.db = db
         self.scanner = scanner
         self.in_flight = max(1, int(in_flight))
@@ -1550,6 +1553,7 @@ class ComfyClient:
                     return
                 await self._finish_job(job_id, "failed", error=str(exc))
                 return
+            latent = await self._collect_latent(job_id, prompt_id) if files else None
             if job_id in self._cancelled:
                 return
             # `collect_outputs` returns [] both for "the job produced no
@@ -1559,9 +1563,13 @@ class ComfyClient:
             current = await asyncio.to_thread(self.db.get_generation_job, job_id)
             if current is not None and current["state"] in _TERMINAL_STATES:
                 return
-            self._emit(
-                "job_outputs", {"job_id": job_id, "files": [str(f) for f in files]}
-            )
+            payload: Dict[str, Any] = {
+                "job_id": job_id,
+                "files": [str(f) for f in files],
+            }
+            if latent is not None:
+                payload["latent"] = str(latent)
+            self._emit("job_outputs", payload)
             await self._finish_job(job_id, "done")
         finally:
             self._collecting.discard(job_id)
@@ -1727,6 +1735,41 @@ class ComfyClient:
                     # reported; losing the whole job over it would be worse.
                     logger.warning("Could not ingest %s: %s", target, exc)
         return written
+
+    async def _collect_latent(self, job_id: int, prompt_id: str) -> Optional[Path]:
+        """Fetch the latent an MS_SAVE_LATENT node saved, for a later clip to
+        continue from. Never library media, so never ingested. A failure costs
+        only the ability to continue: the job's own output is already safe."""
+        if self.latent_root is None:
+            return None
+        try:
+            job = await asyncio.to_thread(self.db.get_generation_job, job_id)
+            if job is None:
+                return None
+            _, bindings = await self._load_preset(job["preset_id"])
+            if bindings.save_latent is None:
+                return None
+            entry = await self._await_history(prompt_id)
+            output = (entry.get("outputs") or {}).get(bindings.save_latent) or {}
+            saved = next(
+                (
+                    e
+                    for e in output.get("latents") or []
+                    if isinstance(e, dict) and e.get("filename")
+                ),
+                None,
+            )
+            if saved is None:
+                logger.warning("Job %s saved no latent", job_id)
+                return None
+            await asyncio.to_thread(self.latent_root.mkdir, parents=True, exist_ok=True)
+            # Named here, not from the wire; job ids can be used again.
+            target = self.latent_root / f"{job_id}_{uuid4().hex[:12]}.safetensors"
+            await self._download_output(saved, target)
+            return target
+        except Exception as exc:
+            logger.warning("Could not fetch the latent of job %s: %s", job_id, exc)
+            return None
 
     async def _finish_job(
         self, job_id: int, state: str, error: Optional[str] = None

@@ -341,6 +341,8 @@ MOVE_EXCLUDED_COLUMNS: Tuple[Tuple[str, str], ...] = (
     ("training_runs", "log_path"),
     ("writer_adapters", "file_path"),
     ("storyboard_subjects", "voice_ref_path"),
+    # A file name inside the library's clip_latents folder, not a media file.
+    ("panel_videos", "latent_path"),
     ("media", "file_size"),
     ("faiss_pending_renames", "old_path"),
     ("faiss_pending_renames", "new_path"),
@@ -1534,6 +1536,13 @@ class DatabaseManager:
                 "subtext",
                 "ALTER TABLE panels ADD COLUMN subtext TEXT",
             )
+            # Where people are when the shot ends; the next shot starts there.
+            _idempotent_add_column(
+                conn,
+                "panels",
+                "end_state",
+                "ALTER TABLE panels ADD COLUMN end_state TEXT",
+            )
             # beats.selected_image_id references beat_images, which in turn
             # references beats -- a circular FK. SQLite allows forward
             # references in DDL as long as both tables exist before rows
@@ -1604,6 +1613,14 @@ class DatabaseManager:
                 "beats",
                 "movement_motivation",
                 "ALTER TABLE beats ADD COLUMN movement_motivation TEXT",
+            )
+            # What people want from each other when they talk here: the beats
+            # stage's note to the dialogue stage. NULL = nobody speaks.
+            _idempotent_add_column(
+                conn,
+                "beats",
+                "exchange",
+                "ALTER TABLE beats ADD COLUMN exchange TEXT",
             )
             conn.execute(
                 """
@@ -2271,6 +2288,11 @@ class DatabaseManager:
             _idempotent_add_column(
                 conn, "scenes", "brief", "ALTER TABLE scenes ADD COLUMN brief TEXT"
             )
+            # The score, one for the whole scene: the first compile fills it,
+            # NULL = not chosen yet, "N/A" = no music.
+            _idempotent_add_column(
+                conn, "scenes", "music", "ALTER TABLE scenes ADD COLUMN music TEXT"
+            )
             _idempotent_add_column(
                 conn,
                 "scenes",
@@ -2348,6 +2370,95 @@ class DatabaseManager:
                 "panels",
                 "video_compiled_anchor",
                 "ALTER TABLE panels ADD COLUMN video_compiled_anchor TEXT",
+            )
+            # Carry-over between clips (metascan/core/clip_joins.py): how the
+            # shot starts, the take the user picked (NULL = the newest), and
+            # the join its prompt was compiled for.
+            _idempotent_add_column(
+                conn,
+                "panels",
+                "join_mode",
+                "ALTER TABLE panels ADD COLUMN join_mode TEXT NOT NULL DEFAULT 'cut'",
+            )
+            _idempotent_add_column(
+                conn,
+                "panels",
+                "selected_video_id",
+                "ALTER TABLE panels ADD COLUMN selected_video_id INTEGER",
+            )
+            _idempotent_add_column(
+                conn,
+                "panels",
+                "video_compiled_join",
+                "ALTER TABLE panels ADD COLUMN video_compiled_join TEXT",
+            )
+            _idempotent_add_column(
+                conn,
+                "storyboards",
+                "geiru_drop",
+                "ALTER TABLE storyboards ADD COLUMN geiru_drop "
+                "INTEGER NOT NULL DEFAULT 1",
+            )
+            # Rewriting the story forward (metascan/core/storyboard_plan.py).
+            # plan_locked: a rewrite keeps this step word for word.
+            # rewrite_from: the step as it was before edits that the steps
+            # after it have not followed yet (JSON; NULL = nothing to follow).
+            # beats_source 'user': the beats were edited by hand. The *_hash
+            # columns fingerprint what the beats and the prompt were made from.
+            for table, column, ddl in (
+                ("storyboards", "auto_rewrite", "INTEGER NOT NULL DEFAULT 1"),
+                ("scenes", "plan_locked", "INTEGER NOT NULL DEFAULT 0"),
+                ("scenes", "rewrite_from", "TEXT"),
+                ("panels", "plan_source", "TEXT"),
+                ("panels", "plan_locked", "INTEGER NOT NULL DEFAULT 0"),
+                ("panels", "rewrite_from", "TEXT"),
+                ("panels", "beats_source", "TEXT"),
+                ("panels", "beats_input_hash", "TEXT"),
+                ("panels", "video_input_hash", "TEXT"),
+                ("panels", "video_sound_hash", "TEXT"),
+            ):
+                _idempotent_add_column(
+                    conn,
+                    table,
+                    column,
+                    f"ALTER TABLE {table} ADD COLUMN {column} {ddl}",
+                )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS plan_versions (
+                    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+                    scene_id   INTEGER NOT NULL
+                               REFERENCES scenes(id) ON DELETE CASCADE,
+                    reason     TEXT NOT NULL,
+                    data       TEXT NOT NULL,
+                    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+                )
+                """
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_plan_versions_scene "
+                "ON plan_versions(scene_id)"
+            )
+            # What a take was made from. latent_path is a file name inside the
+            # library's clip_latents folder, so a renamed library keeps it.
+            _idempotent_add_column(
+                conn,
+                "panel_videos",
+                "latent_path",
+                "ALTER TABLE panel_videos ADD COLUMN latent_path TEXT",
+            )
+            _idempotent_add_column(
+                conn,
+                "panel_videos",
+                "continued_from_video_id",
+                "ALTER TABLE panel_videos ADD COLUMN continued_from_video_id INTEGER",
+            )
+            _idempotent_add_column(
+                conn,
+                "panel_videos",
+                "geiru_drop",
+                "ALTER TABLE panel_videos ADD COLUMN geiru_drop "
+                "INTEGER NOT NULL DEFAULT 0",
             )
             # When the panel's video_prompt was last compiled (UTC, SQLite
             # datetime('now') shape). The frontend flags "beats changed
@@ -4174,6 +4285,8 @@ class DatabaseManager:
             "image_name_template",
             "pacing",
             "story_scale",
+            "geiru_drop",
+            "auto_rewrite",
         }
     )
     _SUBJECT_UPDATABLE: ClassVar[frozenset] = frozenset(
@@ -4210,7 +4323,10 @@ class DatabaseManager:
             "charge_out",
             "template_id",
             "brief",
+            "music",
             "composed_from",
+            "plan_locked",
+            "rewrite_from",
         }
     )
     _PANEL_UPDATABLE: ClassVar[frozenset] = frozenset(
@@ -4227,8 +4343,19 @@ class DatabaseManager:
             "video_anchor",
             "video_compiled_anchor",
             "video_compiled_at",
+            "video_compiled_join",
+            "join_mode",
+            "selected_video_id",
             "is_turn",
             "subtext",
+            "end_state",
+            "plan_source",
+            "plan_locked",
+            "rewrite_from",
+            "beats_source",
+            "beats_input_hash",
+            "video_input_hash",
+            "video_sound_hash",
         }
     )
     # ``selected_image_id`` is deliberately absent -- keeper selection goes
@@ -4248,6 +4375,7 @@ class DatabaseManager:
             "camera_speed",
             "is_cut",
             "dialog",
+            "exchange",
             "sound",
             "brief",
             "prompt",
@@ -4682,6 +4810,15 @@ class DatabaseManager:
         values = list(fields.values()) + [scene_id]
         with self.lock, self._get_connection() as conn:
             conn.execute(f"UPDATE scenes SET {assignments} WHERE id = ?", values)
+            conn.commit()
+
+    def set_scene_music_if_unset(self, scene_id: int, music: str) -> None:
+        """Store the score a compile chose, unless there is one by now."""
+        with self.lock, self._get_connection() as conn:
+            conn.execute(
+                "UPDATE scenes SET music = ? WHERE id = ? AND music IS NULL",
+                (music, scene_id),
+            )
             conn.commit()
 
     def get_scene(self, scene_id: int) -> Optional[Dict[str, Any]]:
@@ -5684,6 +5821,33 @@ class DatabaseManager:
             ).fetchall()
         ]
 
+    _STORYBOARD_OF: ClassVar[Dict[str, str]] = {
+        "storyboards": "SELECT id AS sid FROM storyboards WHERE id = ?",
+        "storyboard_subjects": (
+            "SELECT storyboard_id AS sid FROM storyboard_subjects WHERE id = ?"
+        ),
+        "scenes": "SELECT storyboard_id AS sid FROM scenes WHERE id = ?",
+        "panels": (
+            "SELECT s.storyboard_id AS sid FROM panels p "
+            "JOIN scenes s ON p.scene_id = s.id WHERE p.id = ?"
+        ),
+        "beats": (
+            "SELECT s.storyboard_id AS sid FROM beats b "
+            "JOIN panels p ON b.panel_id = p.id "
+            "JOIN scenes s ON p.scene_id = s.id WHERE b.id = ?"
+        ),
+        "plan_versions": (
+            "SELECT s.storyboard_id AS sid FROM plan_versions v "
+            "JOIN scenes s ON v.scene_id = s.id WHERE v.id = ?"
+        ),
+    }
+
+    def storyboard_id_of(self, table: str, row_id: int) -> Optional[int]:
+        """The storyboard a row of ``table`` belongs to."""
+        with self.lock, self._get_connection() as conn:
+            row = conn.execute(self._STORYBOARD_OF[table], (row_id,)).fetchone()
+            return int(row["sid"]) if row is not None else None
+
     def storyboard_id_for_panel(self, panel_id: int) -> Optional[int]:
         """Resolve a panel's storyboard id via panels -> scenes -> storyboards.
 
@@ -5925,9 +6089,10 @@ class DatabaseManager:
                     "action, shot_size, angle, lens, subject_ids, "
                     "camera_motion, camera_amplitude, camera_speed, "
                     "is_cut, dialog, sound, composition, light_quality, "
-                    "emotional_intent, reveals, movement_motivation, kind) "
+                    "emotional_intent, reveals, movement_motivation, kind, "
+                    "exchange) "
                     "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "
-                    "?, ?, ?, ?)",
+                    "?, ?, ?, ?, ?)",
                     (
                         panel_id,
                         b.get("sort_order", i),
@@ -5949,12 +6114,253 @@ class DatabaseManager:
                         b.get("reveals"),
                         b.get("movement_motivation"),
                         b.get("kind"),
+                        b.get("exchange"),
                     ),
                 )
                 new_ids.append(int(cur.lastrowid))
             self._sync_panel_duration(conn, panel_id)
+            conn.execute(
+                "UPDATE panels SET beats_source = 'llm', beats_input_hash = NULL "
+                "WHERE id = ?",
+                (panel_id,),
+            )
             conn.commit()
             return new_ids, deleted_files
+
+    # ---- Rewriting forward: fingerprints and versions ----------------------
+
+    def set_fingerprints(self, by_panel: Mapping[int, Mapping[str, str]]) -> None:
+        """Store panel fingerprints. updated_at stays: nothing the user sees in
+        an editor changed."""
+        with self.lock, self._get_connection() as conn:
+            for panel_id, values in by_panel.items():
+                unknown = set(values) - {
+                    "beats_input_hash",
+                    "video_input_hash",
+                    "video_sound_hash",
+                }
+                if unknown:
+                    raise ValueError(f"not fingerprints: {sorted(unknown)}")
+                assignments = ", ".join(f"{k} = ?" for k in values)
+                conn.execute(
+                    f"UPDATE panels SET {assignments} WHERE id = ?",
+                    [*values.values(), panel_id],
+                )
+            conn.commit()
+
+    PLAN_VERSIONS_KEPT: ClassVar[int] = 10
+    # What a version holds of a shot, besides its beats.
+    _VERSION_PANEL: ClassVar[Tuple[str, ...]] = (
+        "action",
+        "subtext",
+        "end_state",
+        "is_turn",
+        "duration_s",
+        "plan_source",
+        "plan_locked",
+        "rewrite_from",
+        "beats_source",
+        "beats_input_hash",
+        "video_prompt",
+        "video_prompt_locked",
+        "video_prompt_source",
+        "video_prompt_warnings",
+        "video_compiled_anchor",
+        "video_compiled_at",
+        "video_compiled_join",
+        "video_input_hash",
+        "video_sound_hash",
+    )
+    _VERSION_SCENE: ClassVar[Tuple[str, ...]] = ("brief", "plan_locked", "rewrite_from")
+
+    def _save_plan_version(
+        self, conn: sqlite3.Connection, scene_id: int, reason: str
+    ) -> int:
+        import json as _json
+
+        scene = conn.execute(
+            f"SELECT {', '.join(self._VERSION_SCENE)} FROM scenes WHERE id = ?",
+            (scene_id,),
+        ).fetchone()
+        if scene is None:
+            raise ValueError(f"no scene with id {scene_id}")
+        panels = []
+        for row in conn.execute(
+            f"SELECT id, {', '.join(self._VERSION_PANEL)} FROM panels "
+            "WHERE scene_id = ? ORDER BY sort_order, id",
+            (scene_id,),
+        ).fetchall():
+            beats = conn.execute(
+                "SELECT * FROM beats WHERE panel_id = ? ORDER BY sort_order, id",
+                (row["id"],),
+            ).fetchall()
+            panels.append({**dict(row), "beats": [dict(b) for b in beats]})
+        cur = conn.execute(
+            "INSERT INTO plan_versions (scene_id, reason, data) VALUES (?, ?, ?)",
+            (scene_id, reason, _json.dumps({"scene": dict(scene), "panels": panels})),
+        )
+        conn.execute(
+            "DELETE FROM plan_versions WHERE scene_id = ? AND id NOT IN ("
+            "SELECT id FROM plan_versions WHERE scene_id = ? "
+            "ORDER BY id DESC LIMIT ?)",
+            (scene_id, scene_id, self.PLAN_VERSIONS_KEPT),
+        )
+        return int(cur.lastrowid or 0)
+
+    def save_plan_version(self, scene_id: int, reason: str) -> int:
+        """Keep the scene's plan, beats and prompts as they are now."""
+        with self.lock, self._get_connection() as conn:
+            version_id = self._save_plan_version(conn, scene_id, reason)
+            conn.commit()
+            return version_id
+
+    def restore_plan_version(self, version_id: int) -> Dict[str, Any]:
+        """Bring a version back, and keep what it replaces as the scene's newest
+        version, so undoing twice changes nothing. Shots made since stay. A shot
+        whose beats have changed and hold images now is left as it is: putting
+        its old beats back would drop them.
+
+        Returns ``{"scene_id", "restored": [panel ids], "kept": [panel ids]}``;
+        ValueError for an unknown version."""
+        import json as _json
+
+        with self.lock, self._get_connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM plan_versions WHERE id = ?", (version_id,)
+            ).fetchone()
+            if row is None:
+                raise ValueError("that version is gone")
+            scene_id = int(row["scene_id"])
+            data = _json.loads(row["data"])
+            self._save_plan_version(
+                conn, scene_id, "rewrite" if row["reason"] == "undo" else "undo"
+            )
+            conn.execute("DELETE FROM plan_versions WHERE id = ?", (version_id,))
+            conn.execute(
+                "UPDATE scenes SET "
+                + ", ".join(f"{k} = ?" for k in self._VERSION_SCENE)
+                + " WHERE id = ?",
+                [*(data["scene"][k] for k in self._VERSION_SCENE), scene_id],
+            )
+            live = set(self._panel_ids_for_scene(conn, scene_id))
+            restored: List[int] = []
+            kept: List[int] = []
+            beat_columns = {
+                r["name"] for r in conn.execute("PRAGMA table_info(beats)").fetchall()
+            }
+
+            def _content(beat: Mapping[str, Any]) -> Dict[str, Any]:
+                return {k: v for k, v in beat.items() if k != "updated_at"}
+
+            for panel in data["panels"]:
+                pid = int(panel["id"])
+                if pid not in live:
+                    continue
+                now = [
+                    dict(b)
+                    for b in conn.execute(
+                        "SELECT * FROM beats WHERE panel_id = ? "
+                        "ORDER BY sort_order, id",
+                        (pid,),
+                    ).fetchall()
+                ]
+                old = panel["beats"]
+                if [_content(b) for b in now] != [_content(b) for b in old]:
+                    ids = [int(b["id"]) for b in now]
+                    if self._beat_image_paths(conn, ids):
+                        kept.append(pid)
+                        continue
+                    self._release_beats(conn, ids)
+                    conn.execute("DELETE FROM beats WHERE panel_id = ?", (pid,))
+                    for beat in old:
+                        # Its images, if it had any, are gone.
+                        values = {
+                            k: v
+                            for k, v in beat.items()
+                            if k in beat_columns
+                            and k not in ("updated_at", "selected_image_id")
+                        }
+                        conn.execute(
+                            f"INSERT INTO beats ({', '.join(values)}) "
+                            f"VALUES ({', '.join('?' * len(values))})",
+                            list(values.values()),
+                        )
+                conn.execute(
+                    "UPDATE panels SET "
+                    + ", ".join(f"{k} = ?" for k in self._VERSION_PANEL)
+                    + ", updated_at = datetime('now') WHERE id = ?",
+                    [*(panel[k] for k in self._VERSION_PANEL), pid],
+                )
+                restored.append(pid)
+            conn.commit()
+            return {"scene_id": scene_id, "restored": restored, "kept": kept}
+
+    def apply_plan(
+        self,
+        scene_id: int,
+        *,
+        shots: Mapping[int, Tuple[Mapping[str, Any], Mapping[str, Any]]],
+        followed: Mapping[int, Mapping[str, Any]],
+        brief: Optional[Tuple[Optional[str], str]] = None,
+        scene_followed: Optional[Mapping[str, Any]] = None,
+    ) -> List[int]:
+        """Write a rewrite's result in place, in one transaction: shot rows keep
+        their ids, takes and length.
+
+        ``shots``: panel id -> (plan it was rewritten from, new plan). A shot
+        that was edited, locked or deleted meanwhile is skipped.
+        ``followed``: the edited shots -> the plan the later ones now follow;
+        an edit made meanwhile stays marked, counted from that plan. ``brief``
+        is (old, new) and ``scene_followed`` the same for the scene's own
+        fields. Returns the panel ids that were rewritten."""
+        import json as _json
+
+        written: List[int] = []
+        with self.lock, self._get_connection() as conn:
+            for pid, (before, after) in shots.items():
+                keys = list(before)
+                row = conn.execute(
+                    f"SELECT {', '.join(keys)}, plan_locked FROM panels "
+                    "WHERE id = ? AND scene_id = ?",
+                    (pid, scene_id),
+                ).fetchone()
+                if row is None or row["plan_locked"]:
+                    continue
+                if any((row[k] or None) != (before[k] or None) for k in keys):
+                    continue
+                conn.execute(
+                    "UPDATE panels SET "
+                    + ", ".join(f"{k} = ?" for k in after)
+                    + ", plan_source = 'llm', updated_at = datetime('now') "
+                    "WHERE id = ?",
+                    [*after.values(), pid],
+                )
+                written.append(pid)
+
+            def _follow(table: str, row_id: int, plan: Mapping[str, Any]) -> None:
+                row = conn.execute(
+                    f"SELECT {', '.join(plan)} FROM {table} WHERE id = ?", (row_id,)
+                ).fetchone()
+                if row is None:
+                    return
+                same = all((row[k] or None) == (plan[k] or None) for k in plan)
+                conn.execute(
+                    f"UPDATE {table} SET rewrite_from = ? WHERE id = ?",
+                    (None if same else _json.dumps(dict(plan)), row_id),
+                )
+
+            for pid, plan in followed.items():
+                _follow("panels", pid, plan)
+            if scene_followed is not None:
+                _follow("scenes", scene_id, scene_followed)
+            if brief is not None:
+                conn.execute(
+                    "UPDATE scenes SET brief = ? WHERE id = ? AND plan_locked = 0 "
+                    "AND COALESCE(brief, '') = ?",
+                    (brief[1], scene_id, brief[0] or ""),
+                )
+            conn.commit()
+        return written
 
     # ---- Structure replace + tree read -----------------------------------
 
@@ -6113,6 +6519,10 @@ class DatabaseManager:
             old_ids = self._panel_ids_for_scene(conn, scene_id)
             purge_paths = self._release_panels(conn, old_ids, purge_images)
             conn.execute("DELETE FROM panels WHERE scene_id = ?", (scene_id,))
+            # The new shots are written from the scene as it is now.
+            conn.execute(
+                "UPDATE scenes SET rewrite_from = NULL WHERE id = ?", (scene_id,)
+            )
             deleted_files = (
                 self._purge_media_rows(conn, purge_paths, thumbs)
                 if purge_images
@@ -6122,7 +6532,8 @@ class DatabaseManager:
             for i, p in enumerate(panels):
                 cur = conn.execute(
                     "INSERT INTO panels (scene_id, sort_order, action, "
-                    "duration_s, is_turn, subtext) VALUES (?, ?, ?, ?, ?, ?)",
+                    "duration_s, is_turn, subtext, end_state) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
                     (
                         scene_id,
                         i,
@@ -6130,6 +6541,7 @@ class DatabaseManager:
                         p.get("duration_s", 12.0),
                         int(p.get("is_turn", 0)),
                         p.get("subtext"),
+                        p.get("end_state"),
                     ),
                 )
                 new_ids.append(int(cur.lastrowid))
@@ -6200,6 +6612,12 @@ class DatabaseManager:
                         panel["videos"].append(video)
                     panels.append(panel)
                 scene["panels"] = panels
+                version = conn.execute(
+                    "SELECT id, reason, created_at FROM plan_versions "
+                    "WHERE scene_id = ? ORDER BY id DESC LIMIT 1",
+                    (scene["id"],),
+                ).fetchone()
+                scene["plan_version"] = dict(version) if version else None
                 scenes.append(scene)
             tree["scenes"] = scenes
             return tree
@@ -6270,13 +6688,17 @@ class DatabaseManager:
         prompt_used: Optional[str] = None,
         preset_id: Optional[int] = None,
         comfy_prompt_id: Optional[str] = None,
+        latent_path: Optional[str] = None,
+        continued_from_video_id: Optional[int] = None,
+        geiru_drop: bool = False,
     ) -> int:
         posix_path = to_posix_path(file_path)
         with self.lock, self._get_connection() as conn:
             cur = conn.execute(
                 "INSERT INTO panel_videos (panel_id, file_path, seed, "
-                "variant_index, prompt_used, preset_id, comfy_prompt_id) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                "variant_index, prompt_used, preset_id, comfy_prompt_id, "
+                "latent_path, continued_from_video_id, geiru_drop) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     panel_id,
                     posix_path,
@@ -6285,6 +6707,9 @@ class DatabaseManager:
                     prompt_used,
                     preset_id,
                     comfy_prompt_id,
+                    latent_path,
+                    continued_from_video_id,
+                    int(geiru_drop),
                 ),
             )
             conn.commit()
@@ -6303,6 +6728,17 @@ class DatabaseManager:
                 d["file_path"] = to_native_path(d["file_path"])
                 out.append(d)
             return out
+
+    def clip_latent_names(self) -> Set[str]:
+        """The latent files that some take still uses."""
+        with self.lock, self._get_connection() as conn:
+            return {
+                str(r["latent_path"])
+                for r in conn.execute(
+                    "SELECT latent_path FROM panel_videos "
+                    "WHERE latent_path IS NOT NULL"
+                ).fetchall()
+            }
 
     def count_panel_videos(self, panel_id: int) -> int:
         with self.lock, self._get_connection() as conn:
@@ -6326,6 +6762,11 @@ class DatabaseManager:
             if row is None:
                 return False, []
             conn.execute("DELETE FROM panel_videos WHERE id = ?", (video_id,))
+            conn.execute(
+                "UPDATE panels SET selected_video_id = NULL "
+                "WHERE selected_video_id = ?",
+                (video_id,),
+            )
             deleted_files = self._purge_media_rows(conn, [str(row["file_path"])])
             conn.commit()
             return True, deleted_files

@@ -1,0 +1,557 @@
+"""What in a storyboard is out of date after an edit, and the pure half of
+rewriting the story forward from an edited step.
+
+A plan step is a shot. Every stage stores a fingerprint of what it read
+(``panels.beats_input_hash``, ``panels.video_input_hash``); comparing it with
+the board as it is now says what an edit left behind. No fingerprint means
+"unknown", never "stale": boards from before fingerprints are left alone until
+something on them is edited (``missing_fingerprints``).
+
+Pure module (no I/O): ``storyboard_rewrite`` makes the calls and writes.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from typing import AbstractSet, Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
+
+from metascan.core import clip_joins as joins
+from metascan.core import h3_compiler as h3
+from metascan.core import storyboard_dialogue as talk
+from metascan.core import storyboard_story as story
+
+# What the user edits when they change a step, and what a rewrite returns.
+PLAN_FIELDS: Tuple[str, ...] = ("action", "subtext", "end_state", "is_turn")
+# The scene fields the shots are written from.
+SCENE_PLAN_FIELDS: Tuple[str, ...] = (
+    "brief",
+    "setting",
+    "location",
+    "mood",
+    "time_of_day",
+    "function",
+)
+
+# Fingerprint of beats or a prompt known to be too old: matches nothing.
+OUTDATED = "outdated"
+
+_BEAT_PROMPT_FIELDS = (
+    "action",
+    "duration_s",
+    "is_cut",
+    "shot_size",
+    "angle",
+    "lens",
+    "light_quality",
+    "camera_motion",
+    "camera_amplitude",
+    "camera_speed",
+    "subject_ids",
+    "sound",
+    "emotional_intent",
+)
+_LINE_FIELDS = ("subject_id", "voice", "delivery", "language", "text")
+_SUBJECT_FIELDS = (
+    "id",
+    "name",
+    "description",
+    "voice",
+    "reference_path",
+    "reference_path_2",
+    "voice_ref_path",
+    "sheet_ref",
+    "pov_ref",
+    "sort_order",
+)
+_SCENE_PROMPT_FIELDS = (
+    "name",
+    "setting",
+    "location",
+    "time_of_day",
+    "lighting",
+    "mood",
+    "reference_path",
+    "music",
+)
+_SCENE_BEATS_FIELDS = (
+    "brief",
+    "setting",
+    "location",
+    "time_of_day",
+    "lighting",
+    "mood",
+)
+
+
+def _digest(value: Any) -> str:
+    text = json.dumps(value, sort_keys=True, ensure_ascii=True, default=str)
+    return hashlib.sha256(text.encode("ascii")).hexdigest()[:32]
+
+
+def _pick(row: Mapping[str, Any], fields: Sequence[str]) -> List[Any]:
+    # Empty text and NULL read the same in every prompt.
+    return [row.get(f) or None for f in fields]
+
+
+def plan_of(panel: Mapping[str, Any]) -> Dict[str, Any]:
+    return {
+        f: (int(panel.get(f) or 0) if f == "is_turn" else panel.get(f) or None)
+        for f in PLAN_FIELDS
+    }
+
+
+def scene_plan_of(scene: Mapping[str, Any]) -> Dict[str, Any]:
+    return {f: scene.get(f) or None for f in SCENE_PLAN_FIELDS}
+
+
+def panel_subjects(
+    tree: Mapping[str, Any], panel: Mapping[str, Any]
+) -> List[Dict[str, Any]]:
+    """The subjects a shot's prompt and uploads must account for: everyone its
+    beats cast or give a line, in roster order."""
+    wanted: Set[Any] = set()
+    for beat in panel.get("beats") or []:
+        wanted.update(beat.get("subject_ids") or [])
+        wanted.update(
+            d["subject_id"]
+            for d in beat.get("dialog") or []
+            if d.get("subject_id") is not None
+        )
+    return [s for s in tree["subjects"] if s["id"] in wanted]
+
+
+def _index_of(scene: Mapping[str, Any], panel: Mapping[str, Any]) -> int:
+    return next((i for i, p in enumerate(scene["panels"]) if p["id"] == panel["id"]), 0)
+
+
+def beats_hash(scene: Mapping[str, Any], panel: Mapping[str, Any]) -> str:
+    """What the beats call reads that belongs to the scene and its shots. The
+    premise and outline are left out (``outline_stale`` covers them), and so are
+    the roster's descriptions, which do not change what happens."""
+    i = _index_of(scene, panel)
+    before = _pick(scene["panels"][i - 1], ("action", "end_state")) if i else None
+    return _digest([plan_of(panel), _pick(scene, _SCENE_BEATS_FIELDS), before])
+
+
+def video_hash(
+    tree: Mapping[str, Any], scene: Mapping[str, Any], panel: Mapping[str, Any]
+) -> str:
+    """Everything the H3 compiler reads for a shot, except the ambience of the
+    shot before it: that would make one changed sound recompile a whole scene."""
+    join = joins.shot_join(
+        scene["panels"], _index_of(scene, panel), bool(tree.get("geiru_drop", 1))
+    )
+    timing = join.timing
+    opening: Any = None
+    if timing.opening and join.previous is not None:
+        last = (join.previous.get("beats") or [{}])[-1]
+        opening = _pick(last, ("shot_size", "angle", "lens", "subject_ids"))
+    return _digest(
+        [
+            _pick(tree, ("video_mode", "style_block")),
+            _pick(scene, _SCENE_PROMPT_FIELDS),
+            panel.get("action"),
+            [
+                [
+                    _pick(b, _BEAT_PROMPT_FIELDS),
+                    [_pick(d, _LINE_FIELDS) for d in b.get("dialog") or []],
+                ]
+                for b in panel.get("beats") or []
+            ],
+            [_pick(s, _SUBJECT_FIELDS) for s in panel_subjects(tree, panel)],
+            [timing.frames, timing.signature, opening],
+        ]
+    )
+
+
+def sound_hash(scene: Mapping[str, Any], panel: Mapping[str, Any]) -> str:
+    """What the sound call reads. While it holds, a recompile can keep the
+    sound sections it has and needs no model."""
+    return _digest(
+        [
+            _pick(scene, ("setting", "location", "time_of_day", "mood")),
+            [_pick(b, ("action", "sound")) for b in panel.get("beats") or []],
+        ]
+    )
+
+
+def kept_sound(
+    scene: Mapping[str, Any], panel: Mapping[str, Any]
+) -> Optional[Tuple[str, str]]:
+    """The (soundscape, music) of the shot's prompt when both still hold."""
+    document = panel.get("video_prompt") or ""
+    if not document or panel.get("video_sound_hash") != sound_hash(scene, panel):
+        return None
+    soundscape = h3.soundscape_of(document)
+    music = scene.get("music") or h3.music_of(document)
+    return (soundscape, music) if soundscape and music else None
+
+
+def beats_stale(scene: Mapping[str, Any], panel: Mapping[str, Any]) -> bool:
+    known = panel.get("beats_input_hash")
+    return bool(known and panel.get("beats") and known != beats_hash(scene, panel))
+
+
+def _seconds(value: Any) -> str:
+    return str(value or "").replace("T", " ")
+
+
+def _older_than_beats(
+    tree: Mapping[str, Any], scene: Mapping[str, Any], panel: Mapping[str, Any]
+) -> bool:
+    """The evidence a prompt without a fingerprint leaves."""
+    join = joins.shot_join(
+        scene["panels"], _index_of(scene, panel), bool(tree.get("geiru_drop", 1))
+    )
+    if joins.join_stale(panel, join):
+        return True
+    at = _seconds(panel.get("video_compiled_at"))
+    return bool(at) and any(
+        _seconds(b.get("updated_at")) > at for b in panel.get("beats") or []
+    )
+
+
+def prompt_stale(
+    tree: Mapping[str, Any], scene: Mapping[str, Any], panel: Mapping[str, Any]
+) -> bool:
+    if not (panel.get("video_prompt") or "").strip():
+        return False
+    known = panel.get("video_input_hash")
+    if known:
+        return bool(known != video_hash(tree, scene, panel))
+    return _older_than_beats(tree, scene, panel)
+
+
+def take_stale(
+    video: Mapping[str, Any],
+    panel: Mapping[str, Any],
+    previous: Optional[Mapping[str, Any]],
+) -> bool:
+    """The take was made from another prompt, or continues from a take that is
+    not the chosen one any more."""
+    used = video.get("prompt_used")
+    if used and used != panel.get("video_prompt"):
+        return True
+    source = video.get("continued_from_video_id")
+    if source is None:
+        return False
+    take = joins.chosen_take(previous) if previous is not None else None
+    return take is None or take["id"] != source
+
+
+def missing_fingerprints(tree: Mapping[str, Any]) -> Dict[int, Dict[str, str]]:
+    """The fingerprints to store just before an edit, for what has none: the
+    board as it is becomes what later edits are compared with."""
+    out: Dict[int, Dict[str, str]] = {}
+    for scene in tree["scenes"]:
+        for panel in scene["panels"]:
+            new: Dict[str, str] = {}
+            if panel.get("beats") and not panel.get("beats_input_hash"):
+                new["beats_input_hash"] = beats_hash(scene, panel)
+            if panel.get("video_prompt") and not panel.get("video_input_hash"):
+                if _older_than_beats(tree, scene, panel):
+                    new["video_input_hash"] = OUTDATED
+                else:
+                    new["video_input_hash"] = video_hash(tree, scene, panel)
+                    new["video_sound_hash"] = sound_hash(scene, panel)
+            if new:
+                out[panel["id"]] = new
+    return out
+
+
+# -- What a rewrite must leave alone ------------------------------------------
+
+
+def shot_kept(
+    panel: Mapping[str, Any],
+    rendering: AbstractSet[int] = frozenset(),
+    include_rendered: bool = False,
+) -> Optional[str]:
+    """Why a rewrite keeps a shot's text, or None when it may change it."""
+    if panel.get("plan_locked"):
+        return "locked"
+    if panel["id"] in rendering:
+        return "rendering"
+    if panel.get("videos") and not include_rendered:
+        return "rendered"
+    return None
+
+
+def beats_kept(panel: Mapping[str, Any]) -> Optional[str]:
+    """Why a rewrite keeps a shot's beats, or None when it may replace them."""
+    beats = panel.get("beats") or []
+    if any(b.get("images") for b in beats):
+        return "images"
+    if any(b.get("prompt_locked") for b in beats):
+        return "locked prompt"
+    if panel.get("beats_source") == "user" or any(
+        talk.has_user_lines(b) for b in beats
+    ):
+        return "edited"
+    return None
+
+
+# Stored for this module only; clients get the flags of ``annotate_plan``.
+INTERNAL_FIELDS: Tuple[str, ...] = (
+    "rewrite_from",
+    "beats_input_hash",
+    "video_input_hash",
+    "video_sound_hash",
+)
+
+
+def edit_marks(
+    row: Mapping[str, Any], before: Mapping[str, Any], after: Mapping[str, Any]
+) -> Dict[str, Any]:
+    """What to store with an edit that changes a plan step from ``before`` to
+    ``after``: the text the later steps still follow, until they follow again.
+    An edit taken back leaves nothing to follow."""
+    base = parse_plan(row.get("rewrite_from")) or dict(before)
+    return {"rewrite_from": None if base == dict(after) else json.dumps(base)}
+
+
+def annotate_plan(tree: Dict[str, Any]) -> Dict[str, Any]:
+    """Attach what the UI shows, and drop the stored fingerprints."""
+    for scene in tree["scenes"]:
+        panels = scene["panels"]
+        fixed_scene = bool(scene.get("template_id"))
+        is_open = [not fixed_scene and shot_kept(p) is None for p in panels]
+        for i, panel in enumerate(panels):
+            panel["beats_stale"] = beats_stale(scene, panel)
+            panel["prompt_stale"] = prompt_stale(tree, scene, panel)
+            panel["rewrite_due"] = bool(panel.get("rewrite_from")) and any(
+                is_open[i + 1 :]
+            )
+            previous = panels[i - 1] if i else None
+            for video in panel.get("videos") or []:
+                video["stale"] = take_stale(video, panel, previous)
+        scene["rewrite_due"] = bool(scene.get("rewrite_from")) and any(is_open)
+        scene.pop("rewrite_from", None)
+        for panel in panels:
+            for key in INTERNAL_FIELDS:
+                panel.pop(key, None)
+    return tree
+
+
+# -- The rewrite call ----------------------------------------------------------
+
+
+def replan_grammar(numbers: Sequence[int], with_brief: bool) -> str:
+    """One entry per open shot, in order: kept as it is, or written anew."""
+    rules = story._COMMON_RULES.replace("{{", "{").replace("}}", "}")
+    parts: List[str] = []
+    if with_brief:
+        parts.append('"\\"brief\\"" ws ":" ws string ws "," ws')
+    entries = ' ws "," ws '.join(f"shot{n}" for n in numbers)
+    parts.append(f'"\\"shots\\"" ws ":" ws "[" ws {entries} ws "]"')
+    lines = [f'root ::= "{{" ws {" ".join(parts)} ws "}}"']
+    for n in numbers:
+        lines.append(
+            f'shot{n} ::= "{{" ws "\\"shot\\"" ws ":" ws "{n}" ws "," ws '
+            '( "\\"keep\\"" ws ":" ws "true" | plan ) ws "}"'
+        )
+    lines.append(
+        'plan ::= "\\"action\\"" ws ":" ws string ws "," ws '
+        '"\\"subtext\\"" ws ":" ws string ws "," ws '
+        '"\\"end_state\\"" ws ":" ws string ws "," ws '
+        '"\\"is_turn\\"" ws ":" ws boolean'
+    )
+    return "\n".join(lines) + "\n" + rules
+
+
+def validate_replan(
+    raw: str,
+    scene: Mapping[str, Any],
+    numbers: Sequence[int],
+    with_brief: bool,
+) -> Tuple[Optional[str], Dict[int, Dict[str, Any]]]:
+    """(new brief, {shot number: its new plan}); a shot that is kept, or came
+    back word for word, is left out."""
+    try:
+        data = json.loads(raw)
+    except (TypeError, ValueError) as exc:
+        raise story.StoryError(f"response is not valid JSON: {exc}") from exc
+    if not isinstance(data, dict) or not isinstance(data.get("shots"), list):
+        raise story.StoryError("the rewrite is not an object with a shots list")
+    panels = scene["panels"]
+    allowed = set(numbers)
+    turn_scene = "turn" in (scene.get("arc_beats") or [])
+    turn_taken = any(
+        p.get("is_turn") for i, p in enumerate(panels, 1) if i not in allowed
+    )
+    out: Dict[int, Dict[str, Any]] = {}
+    for item in data["shots"]:
+        n = item.get("shot") if isinstance(item, dict) else None
+        if not isinstance(n, int) or n not in allowed or item.get("keep"):
+            continue
+        old = plan_of(panels[n - 1])
+        action = str(item.get("action") or "").strip()
+        if not action:
+            continue
+        new = {
+            "action": action,
+            "subtext": str(item.get("subtext") or "").strip() or None,
+            "end_state": str(item.get("end_state") or "").strip() or None,
+            "is_turn": int(bool(item.get("is_turn")) and turn_scene and not turn_taken),
+        }
+        if new != old:
+            out[n] = new
+    brief = str(data.get("brief") or "").strip() if with_brief else ""
+    if brief == (scene.get("brief") or ""):
+        brief = ""
+    return brief or None, out
+
+
+def lint_replan(
+    scene: Mapping[str, Any], changes: Mapping[int, Mapping[str, Any]]
+) -> List[str]:
+    """The shots stage's rules, over the scene as it would be, about the shots
+    that were written anew."""
+    merged = [{**p, **changes.get(i, {})} for i, p in enumerate(scene["panels"], 1)]
+    untouched = tuple(
+        f"shot {i}{end}"
+        for i in range(1, len(merged) + 1)
+        if i not in changes
+        for end in (" ", "'", ":")
+    )
+    turn_scene = "turn" in (scene.get("arc_beats") or [])
+    return [
+        v
+        for v in story.lint_shots(merged, bool(changes) and turn_scene)
+        if not v.startswith(untouched)
+    ]
+
+
+def _shot_block(n: int, panel: Mapping[str, Any], status: str) -> str:
+    turn = " This is the story's TURN." if panel.get("is_turn") else ""
+    return (
+        f"Shot {n} [{status}], {float(panel.get('duration_s') or 12.0):.0f} seconds."
+        f"{turn}\n"
+        f"  Action: {panel['action']}\n"
+        f"  Subtext: {panel.get('subtext') or 'not written'}\n"
+        f"  Ends with: {panel.get('end_state') or 'not written'}"
+    )
+
+
+def _change_lines(
+    before: Mapping[str, Any], now: Mapping[str, Any], labels: Mapping[str, str]
+) -> List[str]:
+    return [
+        f"  {label}, before: {before.get(f) or 'nothing'}\n"
+        f"  {label}, now: {now.get(f) or 'nothing'}"
+        for f, label in labels.items()
+        if (before.get(f) or None) != (now.get(f) or None)
+    ]
+
+
+_SHOT_LABELS = {
+    "action": "Action",
+    "subtext": "Subtext",
+    "end_state": "Ends with",
+    "is_turn": "Is the turn",
+}
+_SCENE_LABELS = {
+    "brief": "Brief",
+    "setting": "Setting",
+    "location": "Location",
+    "mood": "Mood",
+    "time_of_day": "Time",
+    "function": "Function",
+}
+
+
+def build_replan_user_prompt(
+    tree: Mapping[str, Any],
+    scene: Mapping[str, Any],
+    numbers: Sequence[int],
+    *,
+    with_brief: bool = False,
+    after_rewrite: bool = False,
+) -> str:
+    """``after_rewrite``: the scene before this one was changed, and this scene
+    is rewritten to follow from it."""
+    scenes = tree["scenes"]
+    at = next(i for i, s in enumerate(scenes) if s["id"] == scene["id"])
+    changes: List[str] = []
+    before_scene = parse_plan(scene.get("rewrite_from"))
+    if before_scene is not None:
+        lines = _change_lines(before_scene, scene_plan_of(scene), _SCENE_LABELS)
+        if lines:
+            changes.append("The scene itself:\n" + "\n".join(lines))
+    for i, panel in enumerate(scene["panels"], 1):
+        before = parse_plan(panel.get("rewrite_from"))
+        if before is not None:
+            lines = _change_lines(before, plan_of(panel), _SHOT_LABELS)
+            if lines:
+                changes.append(f"Shot {i}:\n" + "\n".join(lines))
+    if after_rewrite:
+        changes.append(
+            "The scene before this one was changed. BEFORE THIS SCENE shows how "
+            "it plays now."
+        )
+    if not changes:
+        changes.append("An earlier step was edited. FIXED shots are as they should be.")
+
+    if at:
+        previous = scenes[at - 1]
+        shown = previous["panels"] if after_rewrite else previous["panels"][-1:]
+        before_text = f"{previous['name']}\n" + "\n".join(
+            f"- {p['action']} Ends with: {p.get('end_state') or 'not written'}"
+            for p in shown
+        )
+    else:
+        before_text = "(this is the first scene)"
+    following = scenes[at + 1] if at + 1 < len(scenes) else None
+    after_text = (
+        f"{following['name']}: {following.get('brief') or 'no brief'}"
+        if following
+        else "(this is the last scene)"
+    )
+    open_set = set(numbers)
+    shots = "\n".join(
+        _shot_block(i, p, "OPEN" if i in open_set else "FIXED")
+        for i, p in enumerate(scene["panels"], 1)
+    )
+    turn = (
+        "This scene contains the story's TURN: exactly one of its shots is the turn."
+        if "turn" in (scene.get("arc_beats") or [])
+        else "This scene does not contain the story's turn: is_turn is always false."
+    )
+    asked = ", ".join(str(n) for n in numbers)
+    brief_line = (
+        "Also return the scene's brief: word for word if it still holds, "
+        "otherwise rewritten for the story as it is now.\n"
+        if with_brief
+        else ""
+    )
+    return (
+        "When two sections disagree, the earlier one in this list wins: "
+        "WHAT CHANGED, FIXED shots, SCENE, STORY, OPEN shots.\n\n"
+        f"STORY\nPremise: {story.premise_text(tree.get('source_text')) or 'not given'}\n"
+        f"Outline: {tree.get('outline') or 'none'}\n\n"
+        f"SUBJECTS (use these exact names)\n{story._roster_lines(tree['subjects'])}\n\n"
+        f"BEFORE THIS SCENE\n{before_text}\n\n"
+        f"SCENE\n{scene['name']} — "
+        f"{scene.get('setting') or scene.get('location') or 'unspecified'}\n"
+        f"Brief: {scene.get('brief') or 'none'}\n"
+        f"Mood: {scene.get('mood') or 'unspecified'}; "
+        f"lighting: {scene.get('lighting') or 'unspecified'}; "
+        f"time: {scene.get('time_of_day') or 'unspecified'}\n{turn}\n\n"
+        f"THE SCENE AFTER IT\n{after_text}\n\n"
+        f"WHAT CHANGED\n{chr(10).join(changes)}\n\n"
+        f"SHOTS, IN ORDER\n{shots}\n\n"
+        f"{brief_line}"
+        f"Return one entry for each OPEN shot, in order: {asked}."
+    )
+
+
+def parse_plan(raw: Any) -> Optional[Dict[str, Any]]:
+    """A stored ``rewrite_from``: the step as it was before the edit."""
+    if not raw:
+        return None
+    try:
+        value = json.loads(raw)
+    except (TypeError, ValueError):
+        return {}
+    return value if isinstance(value, dict) else {}

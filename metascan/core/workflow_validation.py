@@ -309,6 +309,17 @@ def _validate_minimax_ref2va(
                 "shot's duration.",
             )
         )
+    context = ("MS_CONTEXT_LATENT", "MS_CONTEXT", "MS_SAVE_LATENT")
+    missing = [t for t in context if t not in found]
+    if missing and len(missing) < len(context):
+        findings.append(
+            Finding(
+                "warning",
+                "incomplete_context",
+                f"{', '.join(missing)} missing: a shot cannot continue from the "
+                "previous one without all three motion-context nodes.",
+            )
+        )
     for title in ("MS_FIRST_FRAME", "MS_LAST_FRAME"):
         if title in found:
             findings.append(

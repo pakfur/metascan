@@ -129,14 +129,49 @@ export function generateStoryboard(
 // or the storyboard's video_preset_id aren't set, or a named panel has no
 // compiled video_prompt / keeper image. `skipped` names per-panel reasons
 // (e.g. missing anchor source) that don't fail the whole request.
+export interface GenerateVideoResult {
+  jobs: number[]
+  skipped: { panel_id: number; error: string }[]
+  /** Continued shots, submitted once the shot before them is rendered. */
+  waiting: number[]
+}
+
 export function generateVideoStoryboard(
   id: number,
-  body: { panel_ids?: number[]; only_failed?: boolean } = {},
-): Promise<{ jobs: number[]; skipped: { panel_id: number; error: string }[] }> {
-  return post<{ jobs: number[]; skipped: { panel_id: number; error: string }[] }>(
-    `/storyboard/${id}/generate-video`,
-    body,
-  )
+  body: { panel_ids?: number[]; only_failed?: boolean; confirm?: boolean } = {},
+): Promise<GenerateVideoResult> {
+  return post<GenerateVideoResult>(`/storyboard/${id}/generate-video`, body)
+}
+
+export interface RewriteBody {
+  /** Rewrite the shots after this one, */
+  panel_id?: number
+  /** or this scene's shots. */
+  scene_id?: number
+  /** Rewrite the scenes after that one instead. */
+  scenes_after?: boolean
+  include_rendered?: boolean
+}
+
+export function rewriteStoryboard(id: number, body: RewriteBody): Promise<{ status: string }> {
+  return post<{ status: string }>(`/storyboard/${id}/rewrite`, body)
+}
+
+export function restorePlanVersion(
+  versionId: number,
+): Promise<{ scene_id: number; restored: number[]; kept: number[] }> {
+  return post(`/storyboard/plan-versions/${versionId}/restore`)
+}
+
+export interface JoinSceneResult {
+  file_path: string
+  duration_s: number
+  clips: number
+  warnings: string[]
+}
+
+export function joinScene(id: number, sceneId: number): Promise<JoinSceneResult> {
+  return post<JoinSceneResult>(`/storyboard/${id}/scenes/${sceneId}/join`)
 }
 
 export function cancelStoryboard(id: number): Promise<{ cancelled: number }> {

@@ -1168,7 +1168,8 @@ class TestBatchRun(I2vRunnerBase):
                     writer_model="qwen3vl-8b",
                 )
             )
-            await self._settle(100)
+            await self._await_submits(2)
+            await self._settle()
             meta.update(self.runner._job_meta)
 
         self.run_async(go())
@@ -1236,8 +1237,13 @@ class TestBatchRun(I2vRunnerBase):
         self.assertIn("1 of 2", failed[0]["error"])
 
     async def _after_start(self, req):
+        """Start a run that fails by itself; wait for its end."""
         await self.runner.start_batch(req)
-        await self._settle(100)
+        for _ in range(1000):
+            if any(n == "batch_failed" for n, _ in self.events):
+                break
+            await asyncio.sleep(0.01)
+        await self._settle()
 
     def test_source_file_gone_mid_run_ends_failed_keeps_jobs(self):
         self._make_runner(unload_vlm_during_generation=False)

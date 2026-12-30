@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import json
 import logging
 import re
@@ -17,14 +18,31 @@ import shutil
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import (
+    Any,
+    Awaitable,
+    Callable,
+    Dict,
+    List,
+    Mapping,
+    Optional,
+    Sequence,
+    Set,
+    Tuple,
+)
 from uuid import uuid4
 
-from metascan.core.comfy_bindings import GenerationParams, resolve_bindings
+from metascan.core import clip_joins as joins
+from metascan.core.clip_latents import latent_file
+from metascan.core.comfy_bindings import Bindings, GenerationParams, resolve_bindings
 from metascan.core.database_sqlite import infer_subject_type
 from metascan.core import h3_compiler as h3
 from metascan.core import shot_templates as templates
+from metascan.core import storyboard_dialogue as talk
+from metascan.core import storyboard_plan as plan
 from metascan.core import storyboard_story as story
+from metascan.core import storyboard_wording as wording
+from metascan.core.storyboard_rewrite import StoryRewriter
 from metascan.core.storyboard_brief import (
     beat_seed,
     bucket_dims,
@@ -43,6 +61,7 @@ from metascan.core.training_archive import purge_keeping_signal
 from metascan.utils.trash import remove_files_to_trash
 from metascan.core.vlm_client import VlmError
 from metascan.core.vlm_models import REGISTRY
+from metascan.utils.clip_concat import Clip, join_clips
 from metascan.utils.ffmpeg_utils import extract_last_frame
 from metascan.utils.path_utils import to_native_path, to_posix_path
 
@@ -136,6 +155,22 @@ class RunCancelled(StoryboardError):
         super().__init__("cancelled")
 
 
+# How often a chain re-reads the job it waits for, in case its event was lost.
+_TAKE_POLL_S = 30.0
+
+
+class _VideoChain:
+    """Continued shots that wait for one another's takes."""
+
+    __slots__ = ("storyboard_id", "waiting", "cancelled", "task")
+
+    def __init__(self, storyboard_id: int, waiting: List[int]) -> None:
+        self.storyboard_id = storyboard_id
+        self.waiting = waiting  # panel ids not submitted yet, in order
+        self.cancelled = False
+        self.task: Optional["asyncio.Task[None]"] = None
+
+
 async def _nothing_to_wait_for() -> None:
     return None
 
@@ -153,6 +188,7 @@ class _Run:
         "holds_lock",
         "relock",
         "reensure",
+        "careful",
     )
 
     def __init__(self, storyboard_id: int, kind: str) -> None:
@@ -166,6 +202,8 @@ class _Run:
         self.relock = asyncio.Lock()  # serialises re-taking it after a pause
         # Brings the run's VLM back after a pause (resume may have unloaded it).
         self.reensure: Optional[Callable[[], Awaitable[None]]] = None
+        # Not confirmed by the user: never replaces beats edited meanwhile.
+        self.careful = False
 
 
 class StoryboardRunner:
@@ -220,6 +258,10 @@ class StoryboardRunner:
         # runner-wide lock is fine; a per-storyboard lock map would be
         # over-engineering for this.
         self._folder_lock = asyncio.Lock()
+        self._chains: List[_VideoChain] = []
+        # job id -> resolved with its new panel_videos id, or None.
+        self._take_waiters: Dict[int, "asyncio.Future[Optional[int]]"] = {}
+        self._join_lock = asyncio.Lock()
         # Runs of synthesize / compile_video / compose_story, from the call
         # to its end (queued behind _synth_lock included). The Storyboard
         # background process reads them and injects the pause gate; this
@@ -228,6 +270,23 @@ class StoryboardRunner:
         self.wait_unpaused: Callable[[], Awaitable[None]] = _nothing_to_wait_for
         self.on_runs_changed: Callable[[], None] = lambda: None
         self.is_paused: Callable[[], bool] = lambda: False
+        # Whether a run nobody asked for may start (not while paused or stopped).
+        self.may_start_alone: Callable[[], bool] = lambda: True
+        self.rewriter = StoryRewriter(self)
+
+    def note_edit(
+        self,
+        storyboard_id: int,
+        *,
+        panel_id: Optional[int] = None,
+        scene_id: Optional[int] = None,
+    ) -> None:
+        """The user edited the board (see ``StoryRewriter.note_edit``)."""
+        self.rewriter.note_edit(storyboard_id, panel_id=panel_id, scene_id=scene_id)
+
+    def busy(self) -> bool:
+        """A run, or continued shots that wait for the clip before them."""
+        return bool(self._runs) or self.chains_running()
 
     # ---- run tracking ----------------------------------------------------
 
@@ -246,10 +305,15 @@ class StoryboardRunner:
         """Ask the runs (of one storyboard, or all) to stop at their next cancel
         point. Synchronous, so a stop cannot be outrun by a gate opening."""
         hit = 0
+        self.rewriter.drop_pending(storyboard_id)
         for r in list(self._runs):
             if storyboard_id is None or r.storyboard_id == storyboard_id:
                 r.cancelled = True
                 hit += 1
+        # A continued shot must not follow a clip that is being stopped.
+        for chain in self._chains:
+            if storyboard_id is None or chain.storyboard_id == storyboard_id:
+                chain.cancelled = True
         return hit
 
     def is_writing(self) -> bool:
@@ -529,19 +593,22 @@ class StoryboardRunner:
             target_panels = [
                 p
                 for s in tree["scenes"]
+                if scene_ids is None or s["id"] in scene_ids
                 for p in s["panels"]
                 if panel_ids is None or p["id"] in panel_ids
             ]
             dirty = any(
-                beat.get("images") or beat.get("prompt_locked")
+                beat.get("images")
+                or beat.get("prompt_locked")
+                or talk.has_user_lines(beat)
                 for p in target_panels
                 for beat in (p.get("beats") or [])
             )
             if dirty:
                 exc = ConfirmRequiredError(
-                    "target shots have beats with generated images or locked "
-                    "prompts; recomposing deletes the images (moved to the "
-                    "trash) — pass confirm=true"
+                    "target shots have beats with generated images, locked "
+                    "prompts or dialogue you wrote; recomposing deletes them "
+                    "(images move to the trash) — pass confirm=true"
                 )
                 exc._compose_stage = "beats"  # type: ignore[attr-defined]
                 raise exc
@@ -606,17 +673,7 @@ class StoryboardRunner:
         current = "outline"
         try:
             async with self._run_guard(run):
-                model_id = self._pick_vlm_model(vlm)
-                await vlm.ensure_started(model_id)
-                run.reensure = lambda: vlm.ensure_started(model_id)
-                from metascan.core.vlm_models import REGISTRY
-
-                slots = 2
-                spec = REGISTRY.get(model_id)
-                if spec is not None:
-                    slots = spec.parallel_slots
-                sem = asyncio.Semaphore(slots)
-
+                vlm, sem = await self._start_writer(run)
                 for current in run_stages:
                     n, stage_warnings, extra = await self._run_stage(
                         current,
@@ -643,6 +700,99 @@ class StoryboardRunner:
             exc._compose_stage = current  # type: ignore[attr-defined]
             raise
         return counts
+
+    async def _start_writer(self, run: _Run) -> Tuple[Any, asyncio.Semaphore]:
+        """The model, loaded, and as many call slots as it has."""
+        vlm = self.get_vlm()
+        if vlm is None:
+            raise StoryboardError("no VLM client — composing requires a VLM")
+        model_id = self._pick_vlm_model(vlm)
+        await vlm.ensure_started(model_id)
+        run.reensure = lambda: vlm.ensure_started(model_id)
+        spec = REGISTRY.get(model_id)
+        return vlm, asyncio.Semaphore(spec.parallel_slots if spec is not None else 2)
+
+    def _story_progress(self, run: _Run, stage: str, done: int, total: int) -> None:
+        self._progress(run, done, total)
+        self._emit(
+            "storyboard",
+            "story_progress",
+            {
+                "storyboard_id": run.storyboard_id,
+                "stage": stage,
+                "done": done,
+                "total": total,
+            },
+        )
+
+    async def _generate_validated(
+        self,
+        vlm: Any,
+        run: _Run,
+        unit: str,
+        validate: Any,
+        lint: Optional[Any] = None,
+        **gen_kwargs: Any,
+    ) -> Any:
+        """One VLM call + validation (retried once on StoryError), then an
+        optional cinematic lint with ONE targeted re-roll: the violations are
+        appended verbatim to the user turn (spec §6). Style rules never
+        hard-fail — leftovers return as warnings.
+        """
+        await self._checkpoint(run)
+        run.calls += 1
+        try:
+            return await self._validated(vlm, unit, validate, lint, gen_kwargs)
+        finally:
+            self._call_done(run)
+
+    @staticmethod
+    async def _validated(
+        vlm: Any,
+        unit: str,
+        validate: Any,
+        lint: Optional[Any],
+        gen_kwargs: Dict[str, Any],
+    ) -> Any:
+        raw = await vlm.generate_text(**gen_kwargs)
+        try:
+            result = validate(raw)
+        except story.StoryError as exc:
+            logger.warning(
+                "compose %s: invalid response (%s); retrying once. "
+                "Response tail: %r",
+                unit,
+                exc,
+                raw[-300:],
+            )
+            result = validate(await vlm.generate_text(**gen_kwargs))
+        if lint is None:
+            return result, []
+        violations = lint(result)
+        if not violations:
+            return result, []
+        logger.info(
+            "compose %s: %d style violation(s); targeted re-roll",
+            unit,
+            len(violations),
+        )
+        retry_kwargs = dict(gen_kwargs)
+        retry_kwargs["user_prompt"] = gen_kwargs[
+            "user_prompt"
+        ] + "\n\nYour previous response violated these rules — regenerate " "the full JSON, fixing each:\n" + "\n".join(
+            f"- {v}" for v in violations
+        )
+        try:
+            second = validate(await vlm.generate_text(**retry_kwargs))
+        except story.StoryError:
+            return result, violations
+        return second, lint(second)
+
+    async def _beats_touched(self, panel: Dict[str, Any]) -> bool:
+        """The shot's beats are not the ones a run read any more."""
+        now = await asyncio.to_thread(self.db.list_beats, panel["id"])
+        read = [{k: v for k, v in b.items() if k != "images"} for b in panel["beats"]]
+        return bool(now != read)
 
     async def _run_stage(
         self,
@@ -674,79 +824,15 @@ class StoryboardRunner:
         # scale.
         scale = str(tree.get("story_scale") or "standard")
 
-        def progress(done: int, total: int) -> None:
-            self._progress(run, done, total)
-            self._emit(
-                "storyboard",
-                "story_progress",
-                {
-                    "storyboard_id": storyboard_id,
-                    "stage": stage,
-                    "done": done,
-                    "total": total,
-                },
-            )
-
-        async def generate_validated(
-            unit: str,
-            validate: Any,
-            lint: Optional[Any] = None,
-            **gen_kwargs: Any,
-        ) -> Any:
-            """One VLM call + validation (retried once on StoryError), then an
-            optional cinematic lint with ONE targeted re-roll: the violations
-            are appended verbatim to the user turn (spec §6). Style rules
-            never hard-fail — leftovers return as warnings.
-            """
-            await self._checkpoint(run)
-            run.calls += 1
-            try:
-                return await _validated(unit, validate, lint, gen_kwargs)
-            finally:
-                self._call_done(run)
-
-        async def _validated(
-            unit: str, validate: Any, lint: Optional[Any], gen_kwargs: Dict[str, Any]
-        ) -> Any:
-            raw = await vlm.generate_text(**gen_kwargs)
-            try:
-                result = validate(raw)
-            except story.StoryError as exc:
-                logger.warning(
-                    "compose %s: invalid response (%s); retrying once. "
-                    "Response tail: %r",
-                    unit,
-                    exc,
-                    raw[-300:],
-                )
-                result = validate(await vlm.generate_text(**gen_kwargs))
-            if lint is None:
-                return result, []
-            violations = lint(result)
-            if not violations:
-                return result, []
-            logger.info(
-                "compose %s: %d style violation(s); targeted re-roll",
-                unit,
-                len(violations),
-            )
-            retry_kwargs = dict(gen_kwargs)
-            retry_kwargs["user_prompt"] = gen_kwargs[
-                "user_prompt"
-            ] + "\n\nYour previous response violated these rules — regenerate " "the full JSON, fixing each:\n" + "\n".join(
-                f"- {v}" for v in violations
-            )
-            try:
-                second = validate(await vlm.generate_text(**retry_kwargs))
-            except story.StoryError:
-                return result, violations
-            return second, lint(second)
+        progress = functools.partial(self._story_progress, run, stage)
+        generate_validated = functools.partial(self._generate_validated, vlm, run)
 
         if stage == "outline":
             progress(0, 1)
-            outline, _ = await generate_validated(
+            outline, outline_warnings = await generate_validated(
                 "outline",
                 story.validate_outline_response,
+                lint=story.lint_outline,
                 system_prompt=story.STORY_OUTLINE_SYSTEM,
                 user_prompt=story.build_outline_user_prompt(
                     tree["source_text"], tree["subjects"], scale
@@ -785,7 +871,7 @@ class StoryboardRunner:
                 )
                 created += 1
             progress(1, 1)
-            return 1, [], {}
+            return 1, outline_warnings, {}
 
         outline_json = tree.get("outline") or ""
         if not outline_json:
@@ -801,7 +887,14 @@ class StoryboardRunner:
             scenes, stage_warnings = await generate_validated(
                 "scenes",
                 story.validate_scenes_response,
-                lint=lambda sc: story.lint_scene_charges(sc, arc),
+                lint=lambda sc: story.lint_scene_charges(sc, arc)
+                + [
+                    problem
+                    for i, s in enumerate(sc, 1)
+                    for problem in wording.lint_choices(
+                        f"scene {i}", s, ("setting", "lighting")
+                    )
+                ],
                 system_prompt=story.STORY_SCENES_SYSTEM,
                 user_prompt=story.build_scenes_user_prompt(
                     outline_json, tree.get("source_text") or ""
@@ -912,6 +1005,7 @@ class StoryboardRunner:
                             next_name,
                             guidance,
                             is_turn_scene,
+                            tree.get("source_text") or "",
                         ),
                         grammar=story.shots_grammar(scale),
                         temperature=0.6,
@@ -946,9 +1040,9 @@ class StoryboardRunner:
             made = sum(results)
             return made, shots_warnings, {"template_scenes": template_scenes}
 
-        # stage == "beats" -- sequential within a scene (each beats call
-        # sees the previous shot's action + closing framing for continuity),
-        # parallel across scenes.
+        # The beats stage is sequential within a scene (each call sees how the
+        # previous shot ended) and parallel across scenes; the dialogue stage
+        # goes through the whole story in order.
         outline_data: Dict[str, Any] = {}
         try:
             outline_data = json.loads(outline_json) or {}
@@ -966,6 +1060,7 @@ class StoryboardRunner:
                 ],
             )
             for scene in tree["scenes"]
+            if scene_ids is None or scene["id"] in scene_ids
         ]
 
         def _template_done(scene: Dict[str, Any]) -> bool:
@@ -981,9 +1076,22 @@ class StoryboardRunner:
             for s, ids in scene_work
             if ids and not (panel_ids is None and _template_done(s))
         ]
+        if stage == "dialogue":
+            return await self._dialogue_stage(
+                vlm, tree, scene_work, outline_data, generate_validated, progress
+            )
+
         total = sum(len(ids) for _, ids in scene_work)
         done = 0
         lock = asyncio.Lock()
+        premise = tree.get("source_text") or ""
+        # Where each scene leaves people, for the next scene's first shot.
+        closing: Dict[int, Optional[str]] = {}
+        before: Optional[str] = None
+        for s in tree["scenes"]:
+            closing[s["id"]] = before
+            if s["panels"]:
+                before = story.closing_state(s["panels"][-1])
         beats_warnings: List[str] = []
 
         async def _beats_for_scene(scene: Dict[str, Any], target_ids: List[int]) -> int:
@@ -992,16 +1100,15 @@ class StoryboardRunner:
             prev_action: Optional[str] = None
             prev_summary: Optional[str] = None
             prev_sizes: List[Optional[str]] = []
-            # Spec Phase B2: the scene-scoped dialogue lint sees every
-            # panel's beats -- freshly composed for targets, existing for
-            # skipped panels.
-            scene_beats: List[Dict[str, Any]] = []
+            prev_end = closing[scene["id"]]
+            prev_actions: List[str] = []
             for idx, panel in enumerate(scene["panels"]):
                 if panel["id"] not in target_ids:
                     # Skipped panel: its existing beats still feed continuity.
                     existing = panel.get("beats") or []
-                    scene_beats.append({"beats": existing})
                     prev_action = panel.get("action")
+                    prev_end = story.closing_state(panel)
+                    prev_actions.extend(str(b["action"]) for b in existing)
                     if existing:
                         prev_summary = story.describe_beat_framing(existing[-1])
                         prev_sizes = [b.get("shot_size") for b in existing[-2:]]
@@ -1017,6 +1124,7 @@ class StoryboardRunner:
                             is_turn_panel=is_turn_panel,
                             is_scene_opener=is_opener,
                             prev_shot_sizes=prev_sizes,
+                            prev_actions=prev_actions,
                         ),
                         system_prompt=story.STORY_BEATS_SYSTEM,
                         user_prompt=story.build_beats_user_prompt(
@@ -1027,6 +1135,8 @@ class StoryboardRunner:
                             guidance,
                             prev_action,
                             prev_summary,
+                            premise,
+                            prev_end,
                         ),
                         grammar=story.BEATS_GRAMMAR,
                         temperature=0.6,
@@ -1038,6 +1148,14 @@ class StoryboardRunner:
                 story.rescale_beat_durations(
                     beats, float(panel.get("duration_s") or 12.0)
                 )
+                if run.careful and await self._beats_touched(panel):
+                    # Edited while the model wrote: the user's version stays,
+                    # and the shot stays marked.
+                    beats_warnings.append(
+                        f"panel {panel['id']}: its beats were edited meanwhile "
+                        "and were kept"
+                    )
+                    continue
                 _, purged_files = await asyncio.to_thread(
                     purge_keeping_signal,
                     self.db,
@@ -1050,8 +1168,13 @@ class StoryboardRunner:
                 )
                 if purged_files:
                     await asyncio.to_thread(remove_files_to_trash, purged_files)
+                await asyncio.to_thread(
+                    self.db.set_fingerprints,
+                    {panel["id"]: {"beats_input_hash": plan.beats_hash(scene, panel)}},
+                )
                 prev_action = panel.get("action")
-                scene_beats.append({"beats": beats})
+                prev_end = story.closing_state({**panel, "beats": beats})
+                prev_actions.extend(str(b["action"]) for b in beats)
                 if beats:
                     prev_summary = story.describe_beat_framing(beats[-1])
                     prev_sizes = [b.get("shot_size") for b in beats[-2:]]
@@ -1062,20 +1185,202 @@ class StoryboardRunner:
                     beats_warnings.extend(
                         f"panel {panel['id']}: {w}" for w in lint_warns
                     )
-            dialogue_warns = story.lint_scene_dialogue(
-                scene_beats, tree["subjects"], scene.get("function")
-            )
-            if dialogue_warns:
-                async with lock:
-                    beats_warnings.extend(
-                        f"scene {scene['id']}: {w}" for w in dialogue_warns
-                    )
             return made
 
         results = await self._gather_run(
             [_beats_for_scene(s, ids) for s, ids in scene_work]
         )
         return sum(results), beats_warnings, {}
+
+    # ---- dialogue ---------------------------------------------------------
+
+    @staticmethod
+    def _shot_rooms(tree: Dict[str, Any], scene: Dict[str, Any]) -> List[talk.ShotRoom]:
+        """The time each of the scene's shots has for speech, from the same
+        numbers its clip is rendered with."""
+        cap = shot_cap(tree.get("video_target"))
+        panels = scene["panels"]
+        rooms = []
+        for i, panel in enumerate(panels):
+            t = joins.shot_join(panels, i, bool(tree.get("geiru_drop", 1))).timing
+            rooms.append(
+                talk.ShotRoom(
+                    beats=panel.get("beats") or [],
+                    clip_s=t.end_s - t.start_s,
+                    max_s=min(cap, joins.max_shot_s(t.held, t.opening, t.dropped)),
+                )
+            )
+        return rooms
+
+    async def _dialogue_stage(
+        self,
+        vlm: Any,
+        tree: Dict[str, Any],
+        scene_work: List[Tuple[Dict[str, Any], List[int]]],
+        outline: Dict[str, Any],
+        generate_validated: Any,
+        progress: Any,
+    ) -> Tuple[int, List[str], Dict[str, Any]]:
+        """Write the lines of the target shots, one call per scene in story
+        order, and fit them into the clips. Returns the number of lines."""
+        storyboard_id = int(tree["id"])
+        targets = {scene["id"]: set(ids) for scene, ids in scene_work}
+        characters = story.castable_subjects(tree["subjects"])
+        roster = {s["name"].strip().lower(): int(s["id"]) for s in characters}
+        name_by_id = {int(s["id"]): str(s["name"]) for s in characters}
+        if not any(
+            p.get("beats")
+            for s, ids in scene_work
+            for p in s["panels"]
+            if p["id"] in ids
+        ):
+            raise StoryboardError("the dialogue stage needs beats first")
+
+        warnings: List[str] = []
+        earlier: List[Dict[str, Any]] = []
+        made = done = 0
+        progress(0, len(targets))
+        for scene in tree["scenes"]:
+            wanted_ids = targets.get(scene["id"], set())
+            open_shots = {
+                i for i, p in enumerate(scene["panels"]) if p["id"] in wanted_ids
+            }
+            rooms = self._shot_rooms(tree, scene)
+            plan = talk.SceneTalk.build(rooms, open_shots)
+            written: Dict[str, List[Dict[str, Any]]] = {}
+            if plan.labels and characters:
+
+                def _as_panels(
+                    lines: Dict[str, List[Dict[str, Any]]],
+                    plan: talk.SceneTalk = plan,
+                ) -> List[Dict[str, Any]]:
+                    """The scene's beats as they would be with ``lines``."""
+                    by_pos = {plan.labels[k]: v for k, v in lines.items()}
+                    return [
+                        {
+                            "beats": [
+                                {
+                                    **b,
+                                    "dialog": talk.kept_lines(b)
+                                    or by_pos.get((si, bi), []),
+                                }
+                                for bi, b in enumerate(shot.beats)
+                            ]
+                        }
+                        for si, shot in enumerate(plan.shots)
+                    ]
+
+                def _lint(
+                    lines: Dict[str, List[Dict[str, Any]]],
+                    plan: talk.SceneTalk = plan,
+                    scene: Dict[str, Any] = scene,
+                ) -> List[str]:
+                    out = talk.lint_dialogue(
+                        lines, plan, [e["text"] for e in earlier], name_by_id
+                    )
+                    # Balance is judged on a whole scene, never on one shot.
+                    if len(plan.shots) == len(open_shots):
+                        out += story.lint_scene_dialogue(
+                            _as_panels(lines), tree["subjects"], scene.get("function")
+                        )
+                    return out
+
+                written, lint_warns = await generate_validated(
+                    f"dialogue (scene {scene['id']})",
+                    lambda raw: talk.validate_dialogue_response(
+                        raw, plan.labels, roster
+                    ),
+                    lint=_lint,
+                    system_prompt=talk.STORY_DIALOGUE_SYSTEM,
+                    user_prompt=talk.build_dialogue_user_prompt(
+                        outline,
+                        tree.get("source_text") or "",
+                        scene,
+                        scene["panels"],
+                        plan,
+                        characters,
+                        [talk.said(e, name_by_id) for e in earlier],
+                    ),
+                    grammar=talk.dialogue_grammar(
+                        list(plan.labels), [s["name"] for s in characters]
+                    ),
+                    temperature=0.7,
+                    max_tokens=2000,
+                    timeout=300.0,
+                )
+                # Told once and still there: a silent person's line is dropped.
+                allowed = talk.drop_silenced(written, plan, name_by_id)
+                if allowed != written:
+                    written, lint_warns = allowed, _lint(allowed)
+                warnings.extend(f"scene {scene['id']}: {w}" for w in lint_warns)
+                warnings.extend(
+                    await self._store_lines(
+                        storyboard_id, scene, plan, written, name_by_id
+                    )
+                )
+                made += sum(len(v) for v in written.values())
+            # What later scenes hear: this scene in order, fixed lines too.
+            label_of = {pos: label for label, pos in plan.labels.items()}
+            for si, shot in enumerate(plan.shots):
+                for bi, beat in enumerate(shot.beats):
+                    label = label_of.get((si, bi))
+                    earlier.extend(
+                        written.get(label, [])
+                        if label is not None
+                        else beat.get("dialog") or []
+                    )
+            if scene["id"] in targets:
+                done += 1
+                progress(done, len(targets))
+        return made, warnings, {}
+
+    async def _store_lines(
+        self,
+        storyboard_id: int,
+        scene: Dict[str, Any],
+        plan: talk.SceneTalk,
+        written: Dict[str, List[Dict[str, Any]]],
+        names: Dict[int, str],
+    ) -> List[str]:
+        """Fit the scene's new lines and write them, on the beats as they are
+        now: the user may have edited them while the model was writing."""
+        tree = await asyncio.to_thread(self.db.get_storyboard_tree, storyboard_id)
+        now = next(
+            (s for s in (tree or {}).get("scenes", []) if s["id"] == scene["id"]), None
+        )
+        if tree is None or now is None:
+            return []
+        lines_by_beat = {
+            scene["panels"][si]["beats"][bi]["id"]: written.get(label, [])
+            for label, (si, bi) in plan.labels.items()
+        }
+        open_panels = {scene["panels"][si]["id"] for si, _ in plan.labels.values()}
+        warnings: List[str] = []
+        for i, panel in enumerate(now["panels"]):
+            if panel["id"] not in open_panels:
+                continue
+            # Room is read again for each shot: a longer shot before it does
+            # not change it, but its own edits do.
+            fit = talk.fit_shot(
+                self._shot_rooms(tree, now)[i],
+                {
+                    bi: lines_by_beat.get(b["id"], [])
+                    for bi, b in enumerate(panel["beats"])
+                },
+                names,
+            )
+            for beat, dialog, duration in zip(
+                panel["beats"], fit.dialog, fit.durations
+            ):
+                changed: Dict[str, Any] = {}
+                if dialog != beat["dialog"]:
+                    changed["dialog"] = dialog
+                if abs(duration - float(beat["duration_s"])) > 0.01:
+                    changed["duration_s"] = duration
+                if changed:
+                    await asyncio.to_thread(self.db.update_beat, beat["id"], **changed)
+            warnings.extend(f"shot {panel['id']}: {p}" for p in fit.problems)
+        return warnings
 
     # ---- shot-list templates (spec Phase E) --------------------------------
 
@@ -1213,18 +1518,7 @@ class StoryboardRunner:
         ``generate_video``'s uploaded pixels can never disagree about who's
         in the shot.
         """
-        beats = panel.get("beats") or []
-        beat_subject_ids = {
-            sid for beat in beats for sid in (beat.get("subject_ids") or [])
-        }
-        dialog_subject_ids = {
-            d.get("subject_id")
-            for beat in beats
-            for d in (beat.get("dialog") or [])
-            if d.get("subject_id") is not None
-        }
-        wanted_ids = beat_subject_ids | dialog_subject_ids
-        return [s for s in tree["subjects"] if s["id"] in wanted_ids]
+        return plan.panel_subjects(tree, panel)
 
     # ---- compile (H3 video-prompt) --------------------------------------
 
@@ -1234,6 +1528,7 @@ class StoryboardRunner:
         panel_ids: Optional[List[int]] = None,
         force: bool = False,
         deterministic_only: bool = False,
+        reuse_sound: bool = False,
     ) -> Dict[str, int]:
         """Compile per-panel H3 video prompts, emitting a terminal WS event.
 
@@ -1242,12 +1537,20 @@ class StoryboardRunner:
         re-raises, for a direct caller not going through a fire-and-forget
         route) on failure. Unlike ``compose_story``, compile has no
         sub-stages, so the error event stamps nothing beyond the message.
+
+        ``reuse_sound``: a prompt whose sound sections still hold keeps them,
+        and a run of such prompts only never loads the model.
         """
         run = self._begin_run(storyboard_id, "compile")
         try:
             try:
                 counts = await self._compile_locked(
-                    storyboard_id, run, panel_ids, force, deterministic_only
+                    storyboard_id,
+                    run,
+                    panel_ids,
+                    force,
+                    deterministic_only,
+                    reuse_sound,
                 )
             except Exception as exc:
                 self._emit(
@@ -1272,6 +1575,7 @@ class StoryboardRunner:
         panel_ids: Optional[List[int]],
         force: bool,
         deterministic_only: bool,
+        reuse_sound: bool,
     ) -> Dict[str, int]:
         async with self._run_guard(run):
             tree = await asyncio.to_thread(self.db.get_storyboard_tree, storyboard_id)
@@ -1285,7 +1589,7 @@ class StoryboardRunner:
                 )
 
             vlm = None if deterministic_only else self.get_vlm()
-            if vlm is None and not deterministic_only:
+            if vlm is None and not deterministic_only and not reuse_sound:
                 raise StoryboardError(
                     "no VLM client — compiling requires a VLM unless "
                     "deterministic_only=True"
@@ -1320,6 +1624,16 @@ class StoryboardRunner:
                 return counts
 
             mode = tree.get("video_mode") or "ref2va"
+            kept: Dict[int, Tuple[str, str]] = {}
+            if reuse_sound:
+                for scene, panel in work:
+                    sound = plan.kept_sound(scene, panel)
+                    if sound is not None:
+                        kept[panel["id"]] = sound
+                if len(kept) == total:
+                    vlm = None
+                elif vlm is None:
+                    raise StoryboardError("no VLM client — compiling requires a VLM")
 
             sem: Optional[asyncio.Semaphore] = None
             if vlm is not None:
@@ -1351,12 +1665,20 @@ class StoryboardRunner:
                                     subjects,
                                     mode,
                                     deterministic_only,
+                                    kept.get(panel["id"]),
                                 )
                             finally:
                                 self._call_done(run)
                     else:
                         doc, issues = await self._compile_panel(
-                            vlm, tree, scene, panel, subjects, mode, deterministic_only
+                            vlm,
+                            tree,
+                            scene,
+                            panel,
+                            subjects,
+                            mode,
+                            deterministic_only,
+                            kept.get(panel["id"]),
                         )
                 except RunCancelled:
                     raise
@@ -1370,13 +1692,17 @@ class StoryboardRunner:
                             panel["id"],
                             exc,
                         )
-                    await asyncio.to_thread(
-                        self.db.update_panel,
-                        panel["id"],
-                        video_prompt_source="compiled",
-                        video_prompt_locked=0,
-                        video_prompt_warnings=json.dumps([str(exc)]),
-                    )
+                    now = await asyncio.to_thread(self.db.get_panel, panel["id"])
+                    if now is not None and (
+                        panel["video_prompt_locked"] or not now["video_prompt_locked"]
+                    ):
+                        await asyncio.to_thread(
+                            self.db.update_panel,
+                            panel["id"],
+                            video_prompt_source="compiled",
+                            video_prompt_locked=0,
+                            video_prompt_warnings=json.dumps([str(exc)]),
+                        )
                     async with progress_lock:
                         done += 1
                         counts["failed"] += 1
@@ -1394,6 +1720,16 @@ class StoryboardRunner:
                     )
                     return
 
+                now = await asyncio.to_thread(self.db.get_panel, panel["id"])
+                if now is None or (
+                    now["video_prompt_locked"] and not panel["video_prompt_locked"]
+                ):
+                    # Deleted, or the user wrote the prompt meanwhile.
+                    async with progress_lock:
+                        done += 1
+                        counts["skipped_locked"] += 1
+                    return
+                panel["video_prompt"] = doc  # the next shot reads its sound
                 has_error = any(i.severity == "error" for i in issues)
                 await asyncio.to_thread(
                     self.db.update_panel,
@@ -1404,6 +1740,11 @@ class StoryboardRunner:
                     video_prompt_warnings=json.dumps([i.message for i in issues]),
                     video_compiled_anchor=panel.get("video_anchor"),
                     video_compiled_at=_utc_now_sql(),
+                    video_compiled_join=self._join_of(
+                        tree, scene, panel
+                    ).timing.signature,
+                    video_input_hash=plan.video_hash(tree, scene, panel),
+                    video_sound_hash=plan.sound_hash(scene, panel),
                 )
                 async with progress_lock:
                     done += 1
@@ -1421,7 +1762,18 @@ class StoryboardRunner:
                     },
                 )
 
-            await self._gather_run([_one(scene, panel) for scene, panel in work])
+            # A scene's shots go in order: each one's sound follows on from the
+            # one before, and the first chooses the scene's music.
+            async def _in_order(
+                items: List[Tuple[Dict[str, Any], Dict[str, Any]]],
+            ) -> None:
+                for scene, panel in items:
+                    await _one(scene, panel)
+
+            by_scene: Dict[int, List[Tuple[Dict[str, Any], Dict[str, Any]]]] = {}
+            for scene, panel in work:
+                by_scene.setdefault(scene["id"], []).append((scene, panel))
+            await self._gather_run([_in_order(v) for v in by_scene.values()])
             return counts
 
     async def _compile_panel(
@@ -1433,11 +1785,12 @@ class StoryboardRunner:
         subjects: List[Dict[str, Any]],
         mode: str,
         deterministic_only: bool,
+        kept_sound: Optional[Tuple[str, str]] = None,
     ) -> Tuple[str, List[h3.LintError]]:
         """Compile one panel's H3 video prompt.
 
         The ``detailed_description`` is rendered deterministically from
-        the beat script (beat == [Shot n], see ``h3.compute_timeline``) —
+        the beat script (a cut opens a [Shot n], see ``h3.compute_timeline``) —
         the VLM never paraphrases the shot structure. The only VLM call
         left is the grammar-constrained sound stage (soundscape + music),
         with a deterministic fallback when no VLM is available.
@@ -1466,16 +1819,28 @@ class StoryboardRunner:
 
         refplan = h3.assign_reference_labels(subjects, scene)
         speakers = h3.assign_speakers(beats, subjects, refplan)
-        duration_s = float(
-            panel.get("duration_s")
-            or sum(float(b.get("duration_s") or 0) for b in beats)
-            or 12.0
-        )
+        join = self._join_of(tree, scene, panel)
+        timing = join.timing
         # A pov_ref subject with a reference picture flips the whole panel
         # into POV compilation: single merged [Shot 1] with in-shot beat
         # timestamps (the renderers detect the POV subject themselves).
         pov = h3.pov_subject(subjects, refplan) is not None
-        timeline = h3.compute_timeline(beats, duration_s, mode, refplan, pov=pov)
+        prev_beats = list((join.previous or {}).get("beats") or [])
+        timeline = h3.compute_timeline(
+            beats,
+            timing.duration_s,
+            mode,
+            refplan,
+            pov=pov,
+            start_s=timing.start_s,
+            end_s=timing.end_s if timing.dropped else None,
+            opening_framing=(
+                h3.framing_phrase(prev_beats[-1]) if timing.opening else None
+            ),
+            opening_cast=(
+                prev_beats[-1].get("subject_ids") or [] if timing.opening else []
+            ),
+        )
 
         subject_definitions = h3.render_subject_definitions(refplan, subjects, scene)
         summary = h3.render_summary(refplan, panel, subjects, mode, scene)
@@ -1509,6 +1874,7 @@ class StoryboardRunner:
             speakers,
             subjects,
             refplan,
+            scene,
         )
 
         def _fallback_sound() -> Tuple[str, str]:
@@ -1517,14 +1883,20 @@ class StoryboardRunner:
                 soundscape = " ".join(f"{e}." for e in events)
             else:
                 soundscape = "The scene carries quiet ambient room tone throughout."
-            return soundscape, "N/A"
+            return soundscape, scene.get("music") or "N/A"
 
-        if deterministic_only or vlm is None:
+        if kept_sound is not None:
+            overall_soundscape, non_diegetic_music = kept_sound
+        elif deterministic_only or vlm is None:
             overall_soundscape, non_diegetic_music = _fallback_sound()
         else:
             sound_raw = await vlm.generate_text(
                 system_prompt=h3.H3_SOUND_SYSTEM,
-                user_prompt=h3.build_sound_user_prompt(beats, scene.get("mood")),
+                user_prompt=h3.build_sound_user_prompt(
+                    beats,
+                    scene,
+                    previous_soundscape=self._previous_soundscape(scene, panel),
+                ),
                 grammar=h3.SOUND_GRAMMAR,
                 temperature=0.4,
                 max_tokens=250,
@@ -1532,7 +1904,12 @@ class StoryboardRunner:
             )
             sound = h3.validate_sound_response(sound_raw)
             overall_soundscape = sound["overall_soundscape"]
-            non_diegetic_music = sound["non_diegetic_music"]
+            non_diegetic_music = scene.get("music") or sound["non_diegetic_music"]
+            if not scene.get("music"):
+                scene["music"] = non_diegetic_music
+                await asyncio.to_thread(
+                    self.db.set_scene_music_if_unset, scene["id"], non_diegetic_music
+                )
 
         doc = h3.assemble(
             timeline.alignment_line,
@@ -1545,7 +1922,52 @@ class StoryboardRunner:
         )
         issues = h3.lint_h3_prompt(doc, expect)
         issues.extend(h3.pov_warnings(subjects, refplan))
+        names = {s["id"]: s["name"] for s in subjects}
+        issues.extend(
+            h3.LintError("ambiguous_choice", "warning", problem)
+            for problem in wording.lint_choices("the prompt", {"text": doc}, ("text",))
+        )
+        issues.extend(
+            h3.LintError("speech_mismatch", "warning", problem)
+            for i, beat in enumerate(beats, 1)
+            for problem in wording.lint_speech(
+                f"beat {i}", beat, beat.get("dialog") or [], names
+            )
+        )
+        if timing.over_s > 0:
+            issues.append(
+                h3.LintError(
+                    "clip_too_long",
+                    "warning",
+                    f"the shot is {timing.over_s:.1f}s longer than one clip "
+                    "joined this way can be, so its beats are squeezed",
+                )
+            )
+        if pov and join.previous is not None:
+            issues.append(
+                h3.LintError(
+                    "pov_continues",
+                    "warning",
+                    "a first-person shot starts from its own picture, so it "
+                    "should not also continue from the previous shot",
+                )
+            )
         return doc, issues
+
+    @staticmethod
+    def _previous_soundscape(
+        scene: Dict[str, Any], panel: Dict[str, Any]
+    ) -> Optional[str]:
+        """The ambience of the shot before this one in its scene, from its
+        compiled prompt."""
+        previous: Optional[Dict[str, Any]] = None
+        for p in scene["panels"]:
+            if p["id"] == panel["id"]:
+                break
+            previous = p
+        if previous is None or not previous.get("video_prompt"):
+            return None
+        return h3.soundscape_of(previous["video_prompt"])
 
     # ---- synthesize ----------------------------------------------------
 
@@ -1906,6 +2328,7 @@ class StoryboardRunner:
         storyboard_id: int,
         panel_ids: Optional[List[int]] = None,
         only_failed: bool = False,
+        confirm: bool = False,
     ) -> Dict[str, Any]:
         """Submit ``ref2v`` (H3/MiniMax) jobs for a storyboard's panels.
 
@@ -1917,6 +2340,10 @@ class StoryboardRunner:
         runtime-only failures (frame extraction, upload I/O) happen inside
         the submit loop and skip just that panel instead of aborting the
         whole run, since the upfront gate already caught everything else.
+
+        A prompt that is out of date is compiled again first. One the user wrote
+        is never replaced: rendering it needs ``confirm``
+        (``ConfirmRequiredError``), after which it counts as up to date.
         """
         tree = await asyncio.to_thread(self.db.get_storyboard_tree, storyboard_id)
         if tree is None:
@@ -1982,6 +2409,15 @@ class StoryboardRunner:
         if not targets:
             return {"jobs": [], "skipped": []}
 
+        if await self._freshen_prompts(tree, targets, confirm):
+            tree = await asyncio.to_thread(self.db.get_storyboard_tree, storyboard_id)
+            if tree is None:
+                raise StoryboardError(f"no storyboard with id {storyboard_id}")
+            wanted = {p["id"] for _, p in targets}
+            flat_panels = [(s, p) for s in tree["scenes"] for p in s["panels"]]
+            panel_index = {p["id"]: i for i, (_, p) in enumerate(flat_panels)}
+            targets = [(s, p) for s, p in flat_panels if p["id"] in wanted]
+
         # Validate every target panel before submitting anything. ALL
         # failures are collected -- not just the first -- so a bad batch
         # fails loudly, naming every affected panel in one error.
@@ -2004,6 +2440,14 @@ class StoryboardRunner:
         # one line at raise time so a board-wide problem ("no compiled
         # video_prompt" x 17 panels) reads as one sentence, not a wall.
         issues: List[Tuple[int, str]] = []
+        geiru_drop = bool(tree.get("geiru_drop", 1))
+        target_ids = {p["id"] for _, p in targets}
+        already_waiting = set(self.waiting_video_panels(storyboard_id))
+        places: Dict[int, Tuple[List[Dict[str, Any]], int]] = {
+            p["id"]: (scene["panels"], i)
+            for scene in tree["scenes"]
+            for i, p in enumerate(scene["panels"])
+        }
         for scene, panel in targets:
             pid = panel["id"]
             if not (panel.get("video_prompt") or "").strip():
@@ -2052,6 +2496,28 @@ class StoryboardRunner:
                         )
                     )
 
+            if pid in already_waiting:
+                issues.append((pid, "it is already waiting for the shot before it"))
+                continue
+            scene_panels, place = places[pid]
+            join = joins.shot_join(scene_panels, place, geiru_drop)
+            if self._must_compile(tree, scene, panel):
+                issues.append(
+                    (
+                        pid,
+                        "the shot changed after its prompt was compiled — "
+                        "compile it again",
+                    )
+                )
+            if join.previous is not None:
+                issues.extend(
+                    (pid, reason)
+                    for reason in self._continue_problems(
+                        panel, join.previous, bindings, mode, target_ids
+                    )
+                )
+                continue
+
             anchor = panel.get("video_anchor")
             if mode in ("i2va", "fl2va") and not anchor:
                 issues.append((pid, f"video_mode {mode!r} requires a video_anchor"))
@@ -2095,56 +2561,19 @@ class StoryboardRunner:
                         )
                     )
                 else:
-                    prev_image = _first_beat_keeper(prev_panel)
-                    if prev_image is None:
+                    if joins.chosen_take(prev_panel) is None:
                         issues.append(
                             (
                                 pid,
-                                "video_anchor 'prev_last' requires "
-                                "the previous panel's shot's first beat to have "
-                                "a selected keeper video",
-                            )
-                        )
-                    elif not _is_video_file(prev_image["file_path"]):
-                        issues.append(
-                            (
-                                pid,
-                                "video_anchor 'prev_last' requires "
-                                "the previous panel's shot's first beat's "
-                                "selected image to be a video",
+                                "video_anchor 'prev_last' requires the "
+                                "previous shot to have a rendered take",
                             )
                         )
 
         if issues:
             raise StoryboardError(_format_panel_issues(issues))
 
-        if tree.get("folder_id") is None:
-            async with self._folder_lock:
-                # Re-read inside the lock: another generate()/generate_video()
-                # call for this storyboard may have created (and published)
-                # the folder while this one was waiting to acquire it.
-                current = await asyncio.to_thread(self.db.get_storyboard, storyboard_id)
-                if current is None:
-                    raise StoryboardError(
-                        f"storyboard {storyboard_id} vanished during " "generate_video"
-                    )
-                folder_id = current.get("folder_id")
-                if folder_id is None:
-                    folder = await asyncio.to_thread(
-                        self.db.create_folder,
-                        str(uuid4()),
-                        "manual",
-                        f"Storyboard: {tree['name']}",
-                    )
-                    folder_id = folder["id"] if folder else None
-                    await asyncio.to_thread(
-                        self.db.update_storyboard,
-                        storyboard_id,
-                        folder_id=folder_id,
-                    )
-                    if folder is not None:
-                        self._emit("folders", "folder_created", {"folder": folder})
-                tree["folder_id"] = folder_id
+        await self._ensure_folder(tree)
 
         if self.unload_vlm_during_generation:
             # See generate()'s identical block: hold the synth lock only
@@ -2152,130 +2581,519 @@ class StoryboardRunner:
             async with self._synth_lock:
                 await self._unload_vlms()
 
-        width, height = bucket_dims(tree["aspect_ratio"], tree["target_model"])
-        slug = storyboard_slug(storyboard_id, tree["name"])
-        # Rendered clips land under the storyboard's configured library
-        # directory when one is set (validated against config at PATCH
-        # time), falling back to comfy.output_root otherwise.
-        video_root = (
+        # A shot that continues from another shot of this run waits for that
+        # shot's new take, so the targets fall into chains. Only the first of
+        # each is submitted here; _run_chain submits the rest one by one.
+        chains: List[List[Tuple[Dict[str, Any], Dict[str, Any]]]] = []
+        for scene, panel in targets:
+            scene_panels, place = places[panel["id"]]
+            previous = joins.shot_join(scene_panels, place, geiru_drop).previous
+            if previous is not None and previous["id"] in target_ids:
+                # Board order: the previous shot is the last one placed.
+                chains[-1].append((scene, panel))
+            else:
+                chains.append([(scene, panel)])
+
+        jobs: List[int] = []
+        skipped: List[Dict[str, Any]] = []
+        waiting: List[int] = []
+        for members in chains:
+            scene, panel = members[0]
+            pid = panel["id"]
+            idx = panel_index[pid]
+            prev_panel = flat_panels[idx - 1][1] if idx else None
+            try:
+                inputs = await self._video_inputs(
+                    tree,
+                    scene,
+                    panel,
+                    joins.chosen_take(prev_panel) if prev_panel else None,
+                )
+            except Exception as exc:
+                logger.warning(
+                    "generate_video: panel %s upload/extraction failed: %s", pid, exc
+                )
+                skipped.append({"panel_id": pid, "error": str(exc)})
+                skipped.extend(
+                    {
+                        "panel_id": p["id"],
+                        "error": "the shot it continues from was not rendered",
+                    }
+                    for _, p in members[1:]
+                )
+                continue
+            job_id = await self._submit_video(tree, scene, panel, bindings, inputs)
+            jobs.append(job_id)
+            if len(members) > 1:
+                rest = [p["id"] for _, p in members[1:]]
+                waiting.extend(rest)
+                self._start_chain(storyboard_id, bindings, pid, job_id, rest)
+
+        return {"jobs": jobs, "skipped": skipped, "waiting": waiting}
+
+    @staticmethod
+    def _must_compile(
+        tree: Dict[str, Any], scene: Dict[str, Any], panel: Dict[str, Any]
+    ) -> bool:
+        """An unlocked prompt that no longer matches its shot. Without a
+        fingerprint only the join is known, and age alone is no proof."""
+        if panel.get("video_prompt_locked"):
+            return False
+        if not panel.get("video_input_hash"):
+            join = StoryboardRunner._join_of(tree, scene, panel)
+            return joins.join_stale(panel, join)
+        return plan.prompt_stale(tree, scene, panel)
+
+    async def _freshen_prompts(
+        self,
+        tree: Dict[str, Any],
+        targets: List[Tuple[Dict[str, Any], Dict[str, Any]]],
+        confirm: bool,
+    ) -> bool:
+        """The last check before a render; True when a prompt was written."""
+        storyboard_id = int(tree["id"])
+        if self.rewriter.rewriting(storyboard_id, bool(tree.get("auto_rewrite"))):
+            raise StoryboardError(
+                "the story is being rewritten after your last edit — render again "
+                "when that is done"
+            )
+        written_for_older = {
+            panel["id"]: {"video_input_hash": plan.video_hash(tree, scene, panel)}
+            for scene, panel in targets
+            if panel.get("video_prompt_locked")
+            and panel.get("video_input_hash")
+            and plan.prompt_stale(tree, scene, panel)
+        }
+        if written_for_older:
+            if not confirm:
+                n = len(written_for_older)
+                raise ConfirmRequiredError(
+                    f"{n} shot{'s have a prompt' if n > 1 else ' has a prompt'} you "
+                    "wrote for an older version of the story. Render with it as it "
+                    "is? (To write a new one instead, unlock the prompt.)"
+                )
+            await asyncio.to_thread(self.db.set_fingerprints, written_for_older)
+        stale = {p["id"] for s, p in targets if self._must_compile(tree, s, p)}
+        if stale:
+            if self._runs:
+                raise StoryboardError(
+                    "a prompt is out of date and another storyboard run is still "
+                    "going — render again when it is done"
+                )
+            await self.rewriter.refresh_prompts(
+                storyboard_id,
+                allow_model=self.get_vlm() is not None,
+                panel_ids=stale,
+            )
+        return bool(stale or written_for_older)
+
+    @staticmethod
+    def _continue_problems(
+        panel: Dict[str, Any],
+        previous: Mapping[str, Any],
+        bindings: Bindings,
+        mode: str,
+        target_ids: Set[int],
+    ) -> List[str]:
+        """Why a shot cannot continue from the previous one ([] when it can)."""
+        out: List[str] = []
+        if not bindings.can_continue:
+            out.append(
+                "it continues from the previous shot but the video preset has "
+                "no MS_CONTEXT_LATENT, MS_CONTEXT and MS_SAVE_LATENT nodes "
+                "(register data/workflows/minimax_ref2va_continue_api.json)"
+            )
+        if mode in ("i2va", "fl2va") or panel.get("video_anchor"):
+            out.append(
+                "it continues from the previous shot, so it cannot also start "
+                "from an anchor picture"
+            )
+        if previous["id"] not in target_ids:
+            take = joins.chosen_take(previous)
+            if take is None:
+                out.append("the previous shot has no take to continue from")
+            elif not take.get("latent_path") or not (
+                latent_file(take["latent_path"]).is_file()
+            ):
+                out.append(
+                    "the previous shot's chosen take has no saved latent to "
+                    "continue from — render that shot again with this preset"
+                )
+        return out
+
+    async def _ensure_folder(self, tree: Dict[str, Any]) -> None:
+        """Give the storyboard its library folder if it has none yet."""
+        if tree.get("folder_id") is not None:
+            return
+        storyboard_id = tree["id"]
+        async with self._folder_lock:
+            # Re-read inside the lock: another run for this storyboard may
+            # have created (and published) the folder while this one waited.
+            current = await asyncio.to_thread(self.db.get_storyboard, storyboard_id)
+            if current is None:
+                raise StoryboardError(f"storyboard {storyboard_id} no longer exists")
+            folder_id = current.get("folder_id")
+            if folder_id is None:
+                folder = await asyncio.to_thread(
+                    self.db.create_folder,
+                    str(uuid4()),
+                    "manual",
+                    f"Storyboard: {tree['name']}",
+                )
+                folder_id = folder["id"] if folder else None
+                await asyncio.to_thread(
+                    self.db.update_storyboard, storyboard_id, folder_id=folder_id
+                )
+                if folder is not None:
+                    self._emit("folders", "folder_created", {"folder": folder})
+            tree["folder_id"] = folder_id
+
+    def _scene_video_dir(self, tree: Dict[str, Any], scene: Dict[str, Any]) -> Path:
+        """Rendered clips land under the storyboard's configured library
+        directory when one is set (validated against config at PATCH time),
+        else under comfy.output_root."""
+        root = (
             Path(tree["video_output_dir"])
             if tree.get("video_output_dir")
             else self.output_root
         )
-        video_prefix = expand_name_template(tree.get("video_name_template"))
+        slug = storyboard_slug(tree["id"], tree["name"])
+        return root / slug / f"scene_{scene['sort_order']:02d}"
 
-        jobs: List[int] = []
-        skipped: List[Dict[str, Any]] = []
-        # Lazily created on the first 'prev_last' anchor this run needs --
-        # most runs need none. tempfile.mkdtemp keeps it out of any
-        # scanned/watched directory. Always removed in the finally below --
-        # the upload happens immediately after extraction, so nothing needs
-        # the file to survive past its own iteration.
-        tmp_dir: Optional[Path] = None
+    async def _video_inputs(
+        self,
+        tree: Dict[str, Any],
+        scene: Dict[str, Any],
+        panel: Dict[str, Any],
+        prev_take: Optional[Dict[str, Any]],
+    ) -> Dict[str, Any]:
+        """Upload what one clip needs; returns GenerationParams fields.
+        ``prev_take`` is the previous shot's take, used only by a shot that
+        continues or that starts from its last frame."""
+        subjects = self._panel_subjects(tree, panel)
+        refplan = h3.assign_reference_labels(subjects, scene)
+        speakers = h3.assign_speakers(panel.get("beats") or [], subjects, refplan)
+        out: Dict[str, Any] = {
+            "ref_images": [
+                await self.comfy.upload_file(Path(path))
+                for path, _label in refplan.picture_labels
+            ],
+            "audio_refs": [
+                await self.comfy.upload_file(Path(path))
+                for path, _label in h3.active_audio_refs(refplan, speakers, subjects)
+            ],
+        }
 
-        try:
-            for scene, panel in targets:
-                pid = panel["id"]
-                try:
-                    subjects = self._panel_subjects(tree, panel)
-                    refplan = h3.assign_reference_labels(subjects, scene)
-                    beats = panel.get("beats") or []
-                    speakers = h3.assign_speakers(beats, subjects, refplan)
-                    active_audio = h3.active_audio_refs(refplan, speakers, subjects)
-
-                    ref_images: List[str] = []
-                    for path, _label in refplan.picture_labels:
-                        ref_images.append(await self.comfy.upload_file(Path(path)))
-
-                    audio_refs: List[str] = []
-                    for voice_path, _label in active_audio:
-                        audio_refs.append(
-                            await self.comfy.upload_file(Path(voice_path))
-                        )
-
-                    first_frame: Optional[str] = None
-                    anchor = panel.get("video_anchor")
-                    if anchor == "keeper":
-                        image = _first_beat_keeper(panel)
-                        assert image is not None  # validated above
-                        first_frame = await self.comfy.upload_file(
-                            Path(image["file_path"])
-                        )
-                    elif anchor == "prev_last":
-                        idx = panel_index[pid]
-                        prev_panel = flat_panels[idx - 1][1]
-                        prev_image = _first_beat_keeper(prev_panel)
-                        assert prev_image is not None  # validated above
-                        if tmp_dir is None:
-                            tmp_dir = Path(tempfile.mkdtemp(prefix="ms-videogen-"))
-                        frame_path = tmp_dir / f"panel_{pid}_frame.png"
-                        # extract_last_frame shells out to ffmpeg via a
-                        # blocking subprocess.run -- run it off the event
-                        # loop, same rule as every DB write in this class.
-                        await asyncio.to_thread(
-                            extract_last_frame,
-                            Path(prev_image["file_path"]),
-                            frame_path,
-                        )
-                        first_frame = await self.comfy.upload_file(frame_path)
-                except Exception as exc:
-                    logger.warning(
-                        "generate_video: panel %s upload/extraction failed: %s",
-                        pid,
-                        exc,
-                    )
-                    skipped.append({"panel_id": pid, "error": str(exc)})
-                    continue
-
-                # Rendered clips ingest as panel_videos rows (see
-                # _ingest_video_outputs) -- count committed takes there.
-                committed = await asyncio.to_thread(self.db.count_panel_videos, pid)
-                pending_jobs = await asyncio.to_thread(
-                    self.db.list_generation_jobs,
-                    states=["queued", "running"],
-                    panel_ids=[pid],
-                    limit=10000,
+        join = self._join_of(tree, scene, panel)
+        if join.previous is not None:
+            if prev_take is None or not prev_take.get("latent_path"):
+                raise StoryboardError(
+                    "the previous shot's take has no saved latent to continue from"
                 )
-                variant_base = committed + len(pending_jobs)
-                seed = beat_seed(
-                    tree["base_seed"], panel["sort_order"], 0, variant_base
-                )  # TODO(Task 7): real beat_sort_order
+            drop = bool(tree.get("geiru_drop", 1))
+            out["context_latent"] = await self.comfy.upload_file(
+                latent_file(prev_take["latent_path"])
+            )
+            out["context_frames"] = joins.HELD_FRAMES
+            out["geiru_drop"] = drop
+            out["meta"] = {
+                "continued_from_video_id": prev_take["id"],
+                "geiru_drop": drop,
+            }
+            return out
 
-                params = GenerationParams(
-                    positive=panel["video_prompt"],
-                    seed=seed,
-                    width=width,
-                    height=height,
-                    batch_size=1,
-                    loras=panel.get("video_loras") or [],
-                    ref_images=ref_images,
-                    first_frame=first_frame,
-                    audio_refs=audio_refs,
-                    duration_s=(
-                        panel.get("duration_s")
-                        if bindings.duration is not None
-                        else None
-                    ),
+        anchor = panel.get("video_anchor")
+        if anchor == "keeper":
+            image = _first_beat_keeper(panel)
+            assert image is not None  # validated by generate_video
+            out["first_frame"] = await self.comfy.upload_file(Path(image["file_path"]))
+        elif anchor == "prev_last":
+            assert prev_take is not None  # validated by generate_video
+            # Outside any scanned folder, and gone right after the upload.
+            tmp_dir = Path(tempfile.mkdtemp(prefix="ms-videogen-"))
+            try:
+                frame_path = tmp_dir / f"panel_{panel['id']}_frame.png"
+                # extract_last_frame shells out to ffmpeg via a blocking
+                # subprocess.run -- run it off the event loop.
+                await asyncio.to_thread(
+                    extract_last_frame, Path(prev_take["file_path"]), frame_path
                 )
-                output_dir = (
-                    video_root
-                    / slug
-                    / f"scene_{scene['sort_order']:02d}"
-                    / f"panel_{panel['sort_order']:02d}"
-                )
-                job_id = await self.comfy.submit(
-                    video_preset_id,
-                    params,
-                    panel_id=pid,
-                    output_dir=output_dir,
-                    output_prefix=video_prefix,
-                )
-                jobs.append(job_id)
-
-            return {"jobs": jobs, "skipped": skipped}
-        finally:
-            if tmp_dir is not None:
+                out["first_frame"] = await self.comfy.upload_file(frame_path)
+            finally:
                 shutil.rmtree(tmp_dir, ignore_errors=True)
+        return out
+
+    async def _submit_video(
+        self,
+        tree: Dict[str, Any],
+        scene: Dict[str, Any],
+        panel: Dict[str, Any],
+        bindings: Bindings,
+        inputs: Dict[str, Any],
+    ) -> int:
+        pid = panel["id"]
+        # Rendered clips ingest as panel_videos rows (see
+        # _ingest_video_outputs) -- count committed takes there.
+        committed = await asyncio.to_thread(self.db.count_panel_videos, pid)
+        pending_jobs = await asyncio.to_thread(
+            self.db.list_generation_jobs,
+            states=["queued", "running"],
+            panel_ids=[pid],
+            limit=10000,
+        )
+        width, height = bucket_dims(tree["aspect_ratio"], tree["target_model"])
+        params = GenerationParams(
+            positive=panel["video_prompt"],
+            seed=beat_seed(
+                tree["base_seed"],
+                panel["sort_order"],
+                0,
+                committed + len(pending_jobs),
+            ),
+            width=width,
+            height=height,
+            batch_size=1,
+            loras=panel.get("video_loras") or [],
+            # On H3's own frame grid, so the workflow has nothing to round and
+            # the prompt's timestamps stay true.
+            duration_s=(
+                self._join_of(tree, scene, panel).timing.duration_s
+                if bindings.duration is not None
+                else None
+            ),
+            **inputs,
+        )
+        return int(
+            await self.comfy.submit(
+                tree["video_preset_id"],
+                params,
+                panel_id=pid,
+                output_dir=self._scene_video_dir(tree, scene)
+                / f"panel_{panel['sort_order']:02d}",
+                output_prefix=expand_name_template(tree.get("video_name_template")),
+            )
+        )
+
+    @staticmethod
+    def _join_of(
+        tree: Dict[str, Any], scene: Dict[str, Any], panel: Dict[str, Any]
+    ) -> joins.ShotJoin:
+        panels = scene.get("panels") or [panel]
+        index = next((i for i, p in enumerate(panels) if p["id"] == panel["id"]), 0)
+        return joins.shot_join(panels, index, bool(tree.get("geiru_drop", 1)))
+
+    # ---- chains of continued shots ----------------------------------------
+
+    def _start_chain(
+        self,
+        storyboard_id: int,
+        bindings: Bindings,
+        panel_id: int,
+        job_id: int,
+        rest: List[int],
+    ) -> None:
+        chain = _VideoChain(storyboard_id, list(rest))
+        self._chains.append(chain)
+        chain.task = asyncio.get_running_loop().create_task(
+            self._run_chain(chain, bindings, panel_id, job_id)
+        )
+
+    def chains_running(self) -> bool:
+        return bool(self._chains)
+
+    def waiting_video_panels(self, storyboard_id: int) -> List[int]:
+        """Shots that wait for the shot they continue from."""
+        return [
+            pid
+            for c in self._chains
+            if c.storyboard_id == storyboard_id
+            for pid in c.waiting
+        ]
+
+    def _chain_progress(self, storyboard_id: int, error: Optional[str] = None) -> None:
+        self._emit(
+            "storyboard",
+            "video_chain_progress",
+            {
+                "storyboard_id": storyboard_id,
+                "waiting": self.waiting_video_panels(storyboard_id),
+                "error": error,
+            },
+        )
+
+    async def _run_chain(
+        self, chain: _VideoChain, bindings: Bindings, panel_id: int, job_id: int
+    ) -> None:
+        """Submit a chain's shots one after another, each once the take it
+        continues from is in. A problem stops this chain only."""
+        error: Optional[str] = None
+        try:
+            while True:
+                take_id = await self._await_take(job_id, panel_id)
+                if chain.cancelled:
+                    return
+                if take_id is None:
+                    job = await asyncio.to_thread(self.db.get_generation_job, job_id)
+                    if job is not None and job["state"] == "cancelled":
+                        return
+                    if chain.waiting:
+                        reason = (job or {}).get("error") or "it produced no video"
+                        error = f"the shot before was not rendered ({reason})"
+                    return
+                # The chain was made from its own new takes: an older pick
+                # would no longer match its neighbours.
+                await asyncio.to_thread(
+                    self.db.update_panel, panel_id, selected_video_id=None
+                )
+                if not chain.waiting:
+                    return
+                next_id = chain.waiting[0]
+                job_id = await self._submit_next(chain, bindings, panel_id, take_id)
+                if chain.cancelled:
+                    await self.comfy.cancel(job_id)
+                    return
+                panel_id = next_id
+                chain.waiting.pop(0)
+                self._chain_progress(chain.storyboard_id)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.warning(
+                "Video chain of storyboard %s stopped: %s", chain.storyboard_id, exc
+            )
+            error = str(exc)
+        finally:
+            left = len(chain.waiting)
+            if chain in self._chains:
+                self._chains.remove(chain)
+            if left and error:
+                error = (
+                    f"{left} shot{'s' if left > 1 else ''} not rendered: {error}. "
+                    "Render the next shot to go on from there."
+                )
+            self._chain_progress(chain.storyboard_id, error if left else None)
+
+    async def _submit_next(
+        self, chain: _VideoChain, bindings: Bindings, prev_id: int, take_id: int
+    ) -> int:
+        """Submit the chain's next shot, as the board is now: the user may
+        have edited it while the previous clip rendered."""
+        tree = await asyncio.to_thread(self.db.get_storyboard_tree, chain.storyboard_id)
+        next_id = chain.waiting[0]
+        found = next(
+            (
+                (s, p)
+                for s in (tree or {}).get("scenes") or []
+                for p in s["panels"]
+                if p["id"] == next_id
+            ),
+            None,
+        )
+        if tree is None or found is None:
+            raise StoryboardError("the next shot was deleted")
+        scene, panel = found
+        if self._must_compile(tree, scene, panel):
+            # No model beside a render; most edits do not need one.
+            await self.rewriter.refresh_prompts(
+                chain.storyboard_id, allow_model=False, panel_ids={next_id}
+            )
+            fresh = await asyncio.to_thread(self.db.get_panel, next_id)
+            panel.update(fresh or {})
+        join = self._join_of(tree, scene, panel)
+        if join.previous is None or join.previous["id"] != prev_id:
+            raise StoryboardError("the next shot no longer continues from this one")
+        if not (panel.get("video_prompt") or "").strip() or self._must_compile(
+            tree, scene, panel
+        ):
+            raise StoryboardError("the next shot's prompt must be compiled again")
+        take = next((v for v in join.previous["videos"] if v["id"] == take_id), None)
+        if take is None:
+            raise StoryboardError("the take to continue from was deleted")
+        if self.unload_vlm_during_generation:
+            async with self._synth_lock:
+                await self._unload_vlms()
+        inputs = await self._video_inputs(tree, scene, panel, take)
+        return await self._submit_video(tree, scene, panel, bindings, inputs)
+
+    async def _await_take(self, job_id: int, panel_id: int) -> Optional[int]:
+        """The panel_videos id a job produced, or None when it produced none.
+
+        The job may have ended before this is called, or its row may go while
+        it waits, so the database is read as well as the events."""
+        future = asyncio.get_running_loop().create_future()
+        self._take_waiters[job_id] = future
+        try:
+            while True:
+                job = await asyncio.to_thread(self.db.get_generation_job, job_id)
+                if job is None or job["state"] in ("failed", "cancelled"):
+                    return None
+                if job["state"] == "done" and job.get("comfy_prompt_id"):
+                    videos = await asyncio.to_thread(
+                        self.db.list_panel_videos, panel_id
+                    )
+                    for video in videos:
+                        if video["comfy_prompt_id"] == job["comfy_prompt_id"]:
+                            return int(video["id"])
+                try:
+                    result: Optional[int] = await asyncio.wait_for(
+                        asyncio.shield(future), _TAKE_POLL_S
+                    )
+                    return result
+                except asyncio.TimeoutError:
+                    continue
+        finally:
+            self._take_waiters.pop(job_id, None)
+
+    def _take_ready(self, job_id: Any, take_id: Optional[int]) -> None:
+        future = self._take_waiters.get(job_id)
+        if future is not None and not future.done():
+            future.set_result(take_id)
+
+    # ---- joined scene ------------------------------------------------------
+
+    async def join_scene(self, storyboard_id: int, scene_id: int) -> Dict[str, Any]:
+        """Join the chosen takes of a scene into one library video."""
+        tree = await asyncio.to_thread(self.db.get_storyboard_tree, storyboard_id)
+        if tree is None:
+            raise StoryboardError(f"no storyboard with id {storyboard_id}")
+        scene = next((s for s in tree["scenes"] if s["id"] == scene_id), None)
+        if scene is None:
+            raise StoryboardError(f"no scene {scene_id} in this storyboard")
+        parts, warnings = joins.plan_scene_join(scene["panels"])
+        if not parts:
+            raise StoryboardError("no shot of this scene has a take yet")
+        missing = [
+            Path(p.file_path).name for p in parts if not Path(p.file_path).is_file()
+        ]
+        if missing:
+            raise StoryboardError(f"missing video files: {', '.join(missing)}")
+
+        await self._ensure_folder(tree)
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+        out_path = self._scene_video_dir(tree, scene) / f"scene_joined_{stamp}.mp4"
+        clips = [Clip(Path(p.file_path), p.drop_end, p.continues) for p in parts]
+        async with self._join_lock:
+            try:
+                duration_s = await asyncio.to_thread(join_clips, clips, out_path)
+            except (RuntimeError, OSError) as exc:
+                raise StoryboardError(f"could not join the scene: {exc}") from exc
+        # A new file of our own, not a clip: it stays visible in the library.
+        await asyncio.to_thread(self.comfy.scanner.ingest_file, out_path)
+        if tree.get("folder_id") is not None:
+            await asyncio.to_thread(
+                self.db.add_folder_items,
+                tree["folder_id"],
+                [to_posix_path(str(out_path))],
+            )
+            self._emit(
+                "folders", "folder_items_changed", {"folder_id": tree["folder_id"]}
+            )
+        return {
+            "file_path": to_native_path(str(out_path)),
+            "duration_s": round(duration_s, 3),
+            "clips": len(parts),
+            "warnings": warnings,
+        }
 
     # ---- job-output ingest ----------------------------------------------
 
@@ -2283,6 +3101,8 @@ class StoryboardRunner:
         """Registered via ``comfy_client.on_job_event``. Sync; schedules an
         ingest task. Never raises -- mirrors ComfyClient._emit's contract
         that a listener error must not break the event source."""
+        if event == "job_update" and payload.get("state") in ("failed", "cancelled"):
+            self._take_ready(payload.get("job_id"), None)
         if event != "job_outputs":
             return
         try:
@@ -2307,7 +3127,11 @@ class StoryboardRunner:
             # Video jobs carry panel_id only (no beat_id): a rendered clip
             # covers the whole shot, so it ingests as a panel_videos row,
             # not into any beat's candidate list.
-            await self._ingest_video_outputs(job, payload)
+            take_id: Optional[int] = None
+            try:
+                take_id = await self._ingest_video_outputs(job, payload)
+            finally:
+                self._take_ready(job_id, take_id)
             return
 
         beat = await asyncio.to_thread(self.db.get_beat, beat_id)
@@ -2383,8 +3207,9 @@ class StoryboardRunner:
 
     async def _ingest_video_outputs(
         self, job: Dict[str, Any], payload: Dict[str, Any]
-    ) -> None:
-        """Ingest a video job's rendered clips as panel_videos rows.
+    ) -> Optional[int]:
+        """Ingest a video job's rendered clips as panel_videos rows; returns
+        the first one's id.
 
         Mirrors _ingest_outputs' beat-image path, panel-scoped: clips
         ingest hidden like images do — the frontend surfaces hidden clips
@@ -2394,7 +3219,7 @@ class StoryboardRunner:
         """
         panel_id = job.get("panel_id")
         if panel_id is None:
-            return
+            return None
         job_id = job.get("job_id") or job.get("id")
 
         storyboard_id = await asyncio.to_thread(
@@ -2411,13 +3236,16 @@ class StoryboardRunner:
         except (TypeError, ValueError):
             params = {}
         base = await asyncio.to_thread(self.db.count_panel_videos, panel_id)
+        meta = params.get("meta") or {}
+        latent = payload.get("latent")
+        first_id: Optional[int] = None
 
         inserted: List[str] = []
         for i, f in enumerate(payload.get("files") or []):
             posix_path = to_posix_path(f)
             try:
                 await asyncio.to_thread(self.db.set_media_hidden, posix_path, True)
-                await asyncio.to_thread(
+                video_id = await asyncio.to_thread(
                     self.db.create_panel_video,
                     panel_id,
                     file_path=posix_path,
@@ -2426,7 +3254,12 @@ class StoryboardRunner:
                     prompt_used=params.get("positive"),
                     preset_id=job.get("preset_id"),
                     comfy_prompt_id=job.get("comfy_prompt_id"),
+                    latent_path=Path(latent).name if latent and i == 0 else None,
+                    continued_from_video_id=meta.get("continued_from_video_id"),
+                    geiru_drop=bool(meta.get("geiru_drop")),
                 )
+                if first_id is None:
+                    first_id = int(video_id)
                 inserted.append(posix_path)
             except Exception:
                 logger.warning(
@@ -2437,7 +3270,7 @@ class StoryboardRunner:
                 )
 
         if not inserted:
-            return
+            return None
 
         if folder_id is not None:
             await asyncio.to_thread(self.db.add_folder_items, folder_id, inserted)
@@ -2452,10 +3285,14 @@ class StoryboardRunner:
                 "files": [to_native_path(p) for p in inserted],
             },
         )
+        return first_id
 
     # ---- cancel ----------------------------------------------------------
 
     async def cancel(self, storyboard_id: int) -> int:
+        for chain in self._chains:
+            if chain.storyboard_id == storyboard_id:
+                chain.cancelled = True
         tree = await asyncio.to_thread(self.db.get_storyboard_tree, storyboard_id)
         if tree is None:
             raise StoryboardError(f"no storyboard with id {storyboard_id}")
@@ -2480,6 +3317,12 @@ class StoryboardRunner:
     # ---- lifecycle ---------------------------------------------------
 
     async def aclose(self) -> None:
+        await self.rewriter.aclose()
+        tasks = [c.task for c in self._chains if c.task is not None]
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
         if self._ingest_tasks:
             await asyncio.gather(*self._ingest_tasks, return_exceptions=True)
 

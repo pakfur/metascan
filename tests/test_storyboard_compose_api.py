@@ -45,6 +45,18 @@ class StubRunner:
         self.compose_calls.append((sb_id, kw))
         return {"outline": 1}
 
+    def chains_running(self):
+        return False
+
+    def busy(self):
+        return False
+
+    def note_edit(self, storyboard_id, **steps):
+        pass
+
+    def waiting_video_panels(self, storyboard_id):
+        return []
+
     async def aclose(self):
         return None
 

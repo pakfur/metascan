@@ -115,6 +115,7 @@ NOT_TRANSFERRED_TABLES = frozenset(
         "media_hashes",
         "panel_videos",
         "panels",
+        "plan_versions",
         "scenes",
         "scorecard_batches",
         "scorecard_jobs",

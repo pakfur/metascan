@@ -121,6 +121,11 @@ def _beats() -> List[Dict[str, Any]]:
     ]
 
 
+def _cut_beats() -> List[Dict[str, Any]]:
+    """``_beats()`` with a cut before every later beat: three shots."""
+    return [dict(b, is_cut=1 if i else 0) for i, b in enumerate(_beats())]
+
+
 def test_refplan_numbers_subjects_pictures_and_keyframe() -> None:
     subjects = _subjects()
     scene = _scene()
@@ -136,22 +141,21 @@ def test_refplan_numbers_subjects_pictures_and_keyframe() -> None:
     assert refplan.keyframe_picture_label == "Picture 4"
 
 
-def test_timeline_beat_equals_shot_and_formats() -> None:
+def test_timeline_groups_uncut_beats_and_formats() -> None:
     beats = _beats()
     refplan = RefPlan({}, "Subject 1", [], "Picture 1")
     timeline = compute_timeline(beats, 12.0, "ref2va", refplan)
 
-    # beat == shot: every beat maps to its own [Shot n], regardless of
-    # is_cut. 3 beats of 2.0s rescaled to sum to 12.0s -> 4.0s each.
+    # Only the third beat is a cut, so the first two share [Shot 1].
+    # 3 beats of 2.0s rescaled to sum to 12.0s -> 4.0s each.
     assert [(s.number, s.start_s, s.beat_indices) for s in timeline.shots] == [
-        (1, 0.0, [0]),
-        (2, 4.0, [1]),
-        (3, 8.0, [2]),
+        (1, 0.0, [0, 1]),
+        (2, 8.0, [2]),
     ]
+    assert timeline.beat_starts == (0.0, 4.0, 8.0)
     assert timeline.duration_s == 12.0
     assert timeline.alignment_line is None
-    assert format_timecode(timeline.shots[1].start_s) == "00:04.000"
-    assert format_timecode(timeline.shots[2].start_s) == "00:08.000"
+    assert format_timecode(timeline.shots[1].start_s) == "00:08.000"
     assert format_timecode(3.5) == "00:03.500"
 
 
@@ -419,13 +423,11 @@ def test_retention_lines_and_keyframe_entry() -> None:
     timeline_i2va = compute_timeline(beats, 12.0, "i2va", refplan)
     text = render_retention_analysis(refplan, subjects, scene, timeline_i2va)
     assert (
-        "<Subject 1> (appears in [Shot 1], [Shot 2], [Shot 3]): "
+        "<Subject 1> (appears in [Shot 1], [Shot 2]): "
         "fully_preserved - a kind elderly woman with silver hair, "
         "wearing a floral apron."
     ) in text
-    assert (
-        "<Subject 3> (appears in [Shot 1], [Shot 2], [Shot 3]): " "fully_preserved -"
-    ) in text
+    assert ("<Subject 3> (appears in [Shot 1], [Shot 2]): " "fully_preserved -") in text
     assert (
         "<Picture 4> ([Shot 1] first frame): fully_preserved - "
         "the shot begins from this frame."
@@ -434,7 +436,7 @@ def test_retention_lines_and_keyframe_entry() -> None:
     timeline_fl2va = compute_timeline(beats, 12.0, "fl2va", refplan)
     text_fl = render_retention_analysis(refplan, subjects, scene, timeline_fl2va)
     assert (
-        "<Picture 5> ([Shot 3] last frame): fully_preserved - "
+        "<Picture 5> ([Shot 2] last frame): fully_preserved - "
         "the shot ends on this frame."
     ) in text_fl
 
@@ -601,8 +603,8 @@ def test_scaffold_contains_beats_dialog_and_timecodes() -> None:
     assert "SUBJECTS PRESENT: <Subject 1> Grandma Rose" in scaffold
     assert "<Subject 2> Rex" in scaffold
     assert "[Shot 1] starts 00:00.000" in scaffold
-    assert "[Shot 2] At 00:04.000, cut." in scaffold
-    assert "[Shot 3] At 00:08.000, cut." in scaffold
+    assert "[Shot 2] At 00:08.000, cut." in scaffold
+    assert "[Shot 3]" not in scaffold
     assert "- action: Grandma pets the dog" in scaffold
     assert "- camera: pushes in, small amplitude, slow speed" in scaffold
     assert '- dialog: <Subject 1> (S1) [soft] (English): "Hello, old girl."' in scaffold
@@ -649,11 +651,11 @@ def test_scaffold_no_beats_no_dialog_no_camera_omits_lines() -> None:
     assert "- camera: unspecified" in scaffold
 
 
-def test_render_detailed_description_beat_equals_shot() -> None:
-    """One [Shot n] per beat: shot 1 has no timestamp, every later shot
-    carries its ``At MM:SS.mmm`` start time and the is_cut-driven cut vs
-    continuing phrasing, dialog renders voice/delivery per the ref-guide
-    §5.4 clause shape, and a beat's sound becomes its own sentence."""
+def test_render_detailed_description_merges_uncut_beats() -> None:
+    """A cut opens a new [Shot n]; an uncut beat continues the running shot
+    with its own in-shot time. Dialog renders voice/delivery per the
+    ref-guide §5.4 clause shape (the roster voice when the line has none),
+    and a beat's sound becomes its own sentence."""
     subjects = _subjects()
     scene = _scene()
     beats = _beats()
@@ -667,30 +669,153 @@ def test_render_detailed_description_beat_equals_shot() -> None:
     lines = text.split("\n")
 
     assert lines[0] == "The target video is in a cinematic, live-action style."
-    assert len(lines) == 4  # style line + one line per beat (3 beats)
+    assert len(lines) == 3  # style line + two shots
 
-    # Shot 1: no timestamp; beat 0's action/camera/dialog(no voice, has
-    # delivery)/sound all present.
+    # Beats 0 and 1 share [Shot 1]; the anonymous voice already says
+    # "voice", so the word is not appended.
     assert lines[1] == (
         "[Shot 1] Grandma pets the dog. The camera pushes in, small "
-        "amplitude, slow speed. <Subject 1> (S1) says, soft, "
-        "<d>[English] Hello, old girl.</d> A kettle whistles."
+        "amplitude, slow speed. <Subject 1> (S1) says in a warm, elderly "
+        "voice, soft, <d>[English] Hello, old girl.</d> A kettle whistles. "
+        "At 00:04.000, Rex barks at the door. the gravelly voice (S2) says "
+        "in a gravelly voice <d>[English] Watch it!</d>"
     )
-
-    # Shot 2: is_cut=0 -> "continuing without a cut."; beat 1's dialog has
-    # a voice (no subject) and no delivery -> "says in a {voice}" clause,
-    # with " voice" NOT appended because "voice" is already in the string.
     assert lines[2] == (
-        "[Shot 2] At 00:04.000, continuing without a cut. Rex barks at "
-        "the door. the gravelly voice (S2) says in a gravelly voice "
-        "<d>[English] Watch it!</d>"
-    )
-
-    # Shot 3: is_cut=1 -> "the shot cuts."; no dialog, no sound.
-    assert lines[3] == (
-        "[Shot 3] At 00:08.000, the shot cuts. Grandma opens the door. "
+        "[Shot 2] At 00:08.000, the shot cuts. Grandma opens the door. "
         "The camera holds a static shot."
     )
+    assert "without a cut" not in text
+
+
+def _describe(
+    beats: List[Dict[str, Any]], scene: Dict[str, Any], **subject: Any
+) -> str:
+    """The ref2va description of ``beats``, one second per beat."""
+    subjects = _subjects()
+    subjects[0].update(subject)
+    refplan = assign_reference_labels(subjects, scene)
+    speakers = assign_speakers(beats, subjects, refplan)
+    timeline = compute_timeline(beats, float(len(beats)), "ref2va", refplan)
+    return render_detailed_description(
+        "noir", beats, timeline, speakers, subjects, refplan, scene
+    )
+
+
+def test_description_states_setting_time_and_lighting() -> None:
+    scene = dict(
+        _scene(),
+        reference_path=None,
+        setting="A sunlit farmhouse kitchen",
+        time_of_day="early morning",
+        lighting="soft window light.",
+    )
+    beats = [{"duration_s": 1.0, "action": "Rex sleeps"}]
+    assert _describe(beats, scene).split("\n")[0] == (
+        "The target video is in a noir style. The setting is a sunlit "
+        "farmhouse kitchen. The time of day is early morning. The lighting "
+        "is soft window light."
+    )
+
+    # With a reference picture the environment Subject's definition already
+    # carries the setting; time and light are still stated.
+    scene["reference_path"] = "/refs/kitchen.png"
+    first = _describe(beats, scene).split("\n")[0]
+    assert "The setting is" not in first
+    assert "The lighting is soft window light." in first
+
+    # Nothing set, nothing invented.
+    bare = {"id": 1, "name": "Kitchen", "reference_path": None}
+    assert _describe(beats, bare).split("\n")[0] == (
+        "The target video is in a noir style."
+    )
+
+
+def test_a_cut_repeats_the_time_and_the_lighting() -> None:
+    scene = dict(_scene(), time_of_day="Dawn", lighting="A storm darkens the sky")
+    beats = [
+        {"duration_s": 1.0, "action": "Rex sleeps", "light_quality": "soft"},
+        {"duration_s": 1.0, "action": "Rex wakes", "light_quality": "soft"},
+        {
+            "duration_s": 1.0,
+            "action": "Rex barks",
+            "is_cut": 1,
+            "light_quality": "soft",
+        },
+        {"duration_s": 1.0, "action": "Rex sits"},
+    ]
+    _, first, second = _describe(beats, scene).split("\n")
+    assert "unchanged" not in first
+    assert first.count("The light is soft and diffuse.") == 1
+    # Once, in the beat that opens the shot, with that beat's own light.
+    assert (
+        "The place and the weather are unchanged. The time of day is still "
+        "Dawn. The lighting is still a storm darkens the sky. The light is "
+        "soft and diffuse." in second
+    )
+    assert second.count("unchanged") == 1
+    assert second.index("still") < second.index("sits")
+
+    # A scene that names neither has nothing to repeat.
+    bare = {"id": 1, "name": "Kitchen", "reference_path": None}
+    assert "unchanged" not in _describe(beats, bare)
+
+
+def test_roster_voice_introduces_a_speaker_once() -> None:
+    def say(text: str, voice: Any = None) -> Dict[str, Any]:
+        line = {"subject_id": 7, "voice": voice, "text": text}
+        return {"duration_s": 1.0, "action": "", "is_cut": 0, "dialog": [line]}
+
+    text = _describe([say("One."), say("Two.")], _scene())
+    assert "(S1) says in a warm, elderly voice <d>[English] One.</d>" in text
+    assert "(S1) says <d>[English] Two.</d>" in text
+
+    # The line's own voice wins, and counts as the introduction.
+    text = _describe([say("One.", "a hoarse whisper"), say("Two.")], _scene())
+    assert "says in a hoarse whisper voice <d>[English] One.</d>" in text
+    assert "elderly" not in text
+
+    # A roster voice may start with an article or a vowel.
+    text = _describe([say("One.")], _scene(), voice="An icy alto.")
+    assert "says in an icy alto voice <d>" in text
+
+    # No voice anywhere: no placeholder is written.
+    text = _describe([say("One.")], _scene(), voice=None)
+    assert "(S1) says <d>[English] One.</d>" in text
+
+
+def test_uncut_beats_restate_framing_and_camera_only_on_change() -> None:
+    def beat(size: str, motion: str) -> Dict[str, Any]:
+        return {
+            "duration_s": 1.0,
+            "action": "The dog waits",
+            "shot_size": size,
+            "camera_motion": motion,
+            "is_cut": 0,
+        }
+
+    text = _describe(
+        [beat("WS", "static"), beat("WS", "static"), beat("CU", "push_in")],
+        _scene(),
+    )
+    assert text.split("\n")[1] == (
+        "[Shot 1] The dog waits. The shot is framed as a wide shot. The "
+        "camera holds a static shot. At 00:01.000, the dog waits. At "
+        "00:02.000, the dog waits. The framing becomes a close-up. The "
+        "camera pushes in."
+    )
+
+
+def test_retention_finds_a_subject_cast_after_a_line_in_the_same_shot() -> None:
+    subjects = _subjects()
+    refplan = assign_reference_labels(subjects, _scene())
+    beats: List[Dict[str, Any]] = [
+        {"duration_s": 1.0, "dialog": [{"subject_id": 7, "text": "Hi"}]},
+        {"duration_s": 1.0, "subject_ids": [7]},
+        {"duration_s": 1.0, "subject_ids": [7], "is_cut": 1},
+    ]
+    timeline = compute_timeline(beats, 3.0, "ref2va", refplan)
+    text = render_retention_analysis(refplan, subjects, _scene(), timeline, beats=beats)
+    assert text.startswith("<Subject 1> (appears in [Shot 1], [Shot 2]):")
 
 
 def test_render_detailed_description_voice_suffix_and_dialog_only_line() -> None:
@@ -726,7 +851,7 @@ def test_render_detailed_description_voice_suffix_and_dialog_only_line() -> None
     text = render_detailed_description("noir", beats, timeline, speakers)
     lines = text.split("\n")
     assert lines[1] == (
-        "[Shot 1] the a low rasp (S1) says in a a low rasp voice "
+        "[Shot 1] the low rasp (S1) says in a low rasp voice "
         "<d>[English] Who's there?</d>"
     )
 
@@ -816,10 +941,9 @@ def test_assemble_order_and_alignment_first() -> None:
 # -- Lint fixtures -----------------------------------------------------
 #
 # One hand-written, guide-compliant `detailed_description` body over the
-# three shots produced by `_beats()`/`_subjects()`/`_scene()` at
-# duration_s=12.0, mode="ref2va" (beat == shot: shot 2 starts at
-# 00:04.000, shot 3 at 00:08.000, per
-# test_timeline_beat_equals_shot_and_formats above). Both dialog lines
+# three shots produced by `_cut_beats()`/`_subjects()`/`_scene()` at
+# duration_s=12.0, mode="ref2va" (every later beat is a cut: shot 2 starts
+# at 00:04.000, shot 3 at 00:08.000). Both dialog lines
 # from `_beats()` appear verbatim, adjacent (same line) to their `(Sx)`
 # id, inside `<d>[English] ...</d>`.
 
@@ -840,7 +964,7 @@ _SHOT1 = (
 )
 
 _SHOT2 = (
-    "[Shot 2] At 00:04.000, continuing without a cut. Outside the window, "
+    "[Shot 2] At 00:04.000, the shot cuts. Outside the window, "
     "a light breeze stirs the curtains, and somewhere down the hallway a "
     "floorboard creaks under an unseen footstep. The gravelly voice (S2), "
     "low and rough, calls out from just beyond the doorway, unseen but "
@@ -886,7 +1010,7 @@ _MUSIC = (
 def _fixture_parts() -> Dict[str, Any]:
     subjects = _subjects()
     scene = _scene()
-    beats = _beats()
+    beats = _cut_beats()
     refplan = assign_reference_labels(subjects, scene)
     speakers = assign_speakers(beats, subjects, refplan)
     timeline = compute_timeline(beats, 12.0, "ref2va", refplan)
@@ -1084,7 +1208,7 @@ def test_lint_camera_vocab_flags_contradictory_motion_in_same_shot() -> None:
 
 def test_lint_camera_vocab_flags_motion_not_among_beat_expected_phrases() -> None:
     parts = _fixture_parts()
-    beats = _beats()
+    beats = _cut_beats()
     refplan = assign_reference_labels(_subjects(), _scene())
     speakers = assign_speakers(beats, _subjects(), refplan)
     timeline = compute_timeline(beats, 12.0, "ref2va", refplan)
@@ -1117,7 +1241,7 @@ def test_lint_camera_vocab_flags_motion_not_among_beat_expected_phrases() -> Non
 
 def test_lint_camera_vocab_does_not_flag_when_expected_phrase_still_present() -> None:
     parts = _fixture_parts()
-    beats = _beats()
+    beats = _cut_beats()
     refplan = assign_reference_labels(_subjects(), _scene())
     speakers = assign_speakers(beats, _subjects(), refplan)
     timeline = compute_timeline(beats, 12.0, "ref2va", refplan)
@@ -1141,6 +1265,23 @@ def test_lint_camera_vocab_does_not_flag_when_expected_phrase_still_present() ->
     text = _assemble_doc(parts, dd)
     errors = lint_h3_prompt(text, expect)
     assert not any(e.code == "camera_vocab" for e in errors)
+
+
+def test_lint_camera_vocab_allows_opposite_moves_from_two_beats() -> None:
+    """Uncut beats share a shot, so a push in followed by a pull out is the
+    script's own sequence, not a contradiction."""
+    beats = [
+        dict(b, camera_motion=motion, is_cut=0)
+        for b, motion in zip(_beats(), ("push_in", "pull_out"))
+    ]
+    refplan = assign_reference_labels(_subjects(), _scene())
+    speakers = assign_speakers(beats, _subjects(), refplan)
+    timeline = compute_timeline(beats, 12.0, "ref2va", refplan)
+    expect = build_expectations(refplan, speakers, timeline, "ref2va", beats=beats)
+    dd = render_detailed_description("noir", beats, timeline, speakers)
+    text = _assemble_doc(_fixture_parts(), dd)
+    codes = {e.code for e in lint_h3_prompt(text, expect)}
+    assert not codes & {"camera_vocab", "timestamp_order"}
 
 
 def test_lint_word_count_warning_below_floor() -> None:
@@ -1341,8 +1482,7 @@ def test_expectations_exclude_skipped_environment_label() -> None:
 
 
 def test_pov_timeline_merges_all_beats_into_shot_1() -> None:
-    """pov=True collapses the beat==shot mapping into a single [Shot 1]
-    covering every beat, with per-beat rescaled start times exposed on
+    """pov=True puts every beat, cuts included, into a single [Shot 1], with per-beat rescaled start times exposed on
     ``Timeline.beat_starts`` so the prose can embed them."""
     beats = _beats()
     refplan = RefPlan({}, "Subject 1", [], "Picture 1")
@@ -1354,8 +1494,7 @@ def test_pov_timeline_merges_all_beats_into_shot_1() -> None:
     assert timeline.beat_starts == (0.0, 4.0, 8.0)
     assert timeline.duration_s == 12.0
 
-    # Non-POV timelines expose the same per-beat starts (they equal the
-    # shot starts there).
+    # Non-POV timelines expose the same per-beat starts.
     normal = compute_timeline(beats, 12.0, "ref2va", refplan)
     assert normal.beat_starts == (0.0, 4.0, 8.0)
 
@@ -1533,7 +1672,8 @@ def test_pov_detailed_description_single_shot_timed_prose() -> None:
         "[Shot 1] The shot begins from <Picture 1> and holds that exact "
         "vantage for the whole video: POV, Static Shot, eye height and "
         "lens unchanged, horizon line constant. Grandma pets the dog. "
-        "<Subject 1> (S1) says, soft, <d>[English] Hello, old girl.</d> "
+        "<Subject 1> (S1) says in a warm, elderly voice, soft, "
+        "<d>[English] Hello, old girl.</d> "
         "A kettle whistles. At 00:04.000, <Subject 2> barks at the door. "
         "the gravelly voice (S2) says in a gravelly voice "
         "<d>[English] Watch it!</d> At 00:08.000, Grandma opens the door."
@@ -1589,7 +1729,7 @@ def test_pov_timed_beat_with_no_action_prefixes_first_sentence() -> None:
         "noir", beats, timeline, speakers, subjects, refplan
     )
     assert (
-        "At 00:02.000, the a low rasp (S1) says in a a low rasp voice "
+        "At 00:02.000, the low rasp (S1) says in a low rasp voice "
         "<d>[English] Who's there?</d>" in text
     )
 

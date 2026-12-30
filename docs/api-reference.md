@@ -67,7 +67,7 @@ Without the env var the API is unauthenticated — fine for localhost, but set a
 | PATCH | `/api/storyboard/{id}` | Update storyboard fields |
 | DELETE | `/api/storyboard/{id}` | Delete a storyboard (its folder survives) |
 | POST | `/api/storyboard/{id}/parse` | VLM-parse source text into subjects/scenes/panels |
-| POST | `/api/storyboard/{id}/compose` | Staged VLM compose: outline → scenes → shots → beats (background, progress via WS) |
+| POST | `/api/storyboard/{id}/compose` | Staged VLM compose: outline → scenes → shots → beats → dialogue (background, progress via WS) |
 | POST | `/api/storyboard/{id}/synthesize` | Compose per-beat prompts (background, progress via WS) |
 | POST | `/api/storyboard/{id}/generate` | Submit beats (still keyframes) to ComfyUI |
 | POST | `/api/storyboard/{id}/cancel` | Cancel queued/running jobs for a storyboard |
@@ -388,7 +388,7 @@ the pipeline (`parse`, `synthesize`, `generate`, `cancel`) return **503**
 As of the 2026-08-17 shot/beat model reorganization, a metascan **panel**
 is a shot (an H3-scene-like container: `action` summary, `duration_s`, the
 compiled `video_*` fields) and a **beat** is the shot's internal timeline
-unit, one per H3 `[Shot n]` section. All the per-shot creative fields —
+unit, where a cut opens an H3 `[Shot n]` section. All the per-shot creative fields —
 framing (`shot_size`/`angle`/`lens`), `subject_ids`, the still-image
 `prompt`/`prompt_locked`/`prompt_source`/`brief`, and the keeper
 (`selected_image_id`) — live on beats, not panels. Generated keyframes
@@ -494,7 +494,7 @@ existing structure. Returns the fresh tree (same shape as `GET
 ### `POST /api/storyboard/{id}/compose` (status: 202)
 Body: `{stages?: string[], scene_ids?: int[], panel_ids?: int[], confirm:
 boolean = false}`. Runs the staged VLM story engine
-(`outline` → `scenes` → `shots` → `beats`, default all four) in the
+(`outline` → `scenes` → `shots` → `beats` → `dialogue`, default all five) in the
 background. Returns immediately: `{status: "started"}`; progress and
 completion stream on the `storyboard` WS channel (below) — there is no
 other signal that a 202'd run has finished.
@@ -515,10 +515,31 @@ other signal that a 202'd run has finished.
   a stage would destroy (an existing outline, existing scenes, or shots
   for a target scene that already has panels) and `confirm` wasn't set.
   Beats-only recompose asks for `confirm` when any target beat already
-  has `beat_images` or a locked prompt.
+  has `beat_images`, a locked prompt or a dialogue line the user wrote.
+  `dialogue` never asks: it replaces only lines it wrote itself.
+
+`beats` alone leaves the new beats without lines; send `beats` and
+`dialogue` together. `scene_ids` limits `shots`, `beats` and `dialogue`;
+`panel_ids` limits `beats` and `dialogue`.
 - **400** if the storyboard doesn't exist — `check_compose_gates` raises a
   plain `StoryboardError` for an unknown id and the route maps every
   non-confirm `StoryboardError` to 400 (not 404).
+
+### `POST /api/storyboard/{id}/rewrite` (status: 202)
+Brings the story after an edited step in line with it: replan, then beats,
+dialogue and video prompts where needed. Body: exactly one of `panel_id`
+(rewrite the shots after it) or `scene_id` (that scene's shots; with
+`scenes_after: true` the scenes after it instead), plus
+`include_rendered: boolean = false`. Ends with `rewrite_complete` or
+`rewrite_error`. 422 for a body with both or neither id, 404 for an unknown
+storyboard, 400 when there is nothing to rewrite or no outline. The same run
+starts by itself a few seconds after an edit while `auto_rewrite` is on.
+
+### `POST /api/storyboard/plan-versions/{version_id}/restore`
+Puts a scene back as it was before a rewrite; the state it replaces becomes
+the next version, so a second restore undoes the first. Returns `{scene_id,
+restored: [panel_id], kept: [panel_id]}`. 404 for an unknown version, 409
+`storyboard_running` while the storyboard is being written.
 
 ### `POST /api/storyboard/{id}/synthesize` (status: 202)
 Body: `{beat_ids?: int[], force: boolean = false}`. Composes (or
@@ -542,13 +563,28 @@ reference image. Validation runs over every targeted beat before any
 job is submitted, so a bad beat never leaves earlier ones half-queued.
 
 ### `POST /api/storyboard/{id}/generate-video`
-Body: `{panel_ids?: int[], only_failed: boolean = false}`. Submits `ref2v`
+Body: `{panel_ids?: int[], only_failed: boolean = false, confirm: boolean =
+false}`. Submits `ref2v`
 (H3/MiniMax) video jobs for the storyboard's panels — video generation
 stays per shot, unlike stills. Synchronous (not 202 fire-and-forget).
-Returns `{jobs: [job_id, ...], skipped: [{panel_id, error}, ...]}`; a
-panel can land in `skipped` for a runtime-only failure (frame
+Returns `{jobs: [job_id, ...], skipped: [{panel_id, error}, ...], waiting:
+[panel_id, ...]}`. `waiting` holds the shots that continue from another shot
+of the same request: each is submitted once the clip before it is in, and
+`video_chain_progress` (`{storyboard_id, waiting, error}`, channel
+`storyboard`) reports every step. A clip that fails stops only the shots that
+continue from it. A compiled prompt that no longer matches its shot is compiled
+again first; one the user wrote answers **409** `confirm_required` until
+`confirm: true`. 400 if a shot is already waiting, or if it continues from a
+shot with no usable take. A panel can land in `skipped` for a runtime-only failure (frame
 extraction/upload) even after upfront validation passes for everyone
 else.
+
+### `POST /api/storyboard/{id}/scenes/{scene_id}/join`
+Joins the scene's chosen takes into one H.264 / AAC file, cut at the exact
+frame, and adds it to the library and the storyboard's folder. Returns
+`{file_path, duration_s, clips, warnings}`; `warnings` names shots with no
+take and takes that do not follow from the one before. 400 when no shot has a
+take or a file is missing.
 
 ### `POST /api/storyboard/{id}/cancel`
 Cancels every `queued`/`running` ComfyUI job for the storyboard's panels
@@ -566,7 +602,9 @@ Returns `{cancelled: n}`. 404 if the storyboard doesn't exist.
 - `POST /api/storyboard/{id}/scenes` · `PATCH
   /api/storyboard/scenes/{id}` · `DELETE /api/storyboard/scenes/{id}` —
   scene CRUD (name, subtitle, setting, location, time_of_day, mood,
-  lighting, notes, sort_order, reference_path, `template_id`, `brief`).
+  lighting, notes, sort_order, reference_path, `template_id`, `brief`;
+  `music` on PATCH only: the scene's score, `null` = the next compile
+  chooses it, `"N/A"` = none).
   `template_id` is the user's shot-list template selection (an id from
   `GET /api/storyboard/templates`, or `null` for free-form shots — the
   create default) that the shots compose stage builds the scene from;
@@ -586,11 +624,22 @@ Returns `{cancelled: n}`. 404 if the storyboard doesn't exist.
   scenes, or ids outside the storyboard; 404 for an unknown storyboard.
 - `POST /api/storyboard/scenes/{id}/panels` · `PATCH
   /api/storyboard/panels/{id}` · `DELETE /api/storyboard/panels/{id}` —
-  panel (shot) CRUD: `action`, `duration_s`, `sort_order`, `image_loras`
+  panel (shot) CRUD: `action`, `end_state` (PATCH only: where everyone is
+  as the shot ends), `duration_s`, `sort_order`, `image_loras`
   / `video_loras` (lists of `{name, strength}` injected into the still /
   video preset's `MS_LORA_STACK` node; never `null` — clear with `[]`),
   the `video_*`
-  fields (`video_prompt`, `video_prompt_locked`, `video_anchor`). A
+  fields (`video_prompt`, `video_prompt_locked`, `video_anchor`),
+  `join_mode` (`cut` or `continue`) and `selected_video_id` (one of the
+  shot's takes; `null` = the newest). `GET /api/storyboard/{id}` adds
+  `join` to each shot (`{continues, new_framing, max_s, stale,
+  chosen_video_id}`) and `video_waiting` to the storyboard, whose
+  `geiru_drop` and `auto_rewrite` (booleans, default true) are set with
+  `PATCH`. Each shot also has `beats_stale`, `prompt_stale` and `rewrite_due`,
+  each take `stale`, and each scene `rewrite_due` and `plan_version` (`{id,
+  reason, created_at}` or `null`); they are worked out on every read.
+  `plan_locked` (shots and scenes) keeps the text word for word in a rewrite;
+  editing the text sets it. A
   `PATCH` whose body includes `video_prompt` also sets
   `video_prompt_locked=1, video_prompt_source="user"` server-side (and
   clears `video_prompt_warnings`), overriding whatever the caller sent
@@ -603,7 +652,11 @@ Returns `{cancelled: n}`. 404 if the storyboard doesn't exist.
   beat CRUD: `action`, `duration_s`, `sort_order`, `shot_size`, `angle`,
   `lens`, `subject_ids`, `camera_motion`, `camera_amplitude`,
   `camera_speed`, `is_cut`, `dialog`, `sound`, `brief`, `prompt`,
-  `prompt_locked`, `prompt_source`. A `PATCH` whose body includes
+  `prompt_locked`, `prompt_source`, and `exchange` (PATCH only: what
+  people want when they talk in the beat, for the dialogue stage). Each
+  `dialog` line comes back with a server-set `source`: `llm` for a line
+  the dialogue stage wrote, else `user` or none. A `PATCH` of `dialog`
+  marks new and changed lines `user`. A `PATCH` whose body includes
   `prompt`
   also sets `prompt_locked=1, prompt_source="user"` server-side,
   overriding whatever the caller sent for those two fields. Create routes
@@ -652,6 +705,12 @@ those go out on the **`folders`** channel, not `storyboard`:
 - **`story_error`** — `{storyboard_id, stage, error}`, sent instead of
   `story_complete` if the background run raises, naming the stage it
   failed in.
+- **`rewrite_complete`** — `{storyboard_id, shots, beats, kept: [{panel_id,
+  reason}], scene_ids, ends_differently, warnings, from: [{scene_id,
+  panel_id}], scenes_after}`: how many shots and beat lists were written, what
+  was kept and why, and the scene whose ending changed (or `null`). Progress
+  comes as `story_progress`, with the stage `replan` first.
+- **`rewrite_error`** — `{storyboard_id, error}`, sent instead.
 - **`synthesis_progress`** — `{storyboard_id, panel_id, beat_id, done,
   total, prompt_source}`, one per beat as `POST .../synthesize` works
   through

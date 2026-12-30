@@ -37,9 +37,12 @@ from backend.services.storyboard_service import (
 )
 from backend.services.gpu_lock import GPU_FREE, gpu_busy_http_error
 from metascan.core import ref_describe as rd
+from metascan.core import storyboard_plan as plan
+from metascan.core.clip_joins import JOIN_MODES, annotate_joins
 from metascan.core.comfy_client import ComfyError, GpuBusyError
 from metascan.core.database_sqlite import DatabaseManager
 from metascan.core.storyboard_brief import bucket_dims
+from metascan.core.storyboard_dialogue import mark_sources
 from metascan.core.storyboard_parse import ParseError
 from metascan.core.storyboard_runner import ConfirmRequiredError, StoryboardError
 from metascan.core.storyboard_story import (
@@ -73,14 +76,17 @@ _STORYBOARD_NOT_NULLABLE = frozenset(
         "batch_size",
         "pacing",
         "story_scale",
+        "geiru_drop",
+        "auto_rewrite",
     }
 )
 _SUBJECT_NOT_NULLABLE = frozenset(
     {"name", "description", "sort_order", "sheet_ref", "pov_ref"}
 )
-_SCENE_NOT_NULLABLE = frozenset({"name", "sort_order", "arc_beats"})
+_SCENE_NOT_NULLABLE = frozenset({"name", "sort_order", "arc_beats", "plan_locked"})
 _PANEL_NOT_NULLABLE = frozenset(
     {
+        "plan_locked",
         "sort_order",
         "action",
         "duration_s",
@@ -88,6 +94,7 @@ _PANEL_NOT_NULLABLE = frozenset(
         "video_loras",
         "video_prompt_locked",
         "is_turn",
+        "join_mode",
     }
 )
 _BEAT_NOT_NULLABLE = frozenset(
@@ -161,7 +168,39 @@ def storyboard_busy() -> bool:
     """True while a storyboard background job (synthesis, compile, compose)
     started from these routes is still running -- writer training refuses
     to take the GPU meanwhile."""
-    return any(not t.done() for t in _background_tasks)
+    if any(not t.done() for t in _background_tasks):
+        return True
+    # A rewrite after an edit, or continued shots waiting for a clip.
+    return _storyboard_runner is not None and _storyboard_runner.busy()
+
+
+def _edited(
+    storyboard_id: Optional[int],
+    panel_id: Optional[int] = None,
+    scene_id: Optional[int] = None,
+) -> None:
+    """The user changed the board: what depends on it is refreshed once they
+    pause (``StoryRewriter``). An id names a plan step that was rewritten."""
+    if _storyboard_runner is not None and storyboard_id is not None:
+        _storyboard_runner.note_edit(
+            storyboard_id, panel_id=panel_id, scene_id=scene_id
+        )
+
+
+# Edits of these beat fields make the beats the user's own.
+_BEAT_CONTENT = frozenset(
+    {
+        "action",
+        "duration_s",
+        "is_cut",
+        "sound",
+        "subject_ids",
+        "exchange",
+        "reveals",
+        "composition",
+        "movement_motivation",
+    }
+) | frozenset(plan._BEAT_PROMPT_FIELDS)
 
 
 async def _notify_process() -> None:
@@ -219,6 +258,8 @@ class StoryboardPatch(BaseModel):
     image_name_template: Optional[str] = None
     pacing: Optional[str] = None
     story_scale: Optional[str] = None
+    geiru_drop: Optional[bool] = None
+    auto_rewrite: Optional[bool] = None
 
 
 class SubjectCreate(BaseModel):
@@ -282,6 +323,8 @@ class ScenePatch(BaseModel):
     function: Optional[str] = None
     template_id: Optional[str] = None
     brief: Optional[str] = None
+    music: Optional[str] = None
+    plan_locked: Optional[int] = None
 
 
 class MergeScenesRequest(BaseModel):
@@ -310,6 +353,10 @@ class PanelPatch(BaseModel):
     video_anchor: Optional[str] = None
     is_turn: Optional[int] = None
     subtext: Optional[str] = None
+    end_state: Optional[str] = None
+    join_mode: Optional[str] = None
+    selected_video_id: Optional[int] = None
+    plan_locked: Optional[int] = None
 
 
 class ParseRequest(BaseModel):
@@ -335,6 +382,19 @@ class GenerateRequest(BaseModel):
 class GenerateVideoRequest(BaseModel):
     panel_ids: Optional[List[int]] = None
     only_failed: bool = False
+    # Render prompts the user wrote for an older version of the story.
+    confirm: bool = False
+
+
+class RewriteRequest(BaseModel):
+    """Exactly one of ``panel_id`` (rewrite the shots after it) and
+    ``scene_id`` (rewrite the scene's shots); ``scenes_after`` rewrites the
+    scenes after that one instead."""
+
+    panel_id: Optional[int] = None
+    scene_id: Optional[int] = None
+    scenes_after: bool = False
+    include_rendered: bool = False
 
 
 class ComposeRequest(BaseModel):
@@ -381,6 +441,7 @@ class BeatPatch(BaseModel):
     camera_speed: Optional[str] = None
     is_cut: Optional[int] = None
     dialog: Optional[List[DialogLine]] = None
+    exchange: Optional[str] = None
     sound: Optional[str] = None
     brief: Optional[str] = None
     prompt: Optional[str] = None
@@ -454,7 +515,10 @@ async def get_storyboard(storyboard_id: int) -> Dict[str, Any]:
 
     from metascan.core import shot_templates
 
-    return shot_templates.annotate_tree(tree)
+    # A reloaded page learns here which shots still wait to be rendered.
+    runner = _storyboard_runner
+    tree["video_waiting"] = runner.waiting_video_panels(storyboard_id) if runner else []
+    return plan.annotate_plan(annotate_joins(shot_templates.annotate_tree(tree)))
 
 
 @router.patch("/{storyboard_id}")
@@ -483,6 +547,8 @@ async def patch_storyboard(storyboard_id: int, body: StoryboardPatch) -> Dict[st
             bucket_dims(effective_aspect, effective_target)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if "geiru_drop" in fields:
+        fields["geiru_drop"] = int(fields["geiru_drop"])
     if "batch_size" in fields:
         fields["batch_size"] = max(1, min(16, fields["batch_size"]))
     if (
@@ -522,7 +588,9 @@ async def patch_storyboard(storyboard_id: int, body: StoryboardPatch) -> Dict[st
             )
 
     if fields:
+        await svc.before_edit("storyboards", storyboard_id)
         await svc.update_storyboard(storyboard_id, **fields)
+        _edited(storyboard_id)
     return {"status": "updated"}
 
 
@@ -684,8 +752,16 @@ async def generate_storyboard_video(
     await _notify_process()
     try:
         result = await runner.generate_video(
-            storyboard_id, panel_ids=body.panel_ids, only_failed=body.only_failed
+            storyboard_id,
+            panel_ids=body.panel_ids,
+            only_failed=body.only_failed,
+            confirm=body.confirm,
         )
+    except ConfirmRequiredError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail={"code": "confirm_required", "message": str(exc)},
+        ) from exc
     except StoryboardError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except GpuBusyError as exc:
@@ -717,19 +793,94 @@ async def compose_storyboard(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     await _notify_process()
-    task = asyncio.create_task(
-        runner.compose_story(
+
+    async def _compose() -> None:
+        await runner.compose_story(
             storyboard_id,
             stages=stages,
             scene_ids=body.scene_ids,
             panel_ids=body.panel_ids,
             confirm=body.confirm,
         )
-    )
+        # Prompts compiled from the beats this replaced are out of date.
+        _edited(storyboard_id)
+
+    task = asyncio.create_task(_compose())
     _background_tasks.add(task)
     task.add_done_callback(_background_tasks.discard)
 
     return {"status": "started"}
+
+
+@router.post("/{storyboard_id}/rewrite", status_code=202, dependencies=GPU_FREE)
+async def rewrite_forward(storyboard_id: int, body: RewriteRequest) -> Dict[str, str]:
+    """Bring the steps after one back in line with it. Locked and rendered
+    shots are kept; ``rewrite_complete`` or ``rewrite_error`` ends it."""
+    runner = _require_runner()
+    if (body.panel_id is None) == (body.scene_id is None):
+        raise HTTPException(status_code=422, detail="Send panel_id or scene_id")
+    if await _service().get_storyboard(storyboard_id) is None:
+        raise HTTPException(status_code=404, detail=f"No storyboard {storyboard_id}")
+    try:
+        units = await runner.rewriter.plan_request(
+            storyboard_id,
+            panel_id=body.panel_id,
+            scene_id=body.scene_id,
+            scenes_after=body.scenes_after,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    await _service().before_edit("storyboards", storyboard_id)
+    await _notify_process()
+    task = asyncio.create_task(
+        runner.rewriter.rewrite(
+            storyboard_id,
+            units,
+            include_rendered=body.include_rendered,
+            scenes_after=body.scenes_after,
+        )
+    )
+    _background_tasks.add(task)
+    task.add_done_callback(_background_tasks.discard)
+    return {"status": "started"}
+
+
+@router.post("/plan-versions/{version_id}/restore")
+async def restore_plan_version(version_id: int) -> Dict[str, Any]:
+    """Undo a rewrite: the scene's plan, beats and prompts as they were before
+    it. Undoing again brings the rewrite back."""
+    runner = _require_runner()
+    svc = _service()
+    storyboard_id = await svc.before_edit("plan_versions", version_id)
+    if storyboard_id is None:
+        raise HTTPException(status_code=404, detail="That version is gone")
+    if any(r["storyboard_id"] == storyboard_id for r in runner.active_runs()):
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "storyboard_running",
+                "message": "This storyboard is being written. Stop it or wait, "
+                "then undo.",
+            },
+        )
+    # A rewrite that waits for a pause in typing would redo what is undone.
+    runner.rewriter.drop_pending(storyboard_id)
+    try:
+        return await svc.restore_plan_version(version_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.post("/{storyboard_id}/scenes/{scene_id}/join")
+async def join_storyboard_scene(storyboard_id: int, scene_id: int) -> Dict[str, Any]:
+    """Join the chosen takes of a scene into one video in the library. Runs in
+    the request: seconds, on the CPU only."""
+    runner = _require_runner()
+    try:
+        result: Dict[str, Any] = await runner.join_scene(storyboard_id, scene_id)
+    except StoryboardError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return result
 
 
 @router.post("/{storyboard_id}/cancel")
@@ -790,10 +941,12 @@ async def patch_subject(subject_id: int, body: SubjectPatch) -> Dict[str, str]:
             detail=f"subject_type must be one of: {', '.join(SUBJECT_TYPE_VALUES)}",
         )
     if fields:
+        storyboard_id = await svc.before_edit("storyboard_subjects", subject_id)
         try:
             await svc.update_subject(subject_id, **fields)
         except InvalidReferenceError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        _edited(storyboard_id)
     return {"status": "updated"}
 
 
@@ -817,9 +970,11 @@ async def delete_subject(subject_id: int, mode: str = "unlink") -> Dict[str, str
             status_code=400,
             detail=f"mode must be one of {list(DatabaseManager.SUBJECT_DELETE_MODES)}",
         )
+    storyboard_id = await _service().before_edit("storyboard_subjects", subject_id)
     ok = await _service().delete_subject(subject_id, mode)
     if not ok:
         raise HTTPException(status_code=404, detail=f"No subject {subject_id}")
+    _edited(storyboard_id)
     return {"status": "deleted"}
 
 
@@ -917,7 +1072,8 @@ async def merge_scenes(storyboard_id: int, body: MergeScenesRequest) -> Dict[str
 @router.patch("/scenes/{scene_id}")
 async def patch_scene(scene_id: int, body: ScenePatch) -> Dict[str, str]:
     svc = _service()
-    if not await svc.scene_exists(scene_id):
+    existing = await svc.get_scene(scene_id)
+    if existing is None:
         raise HTTPException(status_code=404, detail=f"No scene {scene_id}")
     fields = body.model_dump(exclude_unset=True)
     _reject_null_for_required(fields, _SCENE_NOT_NULLABLE)
@@ -926,10 +1082,18 @@ async def patch_scene(scene_id: int, body: ScenePatch) -> Dict[str, str]:
     if "template_id" in fields:
         _validate_template_id(fields["template_id"])
     if fields:
+        before = plan.scene_plan_of(existing)
+        after = plan.scene_plan_of({**existing, **fields})
+        if after != before:
+            fields.update(plan.edit_marks(existing, before, after))
+            if after["brief"] != before["brief"]:
+                fields.setdefault("plan_locked", 1)
+        storyboard_id = await svc.before_edit("scenes", scene_id)
         try:
             await svc.update_scene(scene_id, **fields)
         except InvalidReferenceError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        _edited(storyboard_id, scene_id=scene_id if after != before else None)
     return {"status": "updated"}
 
 
@@ -1023,6 +1187,15 @@ async def patch_panel(panel_id: int, body: PanelPatch) -> Dict[str, Any]:
             detail=f"video_anchor {fields['video_anchor']!r} is not one of "
             f"{sorted(_VIDEO_ANCHORS)}",
         )
+    if "join_mode" in fields and fields["join_mode"] not in JOIN_MODES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"join_mode must be one of: {', '.join(JOIN_MODES)}",
+        )
+    if fields.get("selected_video_id") is not None and not (
+        await svc.panel_has_video(panel_id, fields["selected_video_id"])
+    ):
+        raise HTTPException(status_code=400, detail="That take is not one of this shot")
     if "video_prompt" in fields:
         if fields["video_prompt"] is not None:
             # Server wins: mirror the prompt block above. A user edit also
@@ -1039,16 +1212,30 @@ async def patch_panel(panel_id: int, body: PanelPatch) -> Dict[str, Any]:
             fields["video_prompt_warnings"] = None
 
     if fields:
+        before = plan.plan_of(existing)
+        after = plan.plan_of({**existing, **fields})
+        if after != before:
+            # The user's own text now: no rewrite changes it.
+            fields.update(plan.edit_marks(existing, before, after))
+            fields["plan_source"] = "user"
+            fields.setdefault("plan_locked", 1)
+        storyboard_id = await svc.before_edit("panels", panel_id)
         await svc.update_panel(panel_id, **fields)
+        if fields.get("video_prompt") is not None and storyboard_id is not None:
+            await svc.stamp_user_prompt(storyboard_id, panel_id)
+        _edited(storyboard_id, panel_id=panel_id if after != before else None)
     updated = await svc.get_panel(panel_id)
-    return updated if updated is not None else existing
+    row = updated if updated is not None else existing
+    return {k: v for k, v in row.items() if k not in plan.INTERNAL_FIELDS}
 
 
 @router.delete("/panels/{panel_id}")
 async def delete_panel(panel_id: int, purge_images: bool = False) -> Dict[str, str]:
+    storyboard_id = await _service().before_edit("panels", panel_id)
     ok = await _service().delete_panel(panel_id, purge_images)
     if not ok:
         raise HTTPException(status_code=404, detail=f"No panel {panel_id}")
+    _edited(storyboard_id)
     return {"status": "deleted"}
 
 
@@ -1071,7 +1258,10 @@ async def create_beat(panel_id: int, body: BeatCreate) -> Dict[str, int]:
     if not await svc.panel_exists(panel_id):
         raise HTTPException(status_code=404, detail=f"No panel {panel_id}")
     fields = body.model_dump()
+    storyboard_id = await svc.before_edit("panels", panel_id)
     beat_id = await svc.create_beat(panel_id, **fields)
+    await svc.update_panel(panel_id, beats_source="user")
+    _edited(storyboard_id)
     return {"id": beat_id}
 
 
@@ -1089,9 +1279,23 @@ async def patch_beat(beat_id: int, body: BeatPatch) -> Dict[str, Any]:
         # whatever prompt_locked/prompt_source the caller also sent.
         fields["prompt_locked"] = 1
         fields["prompt_source"] = "user"
+    if body.dialog is not None:
+        # exclude_unset also drops a line's defaults, so dump it in full. A
+        # line that differs from the stored one is the user's from now on,
+        # and the dialogue stage leaves it alone.
+        fields["dialog"] = mark_sources(
+            [line.model_dump() for line in body.dialog], existing["dialog"]
+        )
 
     if fields:
+        storyboard_id = await svc.before_edit("beats", beat_id)
         await svc.update_beat(beat_id, **fields)
+        if any(
+            k in _BEAT_CONTENT and (v or None) != (existing.get(k) or None)
+            for k, v in fields.items()
+        ):
+            await svc.update_panel(existing["panel_id"], beats_source="user")
+        _edited(storyboard_id)
     updated = await svc.get_beat(beat_id)
     return updated if updated is not None else existing
 
@@ -1114,7 +1318,12 @@ async def select_beat_image(beat_id: int, body: SelectRequest) -> Dict[str, Any]
 
 @router.delete("/beats/{beat_id}")
 async def delete_beat(beat_id: int, purge_images: bool = False) -> Dict[str, str]:
-    ok = await _service().delete_beat(beat_id, purge_images)
-    if not ok:
+    svc = _service()
+    existing = await svc.get_beat(beat_id)
+    storyboard_id = await svc.before_edit("beats", beat_id)
+    ok = await svc.delete_beat(beat_id, purge_images)
+    if not ok or existing is None:
         raise HTTPException(status_code=404, detail=f"No beat {beat_id}")
+    await svc.update_panel(existing["panel_id"], beats_source="user")
+    _edited(storyboard_id)
     return {"status": "deleted"}

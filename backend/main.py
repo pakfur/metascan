@@ -120,6 +120,7 @@ from backend.api.comfy import set_comfy_client
 from backend.api.storyboard import set_storyboard_runner
 from metascan.core.comfy_client import ComfyClient
 from metascan.core.database_sqlite import MigrationError
+from metascan.core.clip_latents import clip_latents_dir, sweep_clip_latents
 from metascan.core.storyboard_runner import StoryboardRunner
 from metascan.core.i2v_runner import I2vRunner
 from metascan.core.upscale_runner import UpscaleRunner
@@ -606,7 +607,13 @@ async def _library_services(app: FastAPI) -> AsyncIterator[None]:
         in_flight=comfy_cfg["in_flight"],
         request_timeout_s=comfy_cfg["request_timeout_s"],
         transfer_timeout_s=comfy_cfg["transfer_timeout_s"],
+        latent_root=clip_latents_dir(),
     )
+    # Before any job can add one: latents whose take is gone.
+    try:
+        await asyncio.to_thread(sweep_clip_latents, get_db(), 0.0)
+    except Exception:
+        logger.exception("Could not tidy the clip latents folder")
     comfy_client.on_job_event(
         lambda event, payload: ws_manager.broadcast_sync("comfy", event, payload)
     )

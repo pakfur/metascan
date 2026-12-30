@@ -28,6 +28,8 @@ const actionVal = ref('')
 const actionSnap = ref('')
 const subtextVal = ref('')
 const subtextSnap = ref('')
+const endVal = ref('')
+const endSnap = ref('')
 
 function syncField(local: Ref<string>, snap: Ref<string>, serverVal: string): void {
   if (local.value === snap.value) {
@@ -44,6 +46,7 @@ watch(
   () => {
     syncField(actionVal, actionSnap, props.panel.action ?? '')
     syncField(subtextVal, subtextSnap, props.panel.subtext ?? '')
+    syncField(endVal, endSnap, props.panel.end_state ?? '')
   },
   { immediate: true },
 )
@@ -71,6 +74,18 @@ function commitSubtext(e: Event): void {
   commitSubtextVal((e.target as HTMLInputElement).value)
 }
 
+function commitEndVal(val: string): void {
+  endVal.value = val
+  endSnap.value = val
+  const next = val.trim() || null
+  if (next === (props.panel.end_state ?? null)) return
+  void store.patchPanelFields(props.panel.id, { end_state: next })
+}
+
+function commitEnd(e: Event): void {
+  commitEndVal((e.target as HTMLInputElement).value)
+}
+
 function toggleTurn(): void {
   void store.patchPanelFields(props.panel.id, {
     is_turn: props.panel.is_turn ? 0 : 1,
@@ -96,7 +111,7 @@ async function rebeat(confirm = false): Promise<void> {
   rebeatError.value = null
   confirmPending.value = false
   try {
-    await store.composeStory({ stages: ['beats'], panel_ids: [props.panel.id], confirm })
+    await store.composeStory({ stages: ['beats', 'dialogue'], panel_ids: [props.panel.id], confirm })
   } catch (e: unknown) {
     if (
       e instanceof ApiError &&
@@ -110,10 +125,24 @@ async function rebeat(confirm = false): Promise<void> {
   }
 }
 
+// Lines the user wrote are kept, so this never needs a confirm.
+async function rewriteDialogue(): Promise<void> {
+  rebeatError.value = null
+  try {
+    await store.composeStory({ stages: ['dialogue'], panel_ids: [props.panel.id] })
+  } catch (e: unknown) {
+    rebeatError.value = e instanceof Error ? e.message : String(e)
+  }
+}
+
 // -- ported from PanelVideos.vue ----------------------------------------
 
 function tooltip(v: PanelVideo): string {
-  return `seed ${v.seed ?? '—'} · take ${v.variant_index + 1}`
+  const parts = [`seed ${v.seed ?? '—'}`, `take ${v.variant_index + 1}`]
+  if (v.continued_from_video_id !== null) parts.push('continues the previous shot')
+  if (v.latent_path === null) parts.push('cannot be continued from')
+  if (v.stale) parts.push('made from an older version of the shot')
+  return parts.join(' · ')
 }
 
 // Delete is total: panel_videos row, media row, and the file to the OS
@@ -165,47 +194,39 @@ const anchorRelevant = computed(
 const recompileSuggested = computed(
   () => anchorRelevant.value && props.panel.video_anchor !== props.panel.video_compiled_anchor,
 )
-// SQLite's datetime('now') writes 'YYYY-MM-DD HH:MM:SS'; normalize any 'T'
-// separator before the plain string compare (both timestamps are UTC).
-function normTs(s: string): string {
-  return s.replace('T', ' ')
-}
-const beatsChangedSinceCompile = computed(() => {
-  const compiledAt = props.panel.video_compiled_at
-  if (!compiledAt) return false
-  const compiledNorm = normTs(compiledAt)
-  return props.panel.beats.some((b) => normTs(b.updated_at) > compiledNorm)
-})
 const videoReady = computed(() => !!store.tree?.video_target && !!store.tree?.video_preset_id)
 
 function compile(): void {
   void store.compileVideo([props.panel.id])
 }
 
-// -- downstream-dependency prompts (utils/storyboardDeps.ts) -----------
+// -- what an edit leaves behind ------------------------------------------
 //
-// The store records a prompt after any successful PATCH of a field the
-// beats stage (shot action/subtext) or the H3 compiler (beat fields) reads.
-// Offer the recompute inline; "Re-beat" reuses rebeat() so its destructive
-// 409 confirm still applies.
-const beatsPrompt = computed(() => store.downstreamPromptsFor('beats', props.panel.id)[0] ?? null)
-const compilePrompt = computed(
-  () => store.downstreamPromptsFor('compile', props.panel.id)[0] ?? null,
+// The server flags what is out of date (core/storyboard_plan.py). Only an
+// edited exchange is asked about here: new lines replace the old ones.
+const dialoguePrompt = computed(
+  () => store.downstreamPromptsFor('dialogue', props.panel.id)[0] ?? null,
 )
-const FIELD_LABEL: Record<string, string> = {
-  action: 'Action',
-  subtext: 'Subtext',
-  is_turn: 'Turn',
+
+function toggleLock(): void {
+  void store.patchPanelFields(props.panel.id, { plan_locked: props.panel.plan_locked ? 0 : 1 })
 }
-function fieldsLabel(fields: string[]): string {
-  return fields.map((f) => FIELD_LABEL[f] ?? f.replace(/_/g, ' ')).join(', ')
+
+// -- joins between clips --------------------------------------------------
+const waiting = computed(() => (store.tree?.video_waiting ?? []).includes(props.panel.id))
+
+async function toggleContinue(): Promise<void> {
+  const next = props.panel.join_mode === 'continue' ? 'cut' : 'continue'
+  await store.patchPanelFields(props.panel.id, { join_mode: next })
+  // The shot before it changes too: refetch what the server works out.
+  await store.refresh()
 }
-function acceptBeatsPrompt(): void {
-  void rebeat()
+
+async function chooseTake(video: PanelVideo): Promise<void> {
+  await store.patchPanelFields(props.panel.id, { selected_video_id: video.id })
+  await store.refresh()
 }
-function acceptCompilePrompt(): void {
-  compile()
-}
+
 async function renderVideo(): Promise<void> {
   const res = await store.generateVideo([props.panel.id])
   if (res && res.skipped.length > 0) {
@@ -220,16 +241,37 @@ async function renderVideo(): Promise<void> {
       <span class="sh-breadcrumb">{{ scene.name }} ›</span>
       <h3 class="sh-title">Shot {{ index + 1 }}</h3>
       <span class="sh-meta">{{ panel.beats.length }} beats</span>
+      <label
+        v-if="index > 0 && store.tree?.video_target"
+        class="sh-continue"
+        title="Start this clip from the end of the previous shot's chosen take, with its motion and sound"
+      >
+        <input
+          type="checkbox"
+          :checked="panel.join_mode === 'continue'"
+          @change="toggleContinue"
+        />
+        Continue from shot {{ index }}
+      </label>
       <div class="sh-row1-actions">
         <button type="button" class="sh-btn" :disabled="store.story.running" @click="rebeat()">
           Re-beat shot
+        </button>
+        <button
+          type="button"
+          class="sh-btn"
+          :disabled="store.story.running || panel.beats.length === 0"
+          title="Write this shot's lines again. Lines you wrote or edited are kept."
+          @click="rewriteDialogue"
+        >
+          Rewrite dialogue
         </button>
       </div>
     </div>
 
     <p v-if="confirmPending" class="sh-confirm">
-      Beats have generated images or locked prompts — recomposing deletes the images (moved to
-      the OS trash). Continue?
+      These beats hold images, hand-edited prompts or dialogue you wrote. Recomposing deletes them
+      (images go to the OS trash). Continue?
       <span class="sh-confirm-actions">
         <button
           type="button"
@@ -251,39 +293,43 @@ async function renderVideo(): Promise<void> {
     </p>
     <p v-else-if="rebeatError" class="sh-error">{{ rebeatError }}</p>
 
-    <p v-if="beatsPrompt && !confirmPending" class="sh-downstream">
-      {{ fieldsLabel(beatsPrompt.fields) }} changed — recalculate the beats for this shot?
+    <p v-if="panel.rewrite_due && !store.story.running" class="sh-downstream">
+      The shots after this one do not follow your change yet.
+      <span class="sh-confirm-actions">
+        <button
+          type="button"
+          class="sh-btn sh-btn--primary"
+          @click="store.rewriteForward({ panel_id: panel.id })"
+        >
+          Rewrite from here
+        </button>
+      </span>
+    </p>
+    <p
+      v-if="panel.beats_stale && !confirmPending && !store.story.running"
+      class="sh-downstream"
+    >
+      These beats were written for an older version of the story.
+      <span class="sh-confirm-actions">
+        <button type="button" class="sh-btn" @click="rebeat()">Re-beat shot</button>
+      </span>
+    </p>
+    <p v-if="dialoguePrompt" class="sh-downstream">
+      Exchange changed — rewrite the dialogue for this shot?
       <span class="sh-confirm-actions">
         <button
           type="button"
           class="sh-btn sh-btn--primary"
           :disabled="store.story.running"
-          @click="acceptBeatsPrompt"
+          @click="rewriteDialogue"
         >
-          Re-beat shot
+          Rewrite dialogue
         </button>
-        <button type="button" class="sh-btn" @click="store.dismissDownstream(beatsPrompt.key)">
+        <button type="button" class="sh-btn" @click="store.dismissDownstream(dialoguePrompt.key)">
           Not now
         </button>
       </span>
     </p>
-    <p v-if="compilePrompt" class="sh-downstream">
-      Beat {{ fieldsLabel(compilePrompt.fields) }} changed — recompile the video prompt?
-      <span class="sh-confirm-actions">
-        <button
-          type="button"
-          class="sh-btn sh-btn--primary"
-          :disabled="store.compile.running"
-          @click="acceptCompilePrompt"
-        >
-          Compile
-        </button>
-        <button type="button" class="sh-btn" @click="store.dismissDownstream(compilePrompt.key)">
-          Not now
-        </button>
-      </span>
-    </p>
-
     <PacingStrip :panel="panel" @select-beat="emit('select-beat', $event)" />
 
     <div class="sh-row3">
@@ -306,6 +352,15 @@ async function renderVideo(): Promise<void> {
             @click="toggleTurn"
           >
             ★ Turn
+          </button>
+          <button
+            type="button"
+            class="sh-turn"
+            :class="{ on: panel.plan_locked === 1 }"
+            title="Keep this shot's text word for word when the shots before it change. Editing it turns this on."
+            @click="toggleLock"
+          >
+            {{ panel.plan_locked === 1 ? '🔒 Kept' : '🔓 Keep' }}
           </button>
         </div>
       </div>
@@ -339,11 +394,18 @@ async function renderVideo(): Promise<void> {
             recompile suggested
           </span>
           <span
-            v-if="beatsChangedSinceCompile"
+            v-if="panel.prompt_stale || panel.join.stale"
             class="sh-chip sh-chip--warn"
-            title="Beats changed since the last compile"
+            :title="
+              panel.video_prompt_locked === 1
+                ? 'You wrote this prompt for an older version of the shot. It is never replaced: unlock it to compile a new one'
+                : 'The shot changed since this prompt was compiled. It is compiled again before a render'
+            "
           >
-            beats changed
+            {{ panel.video_prompt_locked === 1 ? 'written for an older version' : 'out of date' }}
+          </span>
+          <span v-if="waiting" class="sh-chip" title="Renders once the shot before it is done">
+            waiting for shot {{ index }}
           </span>
           <button type="button" class="sh-btn" :disabled="store.compile.running" @click="compile">
             Compile
@@ -351,7 +413,7 @@ async function renderVideo(): Promise<void> {
           <button
             type="button"
             class="sh-btn sh-btn--primary"
-            :disabled="!panel.video_prompt || !videoReady"
+            :disabled="!panel.video_prompt || !videoReady || waiting"
             @click="renderVideo"
           >
             <i class="pi pi-play" /> Render video
@@ -372,6 +434,18 @@ async function renderVideo(): Promise<void> {
       </TextEditPopup>
     </label>
 
+    <label class="sh-field">
+      <span class="sh-label">Ends with</span>
+      <TextEditPopup title="Ends with" :value="endVal" @save="commitEndVal">
+        <input
+          type="text"
+          :value="endVal"
+          placeholder="where everyone is when the shot ends; the next shot starts here"
+          @change="commitEnd"
+        />
+      </TextEditPopup>
+    </label>
+
     <div class="sh-row4">
       <div class="sh-lora-wrap">
         <LoraListEditor label="Video LoRAs" :entries="panel.video_loras" @change="commitVideoLoras" />
@@ -381,7 +455,7 @@ async function renderVideo(): Promise<void> {
         <div class="sh-takes-head">
           <label class="sh-label">Takes ({{ panel.videos.length }})</label>
           <span v-if="panel.videos.length > 0" class="sh-takes-hint">
-            newest last · double-click to play
+            newest last · double-click to play · ✓ is the one used
           </span>
         </div>
         <div v-if="panel.videos.length > 0" class="sh-takes-row">
@@ -389,11 +463,26 @@ async function renderVideo(): Promise<void> {
             v-for="(video, idx) in panel.videos"
             :key="video.id"
             class="sh-tile"
+            :class="{ chosen: video.id === panel.join.chosen_video_id }"
             :title="tooltip(video)"
             @dblclick="viewerIndex = idx"
           >
             <img :src="thumbnailUrl(video.file_path)" alt="" class="sh-tile-img" />
+            <span v-if="video.stale" class="sh-tile-old">older version</span>
             <span class="sh-tile-play" title="Play" @click.stop="viewerIndex = idx">▶</span>
+            <button
+              type="button"
+              class="sh-tile-choose"
+              :title="
+                video.id === panel.join.chosen_video_id
+                  ? 'Used by the next shot and the joined scene'
+                  : 'Use this take'
+              "
+              @click.stop="chooseTake(video)"
+              @dblclick.stop
+            >
+              ✓
+            </button>
             <button type="button" class="sh-tile-delete" title="Delete take" @click.stop="onDelete(video)">
               ×
             </button>
@@ -457,6 +546,14 @@ async function renderVideo(): Promise<void> {
 .sh-meta {
   font-size: 11px;
   color: var(--text-color-secondary);
+}
+
+.sh-continue {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  cursor: pointer;
 }
 
 .sh-row1-actions {
@@ -539,7 +636,8 @@ async function renderVideo(): Promise<void> {
 /* Row 3 */
 .sh-row3 {
   display: flex;
-  gap: 16px;
+  flex-wrap: wrap;
+  gap: 8px 16px;
   align-items: flex-end;
 }
 
@@ -617,8 +715,9 @@ input[type='text']:focus {
 }
 
 .sh-video-group {
-  flex-shrink: 0;
+  max-width: 100%;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 10px;
 }
@@ -713,6 +812,50 @@ input[type='text']:focus {
 
 .sh-tile:hover .sh-tile-play {
   opacity: 1;
+}
+
+.sh-tile.chosen {
+  outline: 2px solid var(--primary-color);
+  outline-offset: -2px;
+}
+
+.sh-tile-choose {
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.6);
+  color: #fff;
+  font-size: 12px;
+  line-height: 20px;
+  cursor: pointer;
+  opacity: 0;
+  z-index: 1;
+}
+
+.sh-tile:hover .sh-tile-choose,
+.sh-tile.chosen .sh-tile-choose,
+.sh-tile-choose:focus-visible {
+  opacity: 1;
+}
+
+.sh-tile.chosen .sh-tile-choose {
+  background: var(--primary-color);
+}
+
+.sh-tile-old {
+  position: absolute;
+  left: 4px;
+  bottom: 4px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 10px;
+  color: #fff;
+  background: rgba(0, 0, 0, 0.6);
 }
 
 .sh-tile-delete {

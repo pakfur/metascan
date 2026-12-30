@@ -42,6 +42,18 @@ class StubRunner:
     def handle_job_event(self, event, payload):
         pass
 
+    def chains_running(self):
+        return False
+
+    def busy(self):
+        return False
+
+    def note_edit(self, storyboard_id, **steps):
+        pass
+
+    def waiting_video_panels(self, storyboard_id):
+        return []
+
     async def aclose(self):
         return None
 

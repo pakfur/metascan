@@ -15,6 +15,8 @@ import logging
 import sqlite3
 from typing import Any, Dict, List, Optional, Tuple
 
+from metascan.core.clip_latents import sweep_clip_latents
+from metascan.core import storyboard_plan as plan
 from metascan.core.training_archive import purge_keeping_signal
 from metascan.utils.trash import remove_files_to_trash as _remove_files_sync
 
@@ -94,7 +96,57 @@ class StoryboardService:
         )
         if purged_files:
             await asyncio.to_thread(_remove_files_sync, purged_files)
+        await self._sweep_latents()
         return ok, folder_id
+
+    async def _sweep_latents(self) -> None:
+        """Best effort: the next start sweeps whatever this leaves."""
+        try:
+            await asyncio.to_thread(sweep_clip_latents, self.db)
+        except Exception:
+            logger.warning("Could not tidy the clip latents", exc_info=True)
+
+    # ---- edits a rewrite follows --------------------------------------------
+
+    async def before_edit(self, table: str, row_id: int) -> Optional[int]:
+        """Call before changing a row: stores the fingerprints the board lacks,
+        so the change can be told from what was there. Returns the storyboard's
+        id."""
+
+        def _run() -> Optional[int]:
+            storyboard_id: Optional[int] = self.db.storyboard_id_of(table, row_id)
+            if storyboard_id is None:
+                return None
+            tree = self.db.get_storyboard_tree(storyboard_id)
+            missing = plan.missing_fingerprints(tree) if tree else {}
+            if missing:
+                self.db.set_fingerprints(missing)
+            return storyboard_id
+
+        return await asyncio.to_thread(_run)
+
+    async def stamp_user_prompt(self, storyboard_id: int, panel_id: int) -> None:
+        """The user wrote this shot's prompt for the shot as it is now."""
+
+        def _run() -> None:
+            tree = self.db.get_storyboard_tree(storyboard_id)
+            for scene in (tree or {}).get("scenes") or []:
+                for panel in scene["panels"]:
+                    if panel["id"] == panel_id:
+                        self.db.set_fingerprints(
+                            {
+                                panel_id: {
+                                    "video_input_hash": plan.video_hash(
+                                        tree, scene, panel
+                                    )
+                                }
+                            }
+                        )
+
+        await asyncio.to_thread(_run)
+
+    async def restore_plan_version(self, version_id: int) -> Dict[str, Any]:
+        return await asyncio.to_thread(self.db.restore_plan_version, version_id)
 
     # ---- subjects ---------------------------------------------------------
 
@@ -188,6 +240,7 @@ class StoryboardService:
         )
         if purged_files:
             await asyncio.to_thread(_remove_files_sync, purged_files)
+        await self._sweep_latents()
         return ok
 
     # ---- panels ---------------------------------------------------------
@@ -214,16 +267,22 @@ class StoryboardService:
         )
         if purged_files:
             await asyncio.to_thread(_remove_files_sync, purged_files)
+        await self._sweep_latents()
         return ok
 
     async def panel_exists(self, panel_id: int) -> bool:
         return await asyncio.to_thread(_row_exists_sync, self.db, "panels", panel_id)
+
+    async def panel_has_video(self, panel_id: int, video_id: int) -> bool:
+        videos = await asyncio.to_thread(self.db.list_panel_videos, panel_id)
+        return any(v["id"] == video_id for v in videos)
 
     async def delete_panel_video(self, video_id: int) -> bool:
         # A clip is a video: nothing to archive (graded images only).
         ok, purged_files = await asyncio.to_thread(self.db.delete_panel_video, video_id)
         if purged_files:
             await asyncio.to_thread(_remove_files_sync, purged_files)
+        await self._sweep_latents()
         return ok
 
     # ---- beats ------------------------------------------------------------

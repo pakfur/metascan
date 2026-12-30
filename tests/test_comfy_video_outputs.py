@@ -277,3 +277,42 @@ async def test_collect_outputs_output_name_numbers_extra_files_and_never_clobber
     names = sorted(f.name for f in out_dir.glob("*.mp4"))
     assert (out_dir / "take_5.mp4").read_bytes() == b"already here"
     assert names == ["take_5.mp4", "take_5_2.mp4", "take_5_3.mp4"]
+
+
+# ---- latents a later clip continues from --------------------------------
+
+
+async def _latent_job(client: ComfyClient) -> Dict[str, Any]:
+    seen: List[Dict[str, Any]] = []
+    client.on_job_event(lambda ev, p: seen.append(p) if ev == "job_outputs" else None)
+    workflow = t2i_workflow()
+    workflow["20"] = _node("SaveLatent", "MS_SAVE_LATENT", {"filename_prefix": "l"})
+    pid = await client.register_preset("lat", "t2i", workflow)
+    job = await client.wait_for_job(await client.submit(pid, params()), timeout=10.0)
+    assert job["state"] == "done"
+    return seen[0]
+
+
+async def test_latent_is_fetched_but_never_ingested(
+    started_client, fake_comfy, workspace  # noqa: F811
+):
+    started_client.latent_root = workspace / "latents"
+    fake_comfy.extra_outputs = {
+        "20": {
+            "latents": [
+                {"filename": "../x.safetensors", "subfolder": "", "type": "output"}
+            ]
+        }
+    }
+    payload = await _latent_job(started_client)
+    saved = Path(payload["latent"])
+    assert saved.parent == workspace / "latents" and saved.is_file()
+    assert saved.suffix == ".safetensors"
+    assert saved not in started_client.scanner.ingested
+
+
+async def test_missing_latent_does_not_fail_the_job(
+    started_client, fake_comfy, workspace  # noqa: F811
+):
+    started_client.latent_root = workspace / "latents"
+    assert "latent" not in await _latent_job(started_client)

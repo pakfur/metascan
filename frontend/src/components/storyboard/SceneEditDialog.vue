@@ -19,6 +19,7 @@ const subtitle = ref(props.scene?.subtitle ?? '')
 const setting = ref(props.scene?.setting ?? '')
 const lighting = ref(props.scene?.lighting ?? '')
 const mood = ref(props.scene?.mood ?? '')
+const music = ref(props.scene?.music ?? '')
 const sceneFunction = ref(props.scene?.function ?? '')
 const referencePath = ref(props.scene?.reference_path ?? '')
 // Last value successfully persisted to the DB via a pick/clear (below) --
@@ -136,6 +137,8 @@ async function onDescribeScene(): Promise<void> {
 // ---- shot template (user-selected; the shots stage honours it) --------
 const templateId = ref(props.scene?.template_id ?? '')
 const brief = ref(props.scene?.brief ?? '')
+// A brief the user wrote is locked; clearing this lets a rewrite change it.
+const keepBrief = ref(props.scene?.plan_locked === 1)
 onMounted(() => { void store.loadTemplates() })
 
 function templateLabel(t: ShotTemplateSummary): string {
@@ -181,6 +184,8 @@ async function save(): Promise<void> {
       if (newLighting !== (props.scene.lighting ?? null)) body.lighting = newLighting
       const newMood = mood.value.trim() || null
       if (newMood !== (props.scene.mood ?? null)) body.mood = newMood
+      const newMusic = music.value.trim() || null
+      if (newMusic !== (props.scene.music ?? null)) body.music = newMusic
       const newFunction = sceneFunction.value || null
       if (newFunction !== (props.scene.function ?? null)) body.function = newFunction
       const newRef = referencePath.value.trim() || null
@@ -188,7 +193,12 @@ async function save(): Promise<void> {
       const newTemplate = templateId.value || null
       if (newTemplate !== (props.scene.template_id ?? null)) body.template_id = newTemplate
       const newBrief = brief.value.trim() || null
-      if (newBrief !== (props.scene.brief ?? null)) body.brief = newBrief
+      const briefChanged = newBrief !== (props.scene.brief ?? null)
+      if (briefChanged) body.brief = newBrief
+      // An edited brief is locked by the server.
+      if (!briefChanged && keepBrief.value !== (props.scene.plan_locked === 1)) {
+        body.plan_locked = keepBrief.value ? 1 : 0
+      }
       if (Object.keys(body).length > 0) {
         await store.patchSceneFields(props.scene.id, body)
       }
@@ -232,7 +242,7 @@ async function rebuildShots(confirm = false): Promise<void> {
   rebuildError.value = null
   try {
     await store.composeStory({
-      stages: ['shots', 'beats'],
+      stages: ['shots', 'beats', 'dialogue'],
       scene_ids: [props.scene.id],
       confirm,
     })
@@ -286,6 +296,10 @@ async function rebuildShots(confirm = false): Promise<void> {
       <div class="field">
         <label for="se-brief">Brief <span class="hint-inline">what this scene must accomplish</span></label>
         <textarea id="se-brief" v-model="brief" rows="3" placeholder="Derived from the arc entries this scene covers" />
+        <label v-if="!isCreate" class="keep-brief">
+          <input v-model="keepBrief" type="checkbox" />
+          Keep this brief as it is when the story before it is rewritten
+        </label>
         <p v-if="props.scene?.arc_beats?.length" class="arc-line">
           Covers: <span v-for="b in props.scene.arc_beats" :key="b" class="arc-chip">{{ b }}</span>
           <template v-if="props.scene.charge_in !== null"> · charge {{ props.scene.charge_in }} → {{ props.scene.charge_out }}</template>
@@ -320,6 +334,19 @@ async function rebuildShots(confirm = false): Promise<void> {
             <input id="se-mood" v-model="mood" type="text" placeholder="e.g. tense, melancholic" />
           </TextEditPopup>
         </div>
+      </div>
+
+      <div v-if="!isCreate" class="field">
+        <label for="se-music">Music</label>
+        <TextEditPopup title="Music" :value="music" @save="music = $event">
+          <input
+            id="se-music"
+            v-model="music"
+            type="text"
+            placeholder="empty: chosen by the next compile; N/A: no music"
+          />
+        </TextEditPopup>
+        <span class="hint">Used for every shot of the scene.</span>
       </div>
 
       <div class="field">
@@ -695,5 +722,17 @@ textarea {
 }
 .btn-secondary:hover:not(:disabled) {
   background: var(--surface-hover);
+}
+
+.keep-brief {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  text-transform: none;
+}
+
+.keep-brief input {
+  width: auto;
 }
 </style>

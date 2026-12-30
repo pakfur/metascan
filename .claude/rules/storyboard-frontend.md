@@ -54,26 +54,16 @@ the root CLAUDE.md still applies.
   sends a default `target_model` because the column is NOT NULL, and the
   `DeleteImagesDialog.vue` purge/keep flows are kept because legacy
   boards still hold generated images the delete cascades must handle.
-- **Downstream-dependency prompts are store-driven, not editor-driven.**
-  `frontend/src/utils/storyboardDeps.ts` is the single table of which
-  editable fields feed which recompute stage — shot `action`/`subtext`/
-  `is_turn` → beats compose; scene descriptors (name, subtitle, setting,
-  location, mood, lighting, time_of_day, function) → shots(+beats)
-  compose; every beat field the H3 compiler renders → video-prompt
-  compile — with `downstreamFor(entity, changedFields)` as the pure
-  query. `stores/storyboard.ts::noteDownstream` runs after every
-  *successful* `patchPanelFields`/`patchSceneFields`/`patchBeatFields`
-  (so every commit-on-change handler is covered without touching it),
-  skips when nothing downstream exists yet (shot has no beats, scene has
-  no shots, shot has no compiled `video_prompt`), and merges repeated
-  edits into one prompt per `(kind, target)` key. `ShotHeader.vue`
-  renders the beats/compile prompts inline (accept → the existing
-  `rebeat()`/`compile()` paths, so the 409 `confirm_required` flow still
-  gates destructive re-beats); `SceneEditDialog.vue` stays open after Save
-  to offer "Rebuild shots" (`composeStory({stages:['shots','beats'],
-  scene_ids})`). `composeStory`/`compileVideo` clear the matching prompts
-  on success and `load()` clears them all on a board switch. Premise /
-  story-scale edits deliberately do NOT prompt — outline rebuild is
-  whole-board destructive and lives in the Compose dialog. When a stage
-  starts reading a new field, add it to the table; never re-add per-editor
-  ad-hoc prompts.
+- **What an edit leaves out of date comes from the server, never from the editor.**
+  `GET /api/storyboard/{id}` flags it (`beats_stale`, `prompt_stale`, `rewrite_due`,
+  `videos[].stale`; `core/storyboard_plan.py`), but PATCH answers do not, so every
+  edit action calls `refreshFlagsSoon()` (a debounced `refresh()`); a new edit action
+  must too. A new field a stage reads goes into the fingerprint there, not into the UI.
+  `utils/storyboardDeps.ts` holds only the two edits that must be ASKED about: a beat's
+  `exchange` (Rewrite dialogue) and a template scene or a changed template (Rebuild
+  shots, in `SceneEditDialog.vue`, which stays open after Save for it). Every re-beat
+  sends `dialogue` too. `rewrite_complete` fills `rewriteResult`, shown by
+  `RewriteBanner.vue` (kept, undo, the scenes after, rendered shots too). Undo uses the
+  scene's `plan_version` from the last tree. `generateVideo` asks on a 409
+  `confirm_required` and sends `confirm: true`. Premise / story-scale edits do NOT
+  prompt: rebuilding the outline is whole-board destructive and lives in Compose.

@@ -106,6 +106,8 @@ class FakeComfy:
         self.post_success_hold: Optional[asyncio.Event] = None
         # See module docstring's Knobs section.
         self.output_override: Optional[Dict[str, List[Dict[str, Any]]]] = None
+        # node id -> history output, for nodes other than MS_SAVE.
+        self.extra_outputs: Dict[str, Dict[str, Any]] = {}
         # When True, POST /prompt is accepted (200) but the response body
         # omits "prompt_id" — exercises ComfyClient's no-prompt_id branch.
         self.omit_prompt_id: bool = False
@@ -555,7 +557,7 @@ class FakeComfy:
                     "completed": True,
                     "messages": [["execution_success", {"prompt_id": prompt_id}]],
                 },
-                "outputs": {save_node: output},
+                "outputs": {save_node: output, **self.extra_outputs},
             },
         )
 

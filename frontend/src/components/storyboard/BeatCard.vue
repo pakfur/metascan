@@ -57,6 +57,8 @@ const revealsVal = ref('')
 const revealsSnap = ref('')
 const motivationVal = ref('')
 const motivationSnap = ref('')
+const exchangeVal = ref('')
+const exchangeSnap = ref('')
 
 function sync(): void {
   if (actionVal.value === actionSnap.value) {
@@ -112,6 +114,11 @@ function sync(): void {
   if (motivationVal.value === motivationSnap.value) {
     motivationVal.value = motivation
     motivationSnap.value = motivation
+  }
+  const exchange = props.beat.exchange ?? ''
+  if (exchangeVal.value === exchangeSnap.value) {
+    exchangeVal.value = exchange
+    exchangeSnap.value = exchange
   }
 }
 // Keyed on id + updated_at (not just id) so a server-side rewrite of the
@@ -187,7 +194,7 @@ function commitLightQuality(e: Event): void {
 // prototype suggested -- commitCineText stays script-internal and each
 // field gets a thin template-facing wrapper.
 function commitCineText(
-  field: 'emotional_intent' | 'reveals' | 'movement_motivation',
+  field: 'emotional_intent' | 'reveals' | 'movement_motivation' | 'exchange',
   local: Ref<string>,
   snap: Ref<string>,
   val: string,
@@ -207,6 +214,12 @@ function commitReveals(e: Event): void {
 }
 function commitMotivation(e: Event): void {
   commitCineText('movement_motivation', motivationVal, motivationSnap, (e.target as HTMLInputElement).value)
+}
+function commitExchange(e: Event): void {
+  commitCineText('exchange', exchangeVal, exchangeSnap, (e.target as HTMLInputElement).value)
+}
+function saveExchange(val: string): void {
+  commitCineText('exchange', exchangeVal, exchangeSnap, val)
 }
 function saveEmotional(val: string): void {
   commitCineText('emotional_intent', emotionalVal, emotionalSnap, val)
@@ -546,6 +559,18 @@ async function confirmDelete(purgeImages: boolean): Promise<void> {
             @input="onSoundInput"
             @change="onSoundChange"
           />
+        </div>
+
+        <div class="bc-field">
+          <label class="bc-label-eyebrow">Exchange (what they want, not spoken)</label>
+          <TextEditPopup title="Exchange" :value="exchangeVal" @save="saveExchange">
+            <input
+              type="text"
+              :value="exchangeVal"
+              placeholder="e.g. Anna wants Tom to stay; he avoids answering"
+              @change="commitExchange"
+            />
+          </TextEditPopup>
         </div>
 
         <div class="bc-field">

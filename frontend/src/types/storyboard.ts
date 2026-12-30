@@ -21,7 +21,26 @@ export interface PanelVideo {
   prompt_used: string | null
   preset_id: number | null
   comfy_prompt_id: string | null
+  latent_path: string | null
+  continued_from_video_id: number | null
+  geiru_drop: 0 | 1
   created_at: string
+  /** Made from an older prompt, or continues from a take not used any more. */
+  stale: boolean
+}
+
+export type JoinMode = 'cut' | 'continue'
+
+/** How a shot joins its neighbours; worked out by the server on every tree
+ * load (metascan/core/clip_joins.py). */
+export interface PanelJoin {
+  continues: boolean
+  new_framing: boolean
+  max_s: number
+  /** The compiled prompt was written for another join. */
+  stale: boolean
+  /** The user's pick, else the newest take. */
+  chosen_video_id: number | null
 }
 
 export interface DialogLine {
@@ -30,6 +49,8 @@ export interface DialogLine {
   delivery: string | null
   language: string
   text: string
+  /** Set by the server. Only an 'llm' line is ever rewritten. */
+  source?: 'llm' | 'user' | null
 }
 
 export interface Beat {
@@ -47,6 +68,8 @@ export interface Beat {
   camera_speed: string | null
   is_cut: 0 | 1
   dialog: DialogLine[]
+  /** What people want when they talk here; the dialogue stage writes the words. */
+  exchange: string | null
   sound: string | null
   kind: string | null
   brief: string | null
@@ -79,8 +102,24 @@ export const CAMERA_MOTIONS = [
 ] as const
 export const CAMERA_AMPLITUDES = ['small', 'large'] as const
 export const CAMERA_SPEEDS = ['slow', 'fast'] as const
-export const COMPOSE_STAGES = ['outline', 'scenes', 'shots', 'beats'] as const
+export const COMPOSE_STAGES = ['outline', 'scenes', 'shots', 'beats', 'dialogue'] as const
 export type ComposeStage = (typeof COMPOSE_STAGES)[number]
+
+/** What a finished rewrite did (`rewrite_complete`). */
+export interface RewriteResult {
+  shots: number
+  beats: number
+  kept: {
+    panel_id: number
+    reason: 'locked' | 'rendered' | 'rendering' | 'images' | 'locked prompt' | 'edited'
+  }[]
+  scene_ids: number[]
+  /** The scene whose last shot changed, when scenes follow it. */
+  ends_differently: number | null
+  warnings: string[]
+  from: { scene_id: number; panel_id: number | null }[]
+  scenes_after: boolean
+}
 
 // One entry in a shot's stackable-lora list (panels.image_loras /
 // panels.video_loras), injected into the preset's MS_LORA_STACK node.
@@ -97,6 +136,7 @@ export interface Panel {
   duration_s: number
   is_turn: 0 | 1
   subtext: string | null
+  end_state: string | null
   image_loras: LoraEntry[]
   video_loras: LoraEntry[]
   video_prompt: string | null
@@ -106,10 +146,23 @@ export interface Panel {
   video_anchor: string | null
   video_compiled_anchor: string | null
   video_compiled_at: string | null
+  video_compiled_join: string | null
+  join_mode: JoinMode
+  selected_video_id: number | null
+  plan_source: 'llm' | 'user' | null
+  /** A rewrite keeps this shot's text word for word. */
+  plan_locked: 0 | 1
+  beats_source: 'llm' | 'user' | null
   created_at: string
   updated_at: string
   beats: Beat[]
   videos: PanelVideo[]
+  join: PanelJoin
+  // Worked out by the server on every tree load (core/storyboard_plan.py).
+  beats_stale: boolean
+  prompt_stale: boolean
+  /** This shot was edited and later shots do not follow it yet. */
+  rewrite_due: boolean
 }
 
 // `db.get_panel` (used by the PATCH /panels/{id} route) returns every
@@ -117,7 +170,10 @@ export interface Panel {
 // happens in `get_storyboard_tree`. Mirrors the BeatWithoutImages
 // merge-caveat above: callers of patchPanel must merge the beats array
 // back in from whatever they already have loaded.
-export type PanelWithoutBeats = Omit<Panel, 'beats' | 'videos'>
+export type PanelWithoutBeats = Omit<
+  Panel,
+  'beats' | 'videos' | 'join' | 'beats_stale' | 'prompt_stale' | 'rewrite_due'
+>
 
 export const VIDEO_ANCHORS = ['keeper', 'prev_last'] as const
 
@@ -148,6 +204,8 @@ export interface Scene {
   charge_out: number | null
   function: string | null
   brief: string | null
+  /** The scene's score; null = the next compile chooses it. */
+  music: string | null
   template_id: string | null
   composed_from: {
     stage: string
@@ -158,6 +216,12 @@ export interface Scene {
   template_problems: string[]
   template_warnings: string[]
   outline_stale: boolean
+  /** The brief is the user's: rewriting the scenes before keeps it. */
+  plan_locked: 0 | 1
+  rewrite_due: boolean
+  /** What an undo brings back: the scene before its last rewrite, or before
+   * its last undo. */
+  plan_version: { id: number; reason: 'rewrite' | 'undo'; created_at: string } | null
   panels: Panel[]
 }
 
@@ -205,6 +269,8 @@ export interface StoryboardSummary {
   batch_size: number
   pacing: string
   story_scale: string
+  geiru_drop: 0 | 1
+  auto_rewrite: 0 | 1
   folder_id: string | null
   video_target: string | null
   video_mode: string | null
@@ -224,6 +290,8 @@ export interface StoryboardTree extends StoryboardSummary {
   outline: string | null
   subjects: Subject[]
   scenes: Scene[]
+  /** Shots waiting for the clip they continue from. */
+  video_waiting: number[]
 }
 
 export const SHOT_SIZES = ['ECU', 'CU', 'MCU', 'MS', 'MLS', 'WS', 'EWS'] as const

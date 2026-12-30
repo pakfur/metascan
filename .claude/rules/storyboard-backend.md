@@ -37,8 +37,8 @@ the root CLAUDE.md still applies.
   creative field (`shot_size`/`angle`/`lens`, `subject_ids`, `brief`,
   `prompt`/`prompt_locked`/`prompt_source`, `selected_image_id`) lives on
   `beats` instead: a metascan Shot (panel) maps to one H3 generation unit,
-  a Beat maps to one H3 `[Shot n]` section, and keyframes/prompts are a
-  per-beat concern. `panels.negative` and `panels.notes` were dropped —
+  a cut Beat opens an H3 `[Shot n]` section and uncut Beats continue it,
+  and keyframes/prompts are a per-beat concern. `panels.negative` and `panels.notes` were dropped —
   `storyboards.negative` is now the only negative prompt and `notes` is
   UI-only, consumed by no pipeline stage. `storyboards.folder_id`
   is `TEXT REFERENCES folders(id)` — `folders.id` is a uuid4 string, so this
@@ -124,8 +124,8 @@ the root CLAUDE.md still applies.
   `panel_id` (their panels are gone; a restart must not re-adopt them).
   Scenes, storyboards, subjects, and folders survive; users re-run the
   shots/beats stages. Idempotent — gated on the pragma, so it runs once.
-- **Story engine composes outline → scenes → shots → beats as four staged
-  VLM calls.** `StoryboardRunner.compose_story` runs the requested stages
+- **Story engine composes outline → scenes → shots → beats → dialogue as
+  five staged VLM calls.** `StoryboardRunner.compose_story` runs the requested stages
   (a subset of `storyboard_story.STAGES`) inside `_compose_locked`, which
   holds `_synth_lock` for the whole run (mutually exclusive with
   `synthesize()`/`generate()`'s VLM-unload path) and emits `story_progress`
@@ -141,9 +141,8 @@ the root CLAUDE.md still applies.
   shots are gated only when the target scenes already have panels, and
   **beats are gated too, since the shot/beat reorg gave them identity**:
   409 `confirm_required` when any target panel's beats already have
-  `beat_images` rows or a locked prompt (`check_compose_gates` checks
-  `beat.get("images") or beat.get("prompt_locked")` over the target
-  panels' beats) — recomposing beats would otherwise silently destroy
+  `beat_images` rows, a locked prompt or a user-written line
+  (`check_compose_gates`, over the target panels' beats) — recomposing beats would otherwise silently destroy
   generated keepers and hand-edited prompts. The `beats` table
   (`ON DELETE CASCADE` from `panels`) stores dialog as a
   JSON array column and camera fields as free-text columns whose values
@@ -181,6 +180,53 @@ the root CLAUDE.md still applies.
   exposes it in the create dialog (rides the create-then-PATCH follow-up),
   Settings, and the Compose dialog (commit-on-change PATCH, so changing
   it there and rebuilding stages regenerates at the new length).
+- **The dialogue stage owns the words; the beats stage only marks where people
+  talk** (`beats.exchange`). `metascan/core/storyboard_dialogue.py` is pure;
+  `StoryboardRunner._dialogue_stage` makes one call per scene, in story order and
+  never in parallel, because each call sees the lines before it. **Only a line with
+  `source == "llm"` may ever be rewritten**: a line marked `user`, or with no source
+  (templates, boards from before this stage, the storyboard skill), is kept, never
+  moves, and nothing is written on its beat. The beat PATCH route sets sources
+  (`mark_sources`; the caller's value is ignored), and the beats gate also fires for
+  user lines. `_store_lines` re-reads the board before writing, so a line typed
+  during the call survives. `fit_shot`: own beat → later beat with the speaker on
+  screen → lengthen up to `clip_joins.max_shot_s` → take time from silent beats
+  (`MIN_SILENT_S` each stays) → report; it never cuts text. Room
+  comes from `clip_joins` (hold and drop included), never from `duration_s` alone.
+  The roster also holds things typed `character` ("the brooch"): the prompt forbids
+  them lines, and `lint_scene_dialogue` only misses a speaker who has a `voice`.
+  `storyboard_wording.py` holds the two wording checks (an open "a couch or a seat",
+  speech with no line) for every stage's lint and, as warnings, for the compiler; a
+  line for someone whose action says they do not speak is dropped after the re-roll
+  (`drop_silenced`). `scene_ids` limits shots, beats AND dialogue. A caller that rebuilds beats must
+  send `beats` and `dialogue`, or the shot has no lines.
+- **`panels.end_state`** (written by the shots stage, editable) is where everyone is
+  as the shot ends; the next shot's beats call starts from it. The premise goes to
+  shots, beats and dialogue (`premise_text`, 4000 characters) and wins over the
+  outline.
+- **An edit rewrites the story forward** (`storyboard_plan.py` pure,
+  `storyboard_rewrite.py` runs it; user guide `docs/storyboard-compose-pipeline.md`).
+  *What is stale* = a stored hash of everything the stage read (`beats_input_hash`,
+  `video_input_hash`, `video_sound_hash`) against the same hash now. NULL means unknown
+  and is NEVER stale (old boards must not light up); `OUTDATED` means known too old. A
+  field a stage starts to read must join `beats_hash` / `video_hash`, or an edit to it
+  is missed. **Every route that edits a board goes through `_edited`**: `before_edit`
+  baselines missing hashes from the board as it was, then `runner.note_edit`.
+  `rewrite_from` keeps the step as it was before edits nobody followed yet; it is
+  cleared only when the scene was rewritten.
+  *Runs:* `StoryRewriter` waits `SETTLE_S` after the last edit, only while `auto_rewrite`
+  is on, the owner has not paused or stopped, and no render, chain or training has the
+  GPU; otherwise the marks stay. It is the runner kind `rewrite`, `careful`: beats
+  edited meanwhile are never replaced. Automatic runs never leave the edited scene.
+  *Never touched:* `shot_kept` / `beats_kept` decide (locked, rendered, rendering,
+  images, locked prompts, user beats or lines), template scenes, and any
+  `video_prompt` the user wrote. The replan call only rewrites text by shot number: ids,
+  takes and order survive. `plan_versions` holds 10 per scene; a restore swaps.
+- **A scene's shots compile in order, scenes in parallel**, so the sound call sees the
+  previous shot's soundscape (`_previous_soundscape`: this run's, else read from the
+  stored prompt). `scenes.music` is chosen by the first compile
+  (`set_scene_music_if_unset`) and then used for every shot of the scene; NULL =
+  not chosen, `N/A` = none.
 - **Describe endpoints are review-only.** `POST /api/storyboard/subjects/{id}/describe`
   and `/scenes/{id}/describe` VLM-describe a subject/scene from its reference
   image(s) and return the parsed descriptor JSON without ever writing the
@@ -240,12 +286,20 @@ the root CLAUDE.md still applies.
   the whole clip is one continuous shot with intra-shot timestamps —
   that constraint is the entire reason for the merge.
   **`detailed_description` is deterministic — the beat script IS the shot
-  script.** `compute_timeline` maps every beat to its own `[Shot n]`
-  (`is_cut` only tunes phrasing — "the shot cuts." vs "continuing without
-  a cut." — never grouping), and `render_detailed_description` renders
-  each beat's action/camera/dialog/sound verbatim with ref-guide cut-time
-  timestamps on every shot after the first; the VLM never paraphrases
-  shot structure. `StoryboardRunner._compile_panel` makes exactly one VLM
+  script.** `compute_timeline` opens a new `[Shot n]` only at a beat with
+  `is_cut` (the ref guide defines a later shot's timestamp as a cut time,
+  so an uncut beat must never get its own section); uncut beats join the
+  running shot as "At MM:SS.mmm, …" prose. `render_detailed_description`
+  renders each beat's action/framing/light/camera/acting (`emotional_intent`)/dialog/sound verbatim (inside a
+  shot, framing and camera only when they change); the VLM never
+  paraphrases shot structure. Its first line states the scene's setting,
+  time of day and lighting (the setting only without an environment
+  Subject, whose definition carries it); every shot after a cut repeats the
+  time and lighting (`_unchanged_scene_sentences`), since H3 draws it mostly
+  from its own text. A speaker's first line carries
+  the roster `voice` (`SpeakerPlan.roster_voice_by_id`) unless the line has
+  its own. `camera_vocab` lint accepts opposite moves in one shot when its
+  beats asked for both. `StoryboardRunner._compile_panel` makes exactly one VLM
   call per panel: the sound section, grammar-constrained JSON
   (`h3.SOUND_GRAMMAR`, `{overall_soundscape, non_diegetic_music}`). The
   lint still runs as a safety net (a word-count shortfall is a warning,
@@ -350,6 +404,41 @@ the root CLAUDE.md still applies.
   but nothing in the runner ever sets `GenerationParams.last_frame`, so an
   `fl2va` workflow needing its second anchor must supply it by hand in
   ComfyUI.
+- **Clips can carry motion and sound into the next one** (spec
+  `docs/plans/storyboard-continuity-and-prompts-plan.md`, phase 1; user guide
+  `docs/storyboard-clip-joins.md`). `metascan/core/clip_joins.py` is pure and
+  the ONLY source of clip lengths, prompt times and joins: `shot_join(panels,
+  index, geiru_drop)` gives the `ClipTiming` that `_compile_panel` renders,
+  `_submit_video` sends as `MS_DURATION` (on H3's `17n + 5` grid, max 362
+  frames) and `annotate_joins` shows. A shot with `panels.join_mode =
+  'continue'` starts with the previous shot's last 22 frames (held, trimmed
+  off its file in the graph); with `storyboards.geiru_drop` (default 1) a clip
+  that is continued from gets 17 extra frames at its end, which stay in its
+  file and are cut only by `join_scene`, and only when the next chosen take's
+  `continued_from_video_id` / `geiru_drop` say it was made that way. The first
+  shot of a scene is always a cut. A continued shot whose first beat has
+  another framing gets a beat-less `[Shot 1]` holding the old framing, then
+  the cut. `panels.video_compiled_join` records the join a prompt was written
+  for: a mismatch is compiled again before a render unless the prompt is locked.
+  The nodes come from the installed ComfyUI-H3-Motion-Context pack (GPL-3.0:
+  call it from a workflow, never copy its code or prompts), bound as
+  `MS_CONTEXT_LATENT`, `MS_CONTEXT` and `MS_SAVE_LATENT` in
+  `data/workflows/minimax_ref2va_continue_api.json`; `apply_overrides` always
+  writes `clip_index` 0 when nothing is continued. `ComfyClient` fetches the
+  saved latent (`job_outputs.latent`, never ingested) into `<library>/
+  clip_latents/`; `panel_videos.latent_path` is its bare name, and
+  `sweep_clip_latents` deletes the files no take names (at start, and after
+  every storyboard delete), so no delete path removes them itself.
+  **Chains** (`StoryboardRunner._run_chain`) are server tasks: a continued
+  shot is submitted when the take it needs is ingested (`_take_ready`, with a
+  database re-read every `_TAKE_POLL_S`), from the board as it is then.
+  `cancel`, `cancel_runs` and `aclose` stop them; a restart does not resume
+  one. They count as `storyboard_busy`. The chosen take is
+  `selected_video_id`, else the newest (`chosen_take`); `prev_last` uses it
+  too, and a chain clears the pick on the shots it re-renders.
+- **Unused MiniMax reference slots are removed from the graph**
+  (`comfy_bindings._drop_unused_reference_slots`): a slot the shot does not
+  fill would otherwise send the picture or voice baked into the workflow file.
 - **Scene merge is deterministic and non-destructive.**
   `DatabaseManager.merge_scenes(scene_ids)` (`POST
   /api/storyboard/{id}/scenes/merge`, spec
@@ -416,10 +505,10 @@ the root CLAUDE.md still applies.
   `scenes.template_id` / `scenes.brief` / `scenes.composed_from`,
   `scenes.function` (`SCENE_FUNCTION_VALUES`, emitted by the scenes stage,
   the template selection key), `beats.kind`, and `panels.video_compiled_at`
-  (the frontend's "beats changed since compile" chip). `render_retention_
+  (what tells an old prompt without a fingerprint that its beats are newer). `render_retention_
   analysis(..., beats=)` is per-beat: a subject's `(appears in …)` list
   follows the beats that cast it (Phase A1). `story.lint_scene_dialogue`
-  runs once per scene after its beats stage for verbal functions
+  runs once per whole scene in the dialogue stage for verbal functions
   (`VERBAL_FUNCTIONS`), warnings only.
 - **Stored paths vs. API paths in the storyboard tree.** `beat_images.file_path`
   is stored POSIX (same convention as `media.file_path` and `folder_items.file_path`).

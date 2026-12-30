@@ -24,7 +24,8 @@
           {{ videoLabel }}
         </span>
         <span v-if="store.story.running" class="sb-chip">
-          Composing {{ store.story.stage }} {{ store.story.done }}/{{ store.story.total }}
+          {{ store.story.stage === 'replan' ? 'Rewriting' : `Composing ${store.story.stage}` }}
+          {{ store.story.done }}/{{ store.story.total }}
         </span>
         <span
           v-else-if="store.story.error"
@@ -91,6 +92,8 @@
         </div>
       </header>
 
+      <RewriteBanner v-if="store.rewriteResult" :result="store.rewriteResult" />
+
       <div v-if="store.tree" class="sb-body">
         <aside class="sb-rail"><OutlineRail /></aside>
         <ShotDocument />
@@ -135,6 +138,7 @@ import { copyToClipboard } from '../utils/clipboard'
 import ActivityPill from '../components/background/ActivityPill.vue'
 import ModalShell from '../components/storyboard/ModalShell.vue'
 import StoryboardLanding from '../components/storyboard/StoryboardLanding.vue'
+import RewriteBanner from '../components/storyboard/RewriteBanner.vue'
 import OutlineRail from '../components/storyboard/OutlineRail.vue'
 import ShotDocument from '../components/storyboard/ShotDocument.vue'
 import ImportTextDialog from '../components/storyboard/ImportTextDialog.vue'

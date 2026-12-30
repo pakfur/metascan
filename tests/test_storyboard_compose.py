@@ -44,6 +44,7 @@ SHOTS = [
         "action": "Maya crosses",
         "duration_s": 10,
         "subtext": "she hopes no one sees her",
+        "end_state": "Maya is at the gate, both hands empty.",
         "is_turn": False,
     }
 ]
@@ -122,7 +123,9 @@ class FakeVlm:
             return json.dumps(SCENES)
         if grammar == story.SHOTS_GRAMMAR:
             return json.dumps(SHOTS)
-        return json.dumps(BEATS)
+        if grammar == story.BEATS_GRAMMAR:
+            return json.dumps(BEATS)
+        return "[]"  # the dialogue stage: nobody speaks
 
 
 @pytest.fixture
@@ -199,7 +202,7 @@ def test_full_cascade_builds_tree_and_emits(db, tmp_path):
     assert counts["scenes"] == 1 and counts["beats"] == 2
     names = [e[1] for e in events if e[0] == "storyboard"]
     assert "story_complete" in names
-    assert names.count("story_stage_complete") == 4
+    assert names.count("story_stage_complete") == 5
 
 
 def test_scenes_stage_writes_brief_and_composed_from(db, tmp_path):
@@ -216,7 +219,7 @@ def test_scenes_stage_writes_brief_and_composed_from(db, tmp_path):
     from metascan.core.shot_templates import outline_hash
 
     assert cf["outline_hash"] == outline_hash(db.get_storyboard_tree(sb)["outline"])
-    assert "Premise:" in vlm.prompts[1]
+    assert "Premise" in vlm.prompts[1]
 
 
 def test_outline_confirm_gate(db, tmp_path):
@@ -492,12 +495,15 @@ def test_beats_sequential_with_prev_context(db, storyboard_id):
 
     vlm = Vlm()
     r = StoryboardRunner(db=db, comfy=None, get_vlm=lambda: vlm, output_root=Path("."))
-    asyncio.run(r.compose_story(storyboard_id))
+    asyncio.run(
+        r.compose_story(storyboard_id, stages=("outline", "scenes", "shots", "beats"))
+    )
     assert len(vlm.prompts) == 2  # one beats call per panel
     assert "opening shot" in vlm.prompts[0]
     assert "Previous shot in this scene: Maya crosses" in vlm.prompts[1]
     # last BEATS beat is MCU — its framing summary reaches the second call
     assert "MCU" in vlm.prompts[1]
+    assert "both hands empty" in vlm.prompts[1]  # how the first shot ended
 
 
 def test_outline_does_not_recreate_existing_non_character_subject(db, tmp_path):

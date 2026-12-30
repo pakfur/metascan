@@ -244,6 +244,11 @@ def test_full_compile_writes_doc_and_events(db, tmp_path):
     assert len(panel["video_prompt_warnings"]) == 1
     assert "word floor" in panel["video_prompt_warnings"][0]
     doc = panel["video_prompt"]
+    # The scene, the roster voice and the uncut second beat all reach it.
+    assert "The setting is a sunlit farmhouse kitchen with a wooden table." in doc
+    assert "(S1) says in a warm, elderly voice, soft," in doc
+    assert "At 00:04.000, Grandma opens the door." in doc
+    assert "[Shot 2]" not in doc
     for header in (
         "subject_definitions:",
         "summary:",
@@ -585,3 +590,68 @@ def test_compile_appends_audio_sections_and_records_anchor(db, tmp_path):
         "voice timbre and delivery without copying the original signal."
     ) in doc
     assert panel["video_compiled_anchor"] == "keeper"
+
+
+async def test_compile_records_and_follows_the_join(db, tmp_path):
+    sb = _make_storyboard(db)
+    _, scene_id, first = _make_panel(db, sb)
+    second = db.create_panel(scene_id, action="next", duration_s=4.0, sort_order=1)
+    db.create_beat(second, action="Grandma stands up", duration_s=4.0, sort_order=0)
+    db.update_panel(second, join_mode="continue")
+    vlm = FakeVlm()
+    runner = StoryboardRunner(db, None, (lambda: vlm), output_root=tmp_path / "out")
+    await runner.compile_video(sb)
+    a, b = db.get_panel(first), db.get_panel(second)
+    assert a["video_compiled_join"] == "0:0:17"
+    assert b["video_compiled_join"].startswith("22:")
+    assert "previous clip" in b["video_prompt"]
+    assert "previous clip" not in a["video_prompt"]
+
+
+async def test_sound_follows_on_and_music_is_the_scenes(db, tmp_path):
+    sb = _make_storyboard(db)
+    scene_id, first, _ = _make_panel(db, sb)
+    second = db.create_panel(scene_id, action="next", duration_s=4.0, sort_order=1)
+    db.create_beat(second, action="Grandma stands up", duration_s=4.0, sort_order=0)
+
+    class Vlm(FakeVlm):
+        async def generate_text(self, **kw):
+            await super().generate_text(**kw)
+            n = self.sound_calls
+            return json.dumps(
+                {"overall_soundscape": f"Hum {n}.", "non_diegetic_music": f"Cello {n}."}
+            )
+
+    vlm = Vlm()
+    runner = StoryboardRunner(db, None, (lambda: vlm), output_root=tmp_path / "out")
+    await runner.compile_video(sb)
+    prompts = [c[1] for c in vlm.calls]
+    assert "a sunlit farmhouse kitchen" in prompts[0]
+    assert "first shot of the scene" in prompts[0] and "not chosen yet" in prompts[0]
+    assert "Hum 1." in prompts[1] and "Cello 1." in prompts[1]
+    a, b = (db.get_panel(p)["video_prompt"] for p in (first, second))
+    assert "Hum 2." in b and "Cello 1." in a and "Cello 1." in b
+    assert db.get_scene(scene_id)["music"] == "Cello 1."
+
+    # The second shot alone still hears the first one, from its stored prompt;
+    # the user's own music wins.
+    db.update_scene(scene_id, music="N/A")
+    await runner.compile_video(sb, panel_ids=[second])
+    assert "Hum 1." in vlm.calls[-1][1]
+    assert db.get_panel(second)["video_prompt"].rstrip().endswith("N/A")
+
+
+async def test_acting_and_light_reach_the_prompt(db, tmp_path):
+    sb = _make_storyboard(db)
+    _, panel_id, _ = _make_panel(db, sb)
+    for b in db.get_storyboard_tree(sb)["scenes"][0]["panels"][0]["beats"]:
+        db.update_beat(
+            b["id"],
+            emotional_intent="Grandma Rose's jaw is set",
+            light_quality="window",
+        )
+    runner = StoryboardRunner(db, None, (lambda: None), output_root=tmp_path / "out")
+    await runner.compile_video(sb, deterministic_only=True)
+    doc = db.get_panel(panel_id)["video_prompt"]
+    assert "'s jaw is set." in doc
+    assert doc.count("falls in from a window") == 1

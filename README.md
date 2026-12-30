@@ -74,6 +74,7 @@ Detailed documentation lives in [`docs/`](docs/):
 - **[Libraries](docs/libraries.md)** — keep several media libraries, each with its own database, ratings and settings, and switch between them
 - **[Moving a Library](docs/library-transfer.md)** — export your favorites, grades, T2I / I2V settings and training data, and import them on another PC
 - **[Configuration](docs/configuration.md)** — `config.json` reference, including the `similarity`, `ui`, `models`, `comfy`, `i2v`, `t2i`, and `upscale` sections
+- **[Joining storyboard clips](docs/storyboard-clip-joins.md)** — carry motion and sound from one shot into the next, and join a scene into one video
 - **[Image-to-Video Workflow Setup](docs/i2v-workflow-setup.md)** — step-by-step ComfyUI build and registration for the MiniMax H3 turbo and high-quality presets
 - **[Image-to-Video cadence templates](docs/i2v-templates.md)** — the JSON découpage-template format that fixes an i2v clip's shot structure
 - **[Background activity](docs/background-activity.md)** — the activity pill and grid: what runs in the background, held vs paused vs stopped, and what pause and stop do for each process

@@ -229,6 +229,14 @@ def _bare_panel(
     return scene_id, panel_id
 
 
+def _take(db, panel_id, path, **kw) -> int:
+    """A rendered clip of the shot."""
+    db.save_media(_media(path))
+    return db.create_panel_video(
+        panel_id=panel_id, file_path=path, seed=1, variant_index=0, **kw
+    )
+
+
 def _video_image(db, panel_id, path, *, selected=True) -> int:
     """Attach a keeper candidate to the panel's first beat (creating a bare
     one if the panel has none yet) -- keeper resolution lives on the
@@ -519,7 +527,7 @@ async def test_prev_last_uses_extracted_frame(db, comfy, events, tmp_path, monke
     sb_id = _storyboard(db, preset_id)
 
     scene_id, panel0 = _bare_panel(db, sb_id, panel_sort_order=0)
-    _video_image(db, panel0, "/pics/prev.mp4", selected=True)
+    _take(db, panel0, "/pics/prev.mp4")
 
     _, panel1 = _bare_panel(
         db, sb_id, scene_id=scene_id, panel_sort_order=1, video_anchor="prev_last"
@@ -559,7 +567,7 @@ async def test_prev_last_crosses_scene_boundary(
     sb_id = _storyboard(db, preset_id)
 
     scene0_id, panel_a = _bare_panel(db, sb_id, scene_sort_order=0, panel_sort_order=0)
-    _video_image(db, panel_a, "/pics/scene0-last.mp4", selected=True)
+    _take(db, panel_a, "/pics/scene0-last.mp4")
 
     scene1_id, panel_b = _bare_panel(
         db, sb_id, scene_sort_order=1, panel_sort_order=0, video_anchor="prev_last"
@@ -656,8 +664,9 @@ async def test_minimal_preset_no_binding_error_duration_omitted(
 async def test_preset_with_duration_binding_writes_duration(
     db, comfy, events, tmp_path
 ):
-    """A preset that DOES have MS_DURATION gets the panel's duration_s
-    both on the submitted params and written into the rendered graph."""
+    """A preset that DOES have MS_DURATION gets the panel's duration_s, on
+    H3's frame grid (158 frames hold 6 s), both on the submitted params and written into the rendered graph.
+    """
     preset_id = _preset(db, duration=True)
     sb_id = _storyboard(db, preset_id)
     _, panel_id = _bare_panel(db, sb_id, duration_s=6.0)
@@ -670,11 +679,11 @@ async def test_preset_with_duration_binding_writes_duration(
 
     _, params, panel_id_arg, _ = comfy.submitted[0]
     assert panel_id_arg == panel_id
-    assert params.duration_s == 6.0
+    assert params.duration_s == 158 / 24
 
     graph = comfy.applied_graphs[0]
     dur_node = _node_by_title(graph, "MS_DURATION")
-    assert dur_node["inputs"]["value"] == 6.0
+    assert dur_node["inputs"]["value"] == 158 / 24
 
 
 async def test_anchor_without_first_frame_binding_fails_upfront(
@@ -707,7 +716,7 @@ async def test_extraction_failure_isolates_panel(
     sb_id = _storyboard(db, preset_id)
 
     scene_id, panel0 = _bare_panel(db, sb_id, panel_sort_order=0)
-    _video_image(db, panel0, "/pics/prev.mp4", selected=True)
+    _take(db, panel0, "/pics/prev.mp4")
 
     _, panel1 = _bare_panel(
         db, sb_id, scene_id=scene_id, panel_sort_order=1, video_anchor="prev_last"
@@ -728,3 +737,25 @@ async def test_extraction_failure_isolates_panel(
     assert result["skipped"] == [{"panel_id": panel1, "error": "ffmpeg exploded"}]
     assert [pid for _, _, pid, _ in comfy.submitted] == [panel2]
     assert len(result["jobs"]) == 1
+
+
+async def test_prev_last_uses_the_chosen_take(db, comfy, events, tmp_path, monkeypatch):
+    sb_id = _storyboard(db, _preset(db, first_frame=True))
+    scene_id, panel0 = _bare_panel(db, sb_id, panel_sort_order=0)
+    chosen = _take(db, panel0, "/pics/older.mp4")
+    _take(db, panel0, "/pics/newer.mp4")
+    db.update_panel(panel0, selected_video_id=chosen)
+    _, panel1 = _bare_panel(
+        db, sb_id, scene_id=scene_id, panel_sort_order=1, video_anchor="prev_last"
+    )
+    used = []
+
+    def fake(video_path, out_png):
+        used.append(Path(video_path))
+        out_png.write_bytes(b"png")
+
+    monkeypatch.setattr("metascan.core.storyboard_runner.extract_last_frame", fake)
+    await make_runner(db, comfy, events, tmp_path).generate_video(
+        sb_id, panel_ids=[panel1]
+    )
+    assert used == [Path("/pics/older.mp4")]

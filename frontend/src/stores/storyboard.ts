@@ -5,6 +5,7 @@ import type {
   BeatImage,
   ComposeStage,
   Panel,
+  RewriteResult,
   Scene,
   ShotTemplateSummary,
   StoryboardSummary,
@@ -15,6 +16,7 @@ import type {
 import * as api from '../api/storyboard'
 import { downstreamFor, type DownstreamKind } from '../utils/storyboardDeps'
 import * as comfyApi from '../api/comfy'
+import { ApiError } from '../api/client'
 import { useWebSocket } from '../composables/useWebSocket'
 import { useToast } from '../composables/useToast'
 import { errorText } from '../utils/gpuBusy'
@@ -33,11 +35,11 @@ export const useStoryboardStore = defineStore('storyboard', () => {
 
   // ---- downstream-dependency prompts ------------------------------------
   //
-  // After a successful PATCH of a field some compose/compile stage reads
-  // (utils/storyboardDeps.ts), the store records a pending prompt so the
-  // owning editor can offer to recompute. One entry per (kind, target);
-  // repeated edits merge their field names. Cleared by the user (dismiss)
-  // or by running the recompute.
+  // After an edit whose next step replaces work (utils/storyboardDeps.ts), the
+  // store records a pending prompt so the owning editor can offer it. One
+  // entry per (kind, target); repeated edits merge their field names. Cleared
+  // by the user (dismiss) or by running the step. Everything else an edit
+  // leaves out of date is a flag on the tree, worked out by the server.
   interface DownstreamPrompt {
     key: string
     kind: DownstreamKind
@@ -48,17 +50,14 @@ export const useStoryboardStore = defineStore('storyboard', () => {
   const downstream = ref<DownstreamPrompt[]>([])
 
   function noteDownstream(
-    entity: 'panel' | 'scene' | 'beat',
+    entity: 'scene' | 'beat',
     changedFields: string[],
     target: { panelId: number | null; sceneId: number },
   ): void {
-    for (const kind of downstreamFor(entity, changedFields)) {
+    const scene = tree.value?.scenes.find((sc) => sc.id === target.sceneId)
+    for (const kind of downstreamFor(entity, changedFields, !!scene?.template_id)) {
       // Nothing downstream exists yet -> nothing is stale.
-      const scene = tree.value?.scenes.find((sc) => sc.id === target.sceneId)
-      const panel = target.panelId !== null ? panelById(target.panelId) : null
-      if (kind === 'beats' && !(panel && panel.beats.length > 0)) continue
       if (kind === 'shots' && !(scene && scene.panels.length > 0)) continue
-      if (kind === 'compile' && !(panel && panel.video_prompt)) continue
       const key = `${kind}:${kind === 'shots' ? target.sceneId : target.panelId}`
       const existing = downstream.value.find((d) => d.key === key)
       if (existing) {
@@ -108,11 +107,13 @@ export const useStoryboardStore = defineStore('storyboard', () => {
   })
   const story = ref<{
     running: boolean
-    stage: ComposeStage | null
+    stage: ComposeStage | 'replan' | null
     done: number
     total: number
     error: string | null
   }>({ running: false, stage: null, done: 0, total: 0, error: null })
+  // The last rewrite's outcome, until dismissed (RewriteBanner).
+  const rewriteResult = ref<RewriteResult | null>(null)
   // Lazily-loaded, session-cached list of shot templates (GET
   // /storyboard/templates) -- see loadTemplates().
   const templates = ref<ShotTemplateSummary[]>([])
@@ -287,6 +288,7 @@ export const useStoryboardStore = defineStore('storyboard', () => {
       panelJobState.value = new Map()
       beatJobState.value = new Map()
       downstream.value = []
+      rewriteResult.value = null
     }
     try {
       const t = await api.fetchStoryboard(id)
@@ -346,6 +348,17 @@ export const useStoryboardStore = defineStore('storyboard', () => {
     }
   }
 
+  // The server works out what an edit leaves out of date; edits come in
+  // bursts, so ask for it once they stop.
+  let flagsTimer: ReturnType<typeof setTimeout> | null = null
+  function refreshFlagsSoon(): void {
+    if (flagsTimer) clearTimeout(flagsTimer)
+    flagsTimer = setTimeout(() => {
+      flagsTimer = null
+      void refresh()
+    }, 300)
+  }
+
   // ---- actions: storyboard CRUD ------------------------------------------
 
   async function create(body: Parameters<typeof api.createStoryboard>[0]): Promise<number> {
@@ -392,6 +405,7 @@ export const useStoryboardStore = defineStore('storyboard', () => {
     Object.assign(tree.value, body)
     try {
       await api.patchStoryboard(id, body)
+      refreshFlagsSoon()
     } catch (e) {
       if (tree.value && tree.value.id === id) {
         Object.assign(tree.value, snapshot)
@@ -419,7 +433,7 @@ export const useStoryboardStore = defineStore('storyboard', () => {
       const res = await api.patchPanel(panelId, body)
       const current = panelById(panelId)
       if (current) Object.assign(current, res)
-      noteDownstream('panel', Object.keys(body), { panelId, sceneId: panel.scene_id })
+      refreshFlagsSoon()
     } catch (e) {
       const current = panelById(panelId)
       if (current) Object.assign(current, snapshot)
@@ -444,6 +458,7 @@ export const useStoryboardStore = defineStore('storyboard', () => {
       // after either changes -- the picker would keep showing the old
       // scene's problems. refresh() preserves the current selection.
       if ('template_id' in body || 'function' in body) await refresh()
+      else refreshFlagsSoon()
     } catch (e) {
       const current = tree.value?.scenes.find((s) => s.id === sceneId)
       if (current) Object.assign(current, snapshot)
@@ -477,7 +492,7 @@ export const useStoryboardStore = defineStore('storyboard', () => {
       await refresh()
       // The merged scene's inherited shots were built for the old scene
       // boundaries -- offer the usual rebuild via the store-driven prompt.
-      noteDownstream('scene', ['brief', 'arc_beats'], { panelId: null, sceneId: id })
+      noteDownstream('scene', ['template_id'], { panelId: null, sceneId: id })
       return id
     } catch (e) {
       error.value = errMessage(e)
@@ -562,8 +577,6 @@ export const useStoryboardStore = defineStore('storyboard', () => {
     // synthesize() (compile_progress/compile_complete can beat the HTTP 202
     // response back over the WS channel).
     compile.value = { running: true, done: 0, total: 0, error: null }
-    for (const pid of panelIds ?? []) dismissDownstream(`compile:${pid}`)
-    if (panelIds === undefined) downstream.value = downstream.value.filter((d) => d.kind !== 'compile')
     try {
       const res = await api.compileStoryboard(tree.value.id, body)
       // Only fill in the real total if nothing has already reported
@@ -589,9 +602,10 @@ export const useStoryboardStore = defineStore('storyboard', () => {
       await api.composeStoryboard(tree.value.id, body)
       // A run that got past the confirm gate makes these prompts moot.
       const stages = body.stages ?? []
-      if (stages.includes('beats')) {
-        for (const pid of body.panel_ids ?? []) dismissDownstream(`beats:${pid}`)
-        if (!body.panel_ids) downstream.value = downstream.value.filter((d) => d.kind !== 'beats')
+      if (stages.includes('dialogue')) {
+        for (const pid of body.panel_ids ?? []) dismissDownstream(`dialogue:${pid}`)
+        if (!body.panel_ids)
+          downstream.value = downstream.value.filter((d) => d.kind !== 'dialogue')
       }
       if (stages.includes('shots')) {
         for (const sid of body.scene_ids ?? []) dismissDownstream(`shots:${sid}`)
@@ -601,6 +615,44 @@ export const useStoryboardStore = defineStore('storyboard', () => {
       story.value.running = false
       throw e
     }
+  }
+
+  /** Bring what comes after an edited step back in line with it. */
+  async function rewriteForward(body: api.RewriteBody): Promise<void> {
+    if (!tree.value) return
+    // Optimistic before the await, like composeStory.
+    story.value = { running: true, stage: 'replan', done: 0, total: 0, error: null }
+    rewriteResult.value = null
+    try {
+      await api.rewriteStoryboard(tree.value.id, body)
+    } catch (e) {
+      story.value.running = false
+      error.value = errMessage(e)
+    }
+  }
+
+  /** Bring back the scenes as they were before their last rewrite (or undo). */
+  async function undoRewrite(sceneIds: number[]): Promise<void> {
+    const scenes = (tree.value?.scenes ?? []).filter((s) => sceneIds.includes(s.id))
+    let kept = 0
+    try {
+      for (const scene of scenes) {
+        if (scene.plan_version) {
+          kept += (await api.restorePlanVersion(scene.plan_version.id)).kept.length
+        }
+      }
+      rewriteResult.value = null
+      if (kept) {
+        useToast().show(
+          `${kept} shot${kept === 1 ? ' was' : 's were'} left as now: new images hang on the beats.`,
+          'warn',
+          6000,
+        )
+      }
+    } catch (e) {
+      error.value = errMessage(e)
+    }
+    await refresh()
   }
 
   // Lazy + cached: templates rarely change within a session, and the
@@ -639,18 +691,55 @@ export const useStoryboardStore = defineStore('storyboard', () => {
   async function generateVideo(
     panelIds?: number[],
     onlyFailed?: boolean,
-  ): Promise<{ jobs: number[]; skipped: { panel_id: number; error: string }[] } | undefined> {
+  ): Promise<api.GenerateVideoResult | undefined> {
     if (!tree.value) return undefined
-    const body: { panel_ids?: number[]; only_failed?: boolean } = {}
+    const id = tree.value.id
+    const body: { panel_ids?: number[]; only_failed?: boolean; confirm?: boolean } = {}
     if (panelIds !== undefined) body.panel_ids = panelIds
     if (onlyFailed !== undefined) body.only_failed = onlyFailed
     try {
-      const res = await api.generateVideoStoryboard(tree.value.id, body)
+      let res: api.GenerateVideoResult
+      try {
+        res = await api.generateVideoStoryboard(id, body)
+      } catch (e) {
+        // A prompt the user wrote for an older version of the story.
+        const detail = e instanceof ApiError ? (e.detail as { code?: string } | null) : null
+        if (detail?.code !== 'confirm_required') throw e
+        if (!window.confirm(errMessage(e))) return undefined
+        res = await api.generateVideoStoryboard(id, { ...body, confirm: true })
+      }
+      if (tree.value) {
+        const known = tree.value.video_waiting ?? []
+        tree.value.video_waiting = [...new Set([...known, ...res.waiting])]
+      }
       await refreshActiveJobs()
       return res
     } catch (e) {
       error.value = errMessage(e)
       return undefined
+    }
+  }
+
+  const joiningSceneId = ref<number | null>(null)
+
+  /** Join a scene's chosen takes into one library video. */
+  async function joinScene(sceneId: number): Promise<void> {
+    if (!tree.value || joiningSceneId.value !== null) return
+    joiningSceneId.value = sceneId
+    try {
+      const res = await api.joinScene(tree.value.id, sceneId)
+      const clips = `${res.clips} clip${res.clips === 1 ? '' : 's'}`
+      useToast().show(
+        [`Joined ${clips} (${res.duration_s.toFixed(1)}s) into the storyboard's folder.`]
+          .concat(res.warnings)
+          .join(' '),
+        res.warnings.length ? 'warn' : 'success',
+        res.warnings.length ? 10000 : 5000,
+      )
+    } catch (e) {
+      error.value = errMessage(e)
+    } finally {
+      joiningSceneId.value = null
     }
   }
 
@@ -768,6 +857,7 @@ export const useStoryboardStore = defineStore('storyboard', () => {
     if (idx >= 0) Object.assign(panel.beats[idx], updated)
     panel.beats.sort((a, b) => a.sort_order - b.sort_order || a.id - b.id)
     noteDownstream('beat', Object.keys(body), { panelId: panel.id, sceneId: panel.scene_id })
+    refreshFlagsSoon()
   }
 
   async function removeBeat(beatId: number, purgeImages = false): Promise<void> {
@@ -776,6 +866,7 @@ export const useStoryboardStore = defineStore('storyboard', () => {
       for (const panel of scene.panels)
         panel.beats = panel.beats.filter((b) => b.id !== beatId)
     if (selectedBeatId.value === beatId) selectedBeatId.value = null
+    refreshFlagsSoon()
   }
 
   // ---- WS wiring ------------------------------------------------------
@@ -827,10 +918,15 @@ export const useStoryboardStore = defineStore('storyboard', () => {
         // (which preserves selection) is the simplest correct way to pick
         // up the new image/clip set.
         void refresh()
+      } else if (event === 'video_chain_progress') {
+        tree.value.video_waiting = (d.waiting as number[]) ?? []
+        if (d.error) error.value = String(d.error)
+        // The next clip was just submitted: show its job.
+        void refreshActiveJobs()
       } else if (event === 'story_progress') {
         story.value = {
           running: true,
-          stage: (d.stage as ComposeStage) ?? null,
+          stage: (d.stage as ComposeStage | 'replan') ?? null,
           done: Number(d.done ?? 0),
           total: Number(d.total ?? 0),
           error: null,
@@ -851,6 +947,18 @@ export const useStoryboardStore = defineStore('storyboard', () => {
       } else if (event === 'story_error') {
         story.value.running = false
         story.value.error = String(d.error ?? 'compose failed')
+      } else if (event === 'rewrite_complete') {
+        story.value.running = false
+        const res = d as unknown as RewriteResult
+        // Nothing done and nothing kept back: nothing to say.
+        if (res.shots || res.beats || res.kept.length || res.ends_differently !== null) {
+          rewriteResult.value = res
+        }
+        void refresh()
+      } else if (event === 'rewrite_error') {
+        story.value.running = false
+        story.value.error = String(d.error ?? 'rewrite failed')
+        void refresh()
       } else if (event === 'compile_progress') {
         compile.value = {
           running: true,
@@ -970,6 +1078,8 @@ export const useStoryboardStore = defineStore('storyboard', () => {
     compileVideo,
     generate,
     generateVideo,
+    joinScene,
+    joiningSceneId,
     cancelAll,
     selectImage,
     refreshActiveJobs,
@@ -977,6 +1087,9 @@ export const useStoryboardStore = defineStore('storyboard', () => {
     patchSubjectFields,
     removeSubject,
     composeStory,
+    rewriteForward,
+    undoRewrite,
+    rewriteResult,
     loadTemplates,
     addBeat,
     patchBeatFields,
