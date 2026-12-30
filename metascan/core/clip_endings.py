@@ -116,14 +116,17 @@ def pack_reading(
     panel: Mapping[str, Any],
     take: Mapping[str, Any],
     answer: Mapping[str, Any],
+    judged: bool = True,
 ) -> str:
+    """``judged`` is False while the shot's first beat was not compared with the
+    moment yet."""
     return json.dumps(
         {
             "moment": answer["moment"],
             "first_action": answer.get("first_action"),
             "conflict": answer.get("conflict"),
             "drop": joins.drops_tail(tree, take),
-            "start": _start_key(panel),
+            "start": _start_key(panel) if judged else None,
         }
     )
 

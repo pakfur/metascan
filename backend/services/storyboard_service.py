@@ -173,7 +173,12 @@ class StoryboardService:
             fresh = _find()
             if fresh is not None and beats:
                 self.db.set_fingerprints(
-                    {panel_id: {"beats_input_hash": plan.beats_hash(*fresh)}}
+                    {
+                        panel_id: {
+                            "beats_input_hash": plan.beats_hash(*fresh),
+                            "beats_take": plan.KEEP_BEATS,
+                        }
+                    }
                 )
             return sum(1 for fields in changes if fields)
 

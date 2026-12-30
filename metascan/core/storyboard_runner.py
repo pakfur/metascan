@@ -166,13 +166,15 @@ _IDLE_POLL_S = 2.0
 class _VideoChain:
     """Continued shots that wait for one another's takes."""
 
-    __slots__ = ("storyboard_id", "waiting", "cancelled", "task")
+    __slots__ = ("storyboard_id", "waiting", "cancelled", "task", "run", "versioned")
 
     def __init__(self, storyboard_id: int, waiting: List[int]) -> None:
         self.storyboard_id = storyboard_id
         self.waiting = waiting  # panel ids not submitted yet, in order
         self.cancelled = False
         self.task: Optional["asyncio.Task[None]"] = None
+        self.run: Optional["_Run"] = None  # writing the next shot's beats
+        self.versioned: Set[int] = set()  # scenes saved before that
 
 
 async def _nothing_to_wait_for() -> None:
@@ -1124,6 +1126,7 @@ class StoryboardRunner:
                 # moment of the shot before it, which may be in another scene.
                 join = joins.board_join(tree, scene, panel)
                 held_beat: Optional[Dict[str, Any]] = None
+                seen_take: Optional[int] = None
                 continues: Optional[Dict[str, Any]] = None
                 if join.previous is not None and not join.new_place:
                     # A shot this run writes anew will be filmed anew as well.
@@ -1136,7 +1139,7 @@ class StoryboardRunner:
                     ):
                         async with sem:
                             unread = await self._try_reading(
-                                vlm, tree, panel, join, take
+                                vlm, tree, panel, join, take, judge=False
                             )
                         if unread is not None:
                             beats_warnings.append(
@@ -1147,6 +1150,8 @@ class StoryboardRunner:
                     opening = endings.opening_of(
                         tree, scene, panel, join, planned=rewritten
                     )
+                    if take is not None and opening is not None and opening.seen:
+                        seen_take = int(take["id"])
                     held_beat = dict((join.previous.get("beats") or [{}])[-1])
                     continues = {
                         "action": join.previous.get("action"),
@@ -1226,7 +1231,8 @@ class StoryboardRunner:
                     self.db.set_fingerprints,
                     {
                         panel["id"]: {
-                            "beats_input_hash": plan.beats_hash(tree, scene, panel)
+                            "beats_input_hash": plan.beats_hash(tree, scene, panel),
+                            "beats_take": seen_take,
                         }
                     },
                 )
@@ -2693,8 +2699,16 @@ class StoryboardRunner:
             idx = panel_index[pid]
             prev_panel = flat_panels[idx - 1][1] if idx else None
             ready = joins.chosen_take(prev_panel) if prev_panel else None
-            if prev_panel and ready and self._must_look(tree, scene, panel, ready):
-                # Looking at a take needs the GPU for a while: not in a request.
+            if (
+                prev_panel
+                and ready
+                and (
+                    self._must_look(tree, scene, panel, ready)
+                    or self._must_rebeat(tree, scene, panel)
+                )
+            ):
+                # Looking at a take and writing from it needs the GPU for a while:
+                # not in a request.
                 ids = [p["id"] for _, p in members]
                 waiting.extend(ids)
                 self._start_chain(
@@ -3105,6 +3119,136 @@ class StoryboardRunner:
             and endings.needs_reading(tree, panel, take)
         )
 
+    def _must_rebeat(
+        self, tree: Dict[str, Any], scene: Dict[str, Any], panel: Dict[str, Any]
+    ) -> bool:
+        return self.get_vlm() is not None and plan.rebeat_due(tree, scene, panel)
+
+    async def _make_room(self, chain: _VideoChain) -> bool:
+        """Whether the model may have the GPU now; the caller holds _synth_lock,
+        so no render of this runner is submitted meanwhile."""
+        if chain.cancelled:
+            raise RunCancelled()
+        if await asyncio.to_thread(
+            self.db.list_generation_jobs, states=["queued", "running"], limit=1
+        ):
+            return False
+        if self.unload_vlm_during_generation:
+            # The video model fills the GPU: it makes room and comes back with
+            # the next render.
+            await self.comfy.free_memory()
+        return True
+
+    async def _rebeat_from_take(
+        self, chain: _VideoChain, panel_id: int, take_id: int
+    ) -> Tuple[Optional[str], bool]:
+        """Write a continued shot's beats and lines again from how the take it
+        starts from really ends. Returns a warning, if any, and whether the
+        ending is known. A shot whose beats cannot be written keeps the old ones;
+        one left without its lines stops the chain."""
+        while True:
+            while await asyncio.to_thread(
+                self.db.list_generation_jobs, states=["queued", "running"], limit=1
+            ):
+                if chain.cancelled:
+                    raise RunCancelled()
+                await asyncio.sleep(_IDLE_POLL_S)
+            run = self._begin_run(chain.storyboard_id, "compose")
+            run.careful = True
+            run.cancelled = chain.cancelled
+            chain.run = run
+            try:
+                async with self._run_guard(run):
+                    if await self._make_room(chain):
+                        return await self._write_from_take(
+                            chain, run, panel_id, take_id
+                        )
+            finally:
+                chain.run = None
+                self._end_run(run)
+
+    async def _write_from_take(
+        self, chain: _VideoChain, run: _Run, panel_id: int, take_id: int
+    ) -> Tuple[Optional[str], bool]:
+        storyboard_id = chain.storyboard_id
+        # The board may have changed while this waited.
+        tree, scene, panel = await self._chain_target(storyboard_id, panel_id)
+        join = joins.board_join(tree, scene, panel)
+        take = joins.chosen_take(join.previous) if join.previous else None
+        if (
+            take is None
+            or take["id"] != take_id
+            or not plan.rebeat_due(tree, scene, panel)
+        ):
+            return None, True
+        if endings.stored_reading(tree, take) is None:
+            unread = await self._try_reading(
+                self.get_vlm(), tree, panel, join, take, judge=False
+            )
+            if unread is not None:
+                return (
+                    "the end of the take before could not be looked at "
+                    f"({unread}), so the beats and the opening follow the plan",
+                    False,
+                )
+        if scene["id"] not in chain.versioned:
+            await asyncio.to_thread(self.db.save_plan_version, scene["id"], "rewrite")
+            chain.versioned.add(scene["id"])
+        stage = "beats"
+        try:
+            vlm, sem = await self._start_writer(run)
+            for stage in ("beats", "dialogue"):
+                made, warnings, extra = await self._run_stage(
+                    stage, vlm, sem, storyboard_id, None, [panel_id], False, run
+                )
+                self._emit(
+                    "storyboard",
+                    "story_stage_complete",
+                    {
+                        "storyboard_id": storyboard_id,
+                        "stage": stage,
+                        "warnings": warnings,
+                        **extra,
+                    },
+                )
+                if stage == "beats" and not made:
+                    break  # edited meanwhile: the user's beats stay
+        except BaseException as exc:
+            if stage == "dialogue":
+                # Beats without their lines: the next render writes both again.
+                await asyncio.shield(
+                    asyncio.to_thread(
+                        self.db.set_fingerprints, {panel_id: {"beats_take": None}}
+                    )
+                )
+            if isinstance(exc, RunCancelled) or not isinstance(
+                exc, (VlmError, TimeoutError, RuntimeError, OSError, ValueError)
+            ):
+                raise
+            logger.warning(
+                "Could not write the %s of panel %s from the take before it: %s",
+                stage,
+                panel_id,
+                type(exc).__name__,
+            )
+            why = str(exc) or type(exc).__name__
+            if stage == "dialogue":
+                raise StoryboardError(
+                    f"the next shot's dialogue could not be written ({why})"
+                ) from exc
+            return (
+                "the beats could not be written again from the end of the take "
+                f"before ({why}), so they are the old ones",
+                True,
+            )
+        finally:
+            self._emit(
+                "storyboard",
+                "story_complete",
+                {"storyboard_id": storyboard_id, "counts": {}},
+            )
+        return None, True
+
     async def _look_at_ending(
         self,
         chain: _VideoChain,
@@ -3121,19 +3265,8 @@ class StoryboardRunner:
         if vlm is None or previous is None:
             return "no vision model is set up"
         while True:
-            if chain.cancelled:
-                raise RunCancelled()
-            # Under the lock no render of this runner is submitted, and no run
-            # of it uses the model.
             async with self._synth_lock:
-                busy = await asyncio.to_thread(
-                    self.db.list_generation_jobs, states=["queued", "running"], limit=1
-                )
-                if not busy:
-                    if self.unload_vlm_during_generation:
-                        # The video model fills the GPU: it makes room and comes
-                        # back with the next render.
-                        await self.comfy.free_memory()
+                if await self._make_room(chain):
                     return await self._try_reading(vlm, tree, panel, join, take)
             await asyncio.sleep(_IDLE_POLL_S)
 
@@ -3144,12 +3277,14 @@ class StoryboardRunner:
         panel: Dict[str, Any],
         join: joins.ShotJoin,
         take: Dict[str, Any],
+        judge: bool = True,
     ) -> Optional[str]:
         """Read the take's ending; the caller holds the model. Returns why it
-        did not work."""
+        did not work. ``judge``: compare the shot's first beat with it, which is
+        no use when the beats are about to be written anew."""
         try:
             await self._read_ending(
-                vlm, tree, panel, join.previous or {}, take, join.new_place
+                vlm, tree, panel, join.previous or {}, take, join.new_place, judge
             )
             return None
         except (VlmError, TimeoutError, RuntimeError, OSError, ValueError) as exc:
@@ -3168,7 +3303,10 @@ class StoryboardRunner:
         previous: Mapping[str, Any],
         take: Dict[str, Any],
         elsewhere: bool,
+        judge: bool = True,
     ) -> None:
+        # What a take shows does not change: beats and prompt follow one reading.
+        known = endings.stored_reading(tree, take)
         dropped = joins.DROP_FRAMES if joins.drops_tail(tree, take) else 0
         tmp_dir = Path(tempfile.mkdtemp(prefix="ms-ending-"))
         try:
@@ -3196,14 +3334,19 @@ class StoryboardRunner:
                 except endings.EndingError:
                     return check(await vlm.generate_text(**prompts, **looking))
 
-            moment = await _ask(
-                endings.validate_ending,
-                system_prompt=endings.CLIP_ENDING_SYSTEM,
-                user_prompt=endings.build_ending_user_prompt(previous, cast, seconds),
-                grammar=endings.ENDING_GRAMMAR,
-            )
+            if known is not None:
+                moment = str(known["moment"])
+            else:
+                moment = await _ask(
+                    endings.validate_ending,
+                    system_prompt=endings.CLIP_ENDING_SYSTEM,
+                    user_prompt=endings.build_ending_user_prompt(
+                        previous, cast, seconds
+                    ),
+                    grammar=endings.ENDING_GRAMMAR,
+                )
             answer: Dict[str, Optional[str]] = {"moment": moment}
-            if not elsewhere:
+            if judge and not elsewhere:
                 answer.update(
                     await _ask(
                         lambda raw: endings.validate_bridge(raw, panel),
@@ -3216,7 +3359,9 @@ class StoryboardRunner:
                 )
         finally:
             shutil.rmtree(tmp_dir, ignore_errors=True)
-        take["ending"] = endings.pack_reading(tree, panel, take, answer)
+        take["ending"] = endings.pack_reading(
+            tree, panel, take, answer, judged=judge or elsewhere
+        )
         await asyncio.to_thread(self.db.set_take_ending, take["id"], take["ending"])
 
     async def _chain_target(
@@ -3237,12 +3382,20 @@ class StoryboardRunner:
         have edited it while the previous clip rendered."""
         next_id = chain.waiting[0]
         tree, scene, panel = await self._chain_target(chain.storyboard_id, next_id)
+        warning: Optional[str] = None
+        readable, rewritten = True, False
+        if self._must_rebeat(tree, scene, panel):
+            warning, readable = await self._rebeat_from_take(chain, next_id, take_id)
+            rewritten = readable
+            tree, scene, panel = await self._chain_target(chain.storyboard_id, next_id)
         before = joins.board_join(tree, scene, panel).previous
         made = next(
             (v for v in (before or {}).get("videos") or [] if v["id"] == take_id), None
         )
         unread: Optional[str] = None
-        looked = made is not None and self._must_look(tree, scene, panel, made)
+        looked = (
+            readable and made is not None and self._must_look(tree, scene, panel, made)
+        )
         if made is not None and looked:
             unread = await self._look_at_ending(chain, tree, scene, panel, made)
             # The board may have changed meanwhile, and the take has its reading.
@@ -3252,21 +3405,25 @@ class StoryboardRunner:
         ):
             # ComfyUI was idle when the ending was read, so the model may write a
             # sound section too; otherwise none is loaded beside a render.
-            if looked or plan.kept_sound(scene, panel) is not None:
+            if looked or rewritten or plan.kept_sound(scene, panel) is not None:
                 await self.compile_video(
                     chain.storyboard_id, panel_ids=[next_id], reuse_sound=True
                 )
             tree, scene, panel = await self._chain_target(chain.storyboard_id, next_id)
+        notes = [warning] if warning is not None else []
         if unread is not None:
+            notes.append(
+                "the end of the take before could not be looked at "
+                f"({unread}), so the opening is written from the plan"
+            )
+        # A prompt that was not compiled again still carries them.
+        said = panel.get("video_prompt_warnings") or []
+        if any(note not in said for note in notes):
             await asyncio.to_thread(
                 self.db.update_panel,
                 next_id,
                 video_prompt_warnings=json.dumps(
-                    [
-                        *(panel.get("video_prompt_warnings") or []),
-                        "the end of the take before could not be looked at "
-                        f"({unread}), so the opening is written from the plan",
-                    ]
+                    [*said, *(note for note in notes if note not in said)]
                 ),
             )
         if chain.cancelled:
@@ -3566,6 +3723,8 @@ class StoryboardRunner:
         for chain in self._chains:
             if chain.storyboard_id == storyboard_id:
                 chain.cancelled = True
+                if chain.run is not None:
+                    chain.run.cancelled = True
         tree = await asyncio.to_thread(self.db.get_storyboard_tree, storyboard_id)
         if tree is None:
             raise StoryboardError(f"no storyboard with id {storyboard_id}")

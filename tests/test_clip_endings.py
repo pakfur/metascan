@@ -467,6 +467,249 @@ async def test_beats_of_a_scene_wait_for_the_scene_they_continue(
     await runner.aclose()
 
 
+# -- beats written from the take --------------------------------------------------
+
+
+@pytest.fixture
+async def writer(rig):  # noqa: F811
+    """The rig with a model that writes beats too: ``prompts`` is what it read."""
+    rig.prompts, rig.beats_error, rig.on_write = [], None, None
+    look = rig.vlm.generate_text
+
+    async def generate(**kw):
+        if kw.get("image_paths") or kw["system_prompt"] != story.STORY_BEATS_SYSTEM:
+            return await look(**kw)
+        rig.prompts.append(kw["user_prompt"])
+        rig.vlm.order.append("write")
+        if rig.on_write:
+            rig.on_write()
+        if rig.beats_error:
+            raise rig.beats_error
+        n = len(rig.prompts)
+        return json.dumps([_beat(f"new {n}", "MS", emotional_intent="", subjects=[])])
+
+    rig.vlm.generate_text = generate
+    rig.vlm.bridge = {"conflict": None, "missing_step": None, "instead": None}
+    return rig
+
+
+async def _story(rig, workflow, n=2):  # noqa: F811
+    sb, ids = await _shots(rig, workflow, n)
+    rig.db.update_storyboard(sb, outline=json.dumps({"logline": "l", "arc": []}))
+    return sb, ids
+
+
+async def _filmed(rig, index):
+    """The clip at ``index`` is done, and ComfyUI has nothing left to do."""
+    rig.finish(index)
+    rig.db.update_generation_job(index + 1, state="done")
+
+
+def _shot(rig, sb, i):
+    tree = plan.annotate_plan(joins.annotate_joins(rig.db.get_storyboard_tree(sb)))
+    return tree["scenes"][0]["panels"][i]
+
+
+def _actions(rig, pid):
+    return [b["action"] for b in rig.db.list_beats(pid)]
+
+
+async def test_a_render_writes_the_beats_from_the_take_first(
+    writer, workflow  # noqa: F811
+):
+    rig = writer
+    sb, (a, b, c) = await _story(rig, workflow, 3)
+    assert [_shot(rig, sb, i)["join"]["rebeat"] for i in range(3)] == [
+        None,
+        "plan",
+        "plan",
+    ]
+    await rig.runner.generate_video(sb)
+    rig.vlm.order.clear()
+    await _filmed(rig, 0)
+    await until(lambda: len(rig.comfy.submitted) == 2)
+    # One look, then the beats, then the submit without the model.
+    assert rig.vlm.order.index("free") < rig.vlm.order.index("read")
+    assert rig.vlm.order.index("read") < rig.vlm.order.index("write")
+    assert rig.vlm.order[-1] == "stop"
+    assert len(rig.vlm.reads) == 1 and SEEN in rig.prompts[0]
+    assert _actions(rig, a) == ["b0"] and _actions(rig, b) == ["new 1"]
+    prompt = rig.comfy.submitted[1][1].positive
+    assert "New 1" in prompt and SEEN in prompt and "B1" not in prompt
+    shot = _shot(rig, sb, 1)
+    assert shot["join"]["rebeat"] is None
+    assert not shot["beats_stale"] and not shot["prompt_stale"]
+    assert "beats_take" not in shot
+
+    await _filmed(rig, 1)
+    await until(lambda: len(rig.comfy.submitted) == 3)
+    assert _actions(rig, c) == ["new 2"]
+    await _filmed(rig, 2)
+    await until(lambda: not rig.runner.chains_running())
+    assert rig.runner.active_runs() == []
+
+    # The same take again: its beats fit it.
+    assert len((await rig.runner.generate_video(sb, panel_ids=[b]))["jobs"]) == 1
+    await _filmed(rig, 3)
+    # Another take of the first shot: they do not.
+    await rig.runner.generate_video(sb, panel_ids=[a])
+    await _filmed(rig, 4)
+    await until(lambda: len(rig.db.list_panel_videos(a)) == 2)
+    assert _shot(rig, sb, 1)["join"]["rebeat"] == "take"
+    result = await rig.runner.generate_video(sb, panel_ids=[b])
+    assert result["waiting"] == [b]
+    await until(lambda: len(rig.comfy.submitted) == 6)
+    assert _actions(rig, b) == ["new 3"]
+
+    # Undo brings the old beats back, and they are kept from then on.
+    scene = rig.db.get_storyboard_tree(sb)["scenes"][0]
+    rig.db.restore_plan_version(scene["plan_version"]["id"])
+    assert _actions(rig, b) == ["new 1"]
+    assert _shot(rig, sb, 1)["join"]["rebeat"] is None
+
+
+@pytest.mark.parametrize(
+    "keep",
+    [
+        lambda db, pid, beat: db.update_panel(pid, beats_source="user"),
+        lambda db, pid, beat: db.update_panel(pid, beats_take=plan.KEEP_BEATS),
+        lambda db, pid, beat: db.update_beat(beat, prompt_locked=1),
+        lambda db, pid, beat: db.update_beat(
+            beat, dialog=[{"text": "Hi.", "source": "user"}]
+        ),
+        lambda db, pid, beat: db.update_panel(
+            pid, video_prompt="mine", video_prompt_locked=1
+        ),
+    ],
+)
+async def test_what_the_user_wrote_is_not_replaced(
+    writer, workflow, keep  # noqa: F811
+):
+    rig = writer
+    sb, (a, b) = await _story(rig, workflow)
+    keep(rig.db, b, rig.db.list_beats(b)[0]["id"])
+    assert _shot(rig, sb, 1)["join"]["rebeat"] is None
+    await rig.runner.generate_video(sb, confirm=True)
+    await _filmed(rig, 0)
+    await until(lambda: len(rig.comfy.submitted) == 2)
+    assert rig.prompts == [] and _actions(rig, b) == ["b1"]
+
+
+async def test_beats_edited_while_the_model_writes_stay(writer, workflow):  # noqa: F811
+    rig = writer
+    sb, (a, b) = await _story(rig, workflow)
+    beat = rig.db.list_beats(b)[0]["id"]
+
+    def edit():
+        rig.db.update_beat(beat, action="my own")
+        rig.db.update_panel(b, beats_source="user")
+
+    rig.on_write = edit
+    await rig.runner.generate_video(sb)
+    await _filmed(rig, 0)
+    await until(lambda: len(rig.comfy.submitted) == 2)
+    assert _actions(rig, b) == ["my own"]
+    assert "My own" in rig.comfy.submitted[1][1].positive
+
+
+async def test_without_a_reading_the_beats_are_not_replaced(
+    writer, workflow  # noqa: F811
+):
+    rig = writer
+    sb, (a, b) = await _story(rig, workflow)
+    rig.vlm.error = VlmError("no eyes")
+    await rig.runner.generate_video(sb)
+    await _filmed(rig, 0)
+    await until(lambda: len(rig.comfy.submitted) == 2)
+    assert rig.prompts == [] and _actions(rig, b) == ["b1"]
+    assert len(rig.vlm.reads) == 1
+    warnings = rig.db.get_panel(b)["video_prompt_warnings"]
+    assert sum("no eyes" in w for w in warnings) == 1
+
+
+async def test_a_failed_rewrite_renders_the_old_beats(writer, workflow):  # noqa: F811
+    rig = writer
+    sb, (a, b) = await _story(rig, workflow)
+    rig.beats_error = VlmError("no words")
+    await rig.runner.generate_video(sb)
+    await _filmed(rig, 0)
+    await until(lambda: len(rig.comfy.submitted) == 2)
+    prompt = rig.comfy.submitted[1][1].positive
+    assert "B1" in prompt and SEEN in prompt
+    assert any("no words" in w for w in rig.db.get_panel(b)["video_prompt_warnings"])
+
+
+async def test_beats_without_their_lines_are_written_again(
+    writer, workflow, events, monkeypatch  # noqa: F811
+):
+    rig = writer
+    sb, (a, b) = await _story(rig, workflow)
+
+    async def broken(*args, **kw):
+        raise VlmError("lost for words")
+
+    monkeypatch.setattr(rig.runner, "_dialogue_stage", broken)
+    await rig.runner.generate_video(sb)
+    await _filmed(rig, 0)
+    await until(lambda: not rig.runner.chains_running())
+    assert len(rig.comfy.submitted) == 1
+    last = [d for _, e, d in events if e == "video_chain_progress"][-1]
+    assert "lost for words" in last["error"]
+    assert _shot(rig, sb, 1)["join"]["rebeat"] == "take"
+
+
+async def test_stopping_while_the_beats_are_written(writer, workflow):  # noqa: F811
+    rig = writer
+    sb, (a, b) = await _story(rig, workflow)
+    stops = []
+    rig.on_write = lambda: stops.append(asyncio.ensure_future(rig.runner.cancel(sb)))
+    await rig.runner.generate_video(sb)
+    await _filmed(rig, 0)
+    await until(lambda: stops and not rig.runner.chains_running())
+    assert len(rig.comfy.submitted) == 1 and rig.runner.active_runs() == []
+
+
+async def test_re_beat_without_a_take_still_owes_the_look(
+    writer, workflow  # noqa: F811
+):
+    """Written from the plan, the beats are written again once there is a take;
+    written from the take, they are not."""
+    rig = writer
+    sb, (a, b) = await _story(rig, workflow)
+    await rig.runner.compose_story(sb, stages=("beats",), panel_ids=[b])
+    assert _shot(rig, sb, 1)["join"]["rebeat"] == "plan"
+    await rig.runner.generate_video(sb, panel_ids=[a])
+    await _filmed(rig, 0)
+    await until(lambda: len(rig.db.list_panel_videos(a)) == 1)
+    assert _shot(rig, sb, 1)["join"]["rebeat"] == "take"
+    await rig.runner.compose_story(sb, stages=("beats",), panel_ids=[b])
+    assert _shot(rig, sb, 1)["join"]["rebeat"] is None
+    assert len(rig.vlm.reads) == 1 and SEEN in rig.prompts[-1]
+
+
+def test_no_rewrite_where_the_clip_cuts_or_nothing_was_composed():
+    first = {"beats": [_beat()], "videos": [_take()]}
+    second = {"join_mode": "continue", "beats": [_beat()], "beats_take": 4}
+
+    def due(tree):
+        scene = tree["scenes"][-1]
+        return plan.rebeat_due(tree, scene, scene["panels"][-1])
+
+    composed = {"outline": "{}"}
+    assert due({**_board([(0, first), (1, second)]), **composed})
+    assert not due(
+        {**_board([(0, first), (1, {**second, "beats_take": 5})]), **composed}
+    )
+    assert not due(
+        {**_board([(0, first), (1, {**second, "join_mode": "cut"})]), **composed}
+    )
+    assert not due({**_board([(0, first), (1, second)], places=("A", "B")), **composed})
+    assert not due(_board([(0, first), (1, second)]))
+    from_template = {**_board([(0, first), (1, second)]), **composed}
+    from_template["scenes"][1]["template_id"] = "t"
+    assert not due(from_template)
+
+
 async def test_free_memory_waits_until_comfyui_let_go():
     from metascan.core.comfy_client import ComfyClient
 

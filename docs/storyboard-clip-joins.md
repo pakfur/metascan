@@ -23,11 +23,19 @@ Any other workflow works too if it has the three nodes titled `MS_CONTEXT_LATENT
 - **Re-beat shot**: write the beats again as a continuation. This is the smoothest result.
 - **Match framing only**: keep your beats, and give the opening ones the previous shot's size, angle and lens.
 
-Neither runs by itself. A beat whose text names a framing ("close on her hands") is not reworded by **Match framing only**; edit it yourself.
+Neither runs when you tick the box: the shot has to see the end of the previous one first (next section). A beat whose text names a framing ("close on her hands") is not reworded by **Match framing only**; edit it yourself.
 
-**The real ending counts.** Before a continued shot renders, the vision model looks at the last two seconds of the take it continues from: where people are, how they stand, what they hold and what is still moving. The opening of the video prompt is written from that, because a clip does not always end the way the script says.
+**The real ending counts.** Before a continued shot renders, the vision model looks at the last two seconds of the take it continues from: where people are, how they stand, what they hold and what is still moving. A clip does not always end the way the script says, so **Render video** then writes the shot's beats and dialogue again from what the take shows, unless they were already written from that take. The video prompt is compiled from the new beats. In a scene rendered in one go this happens shot by shot, each after the take before it.
 
-It then compares the first beat with that picture. If the plan was "she reads the note in her hand" but the take ends with her only touching it, the video prompt says "She picks up the note." before your text. What has already happened is left out instead of played twice. The shot header shows the line the prompt starts with. Your beats and a prompt you wrote yourself are not changed. If the take contradicts the next shot (someone or something it needs is not in the picture), the shot says so; it is still rendered, so check it, then render the earlier shot again, pick another take, or re-beat this one. **Re-beat shot** looks at the take as well, if there is one.
+- Until the previous shot has a take, beats can only follow the plan. The shot header says so.
+- Another take of the previous shot, or a click on ✓ on another one, means new beats at the next render.
+- These stay as they are: beats you edited or matched with **Match framing only**, beats with images or a prompt of their own, lines you wrote, scenes built from a template, storyboards without an outline, and any shot whose video prompt you wrote yourself.
+- ⋯ → **Undo the last rewrite** on the scene brings the beats back as they were before the render; they are then kept.
+- If the take cannot be looked at, or the new beats cannot be written, the old beats are rendered and a warning on the prompt says so. If only the dialogue cannot be written, the shot is not rendered; render it again.
+
+To approve every clip yourself, render the shots one at a time and click ✓ on the take you like before you render the next.
+
+When the beats stay as they are, Metascan still compares the first beat with that picture. If the plan was "she reads the note in her hand" but the take ends with her only touching it, the video prompt says "She picks up the note." before your text. What has already happened is left out instead of played twice. The shot header shows the line the prompt starts with. Your beats and a prompt you wrote yourself are not changed. If the take contradicts the next shot (someone or something it needs is not in the picture), the shot says so; it is still rendered, so check it, then render the earlier shot again, pick another take, or re-beat this one. **Re-beat shot** looks at the take as well, if there is one; without one it follows the plan.
 
 ComfyUI and the vision model take turns on the GPU for this, so every continued shot takes longer. A take is looked at once, and again when you change the first two beats of the shot that follows it. The look waits until no other ComfyUI job of Metascan is queued or running. Without a vision model, or if it fails, the opening comes from the shot's **Ends with** text, and a warning on the prompt says so when it failed.
 

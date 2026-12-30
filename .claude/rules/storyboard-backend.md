@@ -470,6 +470,16 @@ the root CLAUDE.md still applies.
   place of beat 1's action, in the prompt only, never in the beat. The beats stage
   reads an unread take too (it holds the model already), but plans from the plan
   when it rewrites the previous shot in the same run (`opening_of(planned=True)`).
+  *Beats from the take:* `panels.beats_take` is the take whose reading the beats
+  were written from (set by the beats stage only when it used one; NULL = the plan;
+  `plan.KEEP_BEATS` = 0 = the user keeps them: Match framing only, an undone
+  rewrite). When `plan.rebeat_due`, `_submit_next` runs beats and dialogue again
+  (`_rebeat_from_take`, a `careful` compose run under the run guard, ComfyUI idle)
+  before the bridge and the compile. Never re-beat on ticking Continue: there is
+  nothing to see yet. No reading, no re-beat. The scene is saved as a plan version
+  once per chain. If the lines fail after the beats were written, `beats_take` is
+  cleared and the chain stops, so no shot renders without its lines. A moment is
+  read once per take and reused; only the bridge is asked again (`judge`).
   A failed reading never blocks the render; it warns and the plan is used. The
   reading is excluded from the lint and stays out of the API tree and the logs.
 - **Unused MiniMax reference slots are removed from the graph**

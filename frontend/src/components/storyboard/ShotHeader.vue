@@ -242,6 +242,16 @@ const beatsNote = computed(() =>
     : 'These beats were written for an older version of the story.',
 )
 
+// A render writes these beats again; not repeated beside a notice that asks.
+const rebeatNote = computed(() => {
+  const before = props.number - 1
+  if (props.panel.join.rebeat === 'take')
+    return `Rendering first writes these beats again from how shot ${before}'s take really ends.`
+  if (props.panel.join.rebeat === 'plan')
+    return `Shot ${before} has no take yet, so these beats follow the plan. Once it has one, rendering this shot first writes them again from how that take really ends.`
+  return null
+})
+
 async function toggleContinue(): Promise<void> {
   const next = props.panel.join_mode === 'continue' ? 'cut' : 'continue'
   await store.patchPanelFields(props.panel.id, { join_mode: next })
@@ -364,6 +374,9 @@ async function renderVideo(): Promise<void> {
       <span class="sh-confirm-actions">
         <button type="button" class="sh-btn" @click="rebeat()">Re-beat shot</button>
       </span>
+    </p>
+    <p v-if="rebeatNote && !confirmPending && !store.story.running" class="sh-downstream">
+      {{ rebeatNote }} If you edit any of them, they all stay.
     </p>
     <p
       v-if="panel.join.first_action && !panel.join.conflict && !panel.video_prompt_locked"

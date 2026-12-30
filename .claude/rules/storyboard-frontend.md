@@ -74,4 +74,6 @@ the root CLAUDE.md still applies.
   shot before it** (`panel.join`: `new_framing`, `new_place`, `previous_framing`,
   `framing`, `conflict`): "Re-beat shot" (writes a continuation) or "Match framing
   only" (`store.matchFraming`). Another place or time cuts by design: no offer.
-  This notice replaces the `beats_stale` one while both apply.
+  This notice replaces the `beats_stale` one while both apply. `join.rebeat`
+  (`take` / `plan`) says that a render writes the beats again first; the server
+  leaves `conflict` and `first_action` out then, since they judge the old beat.

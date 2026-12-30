@@ -45,6 +45,9 @@ export interface PanelJoin {
   conflict: string | null
   /** How the video prompt tells the first beat, to fit how that take ends. */
   first_action: string | null
+  /** A render writes the beats again first: from the previous shot's take, or
+   * ('plan') from the one it does not have yet. */
+  rebeat: 'take' | 'plan' | null
   max_s: number
   /** The compiled prompt was written for another join. */
   stale: boolean

@@ -2405,6 +2405,8 @@ class DatabaseManager:
             # after it have not followed yet (JSON; NULL = nothing to follow).
             # beats_source 'user': the beats were edited by hand. The *_hash
             # columns fingerprint what the beats and the prompt were made from.
+            # beats_take: the take of the shot before whose real ending the beats
+            # were written from (NULL = none, 0 = the user keeps these beats).
             for table, column, ddl in (
                 ("storyboards", "auto_rewrite", "INTEGER NOT NULL DEFAULT 1"),
                 ("scenes", "plan_locked", "INTEGER NOT NULL DEFAULT 0"),
@@ -2414,6 +2416,7 @@ class DatabaseManager:
                 ("panels", "rewrite_from", "TEXT"),
                 ("panels", "beats_source", "TEXT"),
                 ("panels", "beats_input_hash", "TEXT"),
+                ("panels", "beats_take", "INTEGER"),
                 ("panels", "video_input_hash", "TEXT"),
                 ("panels", "video_sound_hash", "TEXT"),
             ):
@@ -4369,6 +4372,7 @@ class DatabaseManager:
             "rewrite_from",
             "beats_source",
             "beats_input_hash",
+            "beats_take",
             "video_input_hash",
             "video_sound_hash",
         }
@@ -6135,8 +6139,8 @@ class DatabaseManager:
                 new_ids.append(int(cur.lastrowid))
             self._sync_panel_duration(conn, panel_id)
             conn.execute(
-                "UPDATE panels SET beats_source = 'llm', beats_input_hash = NULL "
-                "WHERE id = ?",
+                "UPDATE panels SET beats_source = 'llm', beats_input_hash = NULL, "
+                "beats_take = NULL WHERE id = ?",
                 (panel_id,),
             )
             conn.commit()
@@ -6144,13 +6148,16 @@ class DatabaseManager:
 
     # ---- Rewriting forward: fingerprints and versions ----------------------
 
-    def set_fingerprints(self, by_panel: Mapping[int, Mapping[str, str]]) -> None:
+    def set_fingerprints(
+        self, by_panel: Mapping[int, Mapping[str, Union[str, int, None]]]
+    ) -> None:
         """Store panel fingerprints. updated_at stays: nothing the user sees in
         an editor changed."""
         with self.lock, self._get_connection() as conn:
             for panel_id, values in by_panel.items():
                 unknown = set(values) - {
                     "beats_input_hash",
+                    "beats_take",
                     "video_input_hash",
                     "video_sound_hash",
                 }
@@ -6300,6 +6307,10 @@ class DatabaseManager:
                             f"VALUES ({', '.join('?' * len(values))})",
                             list(values.values()),
                         )
+                    # The user wants these beats: a render does not replace them.
+                    conn.execute(
+                        "UPDATE panels SET beats_take = 0 WHERE id = ?", (pid,)
+                    )
                 conn.execute(
                     "UPDATE panels SET "
                     + ", ".join(f"{k} = ?" for k in self._VERSION_PANEL)

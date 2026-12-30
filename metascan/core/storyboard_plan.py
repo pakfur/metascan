@@ -36,6 +36,9 @@ SCENE_PLAN_FIELDS: Tuple[str, ...] = (
 
 # Fingerprint of beats or a prompt known to be too old: matches nothing.
 OUTDATED = "outdated"
+# ``panels.beats_take`` of beats the user chose to keep, whatever the shot before
+# them shows. Else it is the take they were written from.
+KEEP_BEATS = 0
 
 _BEAT_PROMPT_FIELDS = (
     "action",
@@ -322,10 +325,33 @@ def beats_kept(panel: Mapping[str, Any]) -> Optional[str]:
     return None
 
 
+def rebeat_due(
+    tree: Mapping[str, Any], scene: Mapping[str, Any], panel: Mapping[str, Any]
+) -> bool:
+    """True when a render writes the shot's beats again first: it carries on from
+    the shot before, and its beats were not written from how the take it starts
+    from really ends. Without a take yet, there will be one by then."""
+    join = joins.board_join(tree, scene, panel)
+    if (
+        join.previous is None
+        or join.new_place
+        or not panel.get("beats")
+        or not tree.get("outline")
+        or scene.get("template_id")
+        or panel.get("video_prompt_locked")
+        or panel.get("beats_take") == KEEP_BEATS
+        or beats_kept(panel) is not None
+    ):
+        return False
+    take = joins.chosen_take(join.previous)
+    return take is None or panel.get("beats_take") != take["id"]
+
+
 # Stored for this module only; clients get the flags of ``annotate_plan``.
 INTERNAL_FIELDS: Tuple[str, ...] = (
     "rewrite_from",
     "beats_input_hash",
+    "beats_take",
     "video_input_hash",
     "video_sound_hash",
 )
@@ -345,13 +371,14 @@ def _annotate_opening(
     tree: Mapping[str, Any], scene: Mapping[str, Any], panel: Dict[str, Any]
 ) -> None:
     """Add to ``panel["join"]`` what the shot header says about a continued shot:
-    the two framings, and why the take cannot lead into this shot."""
+    the two framings, whether a render writes its beats again, and else why the
+    take cannot lead into this shot."""
     shown = panel.get("join")
     if shown is None:
         return
     join = joins.board_join(tree, scene, panel)
     shown["previous_framing"] = shown["framing"] = None
-    shown["conflict"] = shown["first_action"] = None
+    shown["conflict"] = shown["first_action"] = shown["rebeat"] = None
     if join.previous is None:
         return
     opening = endings.opening_of(tree, scene, panel, join)
@@ -360,6 +387,9 @@ def _annotate_opening(
     )
     shown["previous_framing"] = h3.framing_phrase(last) or None
     shown["framing"] = h3.framing_phrase(first) or None
+    if rebeat_due(tree, scene, panel):
+        shown["rebeat"] = "take" if joins.chosen_take(join.previous) else "plan"
+        return  # what was said about the old first beat is moot
     shown["conflict"] = opening.conflict if opening else None
     shown["first_action"] = opening.first_action if opening else None
 
