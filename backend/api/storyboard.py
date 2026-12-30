@@ -1229,6 +1229,28 @@ async def patch_panel(panel_id: int, body: PanelPatch) -> Dict[str, Any]:
     return {k: v for k, v in row.items() if k not in plan.INTERNAL_FIELDS}
 
 
+@router.post("/panels/{panel_id}/match-framing")
+async def match_framing(panel_id: int) -> Dict[str, int]:
+    """Give a continued shot's opening beats the framing the shot before it ends
+    on, and keep the rest of its beats: they count as written for this join."""
+    svc = _service()
+    if not await svc.panel_exists(panel_id):
+        raise HTTPException(status_code=404, detail=f"No panel {panel_id}")
+    storyboard_id = await svc.before_edit("panels", panel_id)
+    changed = (
+        await svc.match_framing(storyboard_id, panel_id)
+        if storyboard_id is not None
+        else None
+    )
+    if changed is None:
+        raise HTTPException(
+            status_code=400,
+            detail="this shot does not continue from another one in the same place",
+        )
+    _edited(storyboard_id)
+    return {"beats": changed}
+
+
 @router.delete("/panels/{panel_id}")
 async def delete_panel(panel_id: int, purge_images: bool = False) -> Dict[str, str]:
     storyboard_id = await _service().before_edit("panels", panel_id)

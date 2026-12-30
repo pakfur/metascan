@@ -54,6 +54,9 @@ the root CLAUDE.md still applies.
   sends a default `target_model` because the column is NOT NULL, and the
   `DeleteImagesDialog.vue` purge/keep flows are kept because legacy
   boards still hold generated images the delete cascades must handle.
+- **Shots are numbered through the whole board** (`store.shotNumbers`, on the server
+  `clip_joins.shot_numbers`), never per scene, and a user never sees a panel id. The
+  numbers in the writer's prompts stay per scene: that is all the model sees.
 - **What an edit leaves out of date comes from the server, never from the editor.**
   `GET /api/storyboard/{id}` flags it (`beats_stale`, `prompt_stale`, `rewrite_due`,
   `videos[].stale`; `core/storyboard_plan.py`), but PATCH answers do not, so every
@@ -67,3 +70,8 @@ the root CLAUDE.md still applies.
   scene's `plan_version` from the last tree. `generateVideo` asks on a 409
   `confirm_required` and sends `confirm: true`. Premise / story-scale edits do NOT
   prompt: rebuilding the outline is whole-board destructive and lives in Compose.
+- **`ShotHeader.vue` offers, never acts, when a continued shot does not match the
+  shot before it** (`panel.join`: `new_framing`, `new_place`, `previous_framing`,
+  `framing`, `conflict`): "Re-beat shot" (writes a continuation) or "Match framing
+  only" (`store.matchFraming`). Another place or time cuts by design: no offer.
+  This notice replaces the `beats_stale` one while both apply.

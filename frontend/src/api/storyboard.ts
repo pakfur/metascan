@@ -317,6 +317,10 @@ export function patchPanel(
   return patch<PanelWithoutBeats>(`/storyboard/panels/${panelId}`, body)
 }
 
+export function matchFraming(panelId: number): Promise<{ beats: number }> {
+  return post<{ beats: number }>(`/storyboard/panels/${panelId}/match-framing`, {})
+}
+
 export function deletePanel(
   panelId: number,
   purgeImages = false,

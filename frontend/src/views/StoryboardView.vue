@@ -236,7 +236,7 @@ const notFound = computed(() => {
 async function onGenerateVideo(): Promise<void> {
   const res = await store.generateVideo()
   if (res && res.skipped.length > 0) {
-    store.error = res.skipped.map((s) => `panel ${s.panel_id}: ${s.error}`).join('\n')
+    store.error = store.skippedText(res.skipped)
   }
 }
 

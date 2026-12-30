@@ -1088,3 +1088,37 @@ async def test_cancel_cancels_active_jobs(
     n = await runner.cancel(board.sb_id)
 
     assert n == 2 and sorted(comfy.cancelled) == sorted([j1, j2])
+
+
+async def test_ref_still_opens_the_stored_wsl_path_as_a_windows_path(
+    db, comfy, events, tmp_path, monkeypatch
+):
+    workflow = t2i_workflow()
+    workflow["ref"] = _node("LoadImage", "MS_REF_IMAGE", {"image": ""})
+    ref_preset = db.create_workflow_preset(
+        "ref", "ref", json.dumps(workflow), resolve_bindings(workflow, "ref").to_json()
+    )
+    sb_id = db.create_storyboard(
+        name="Ref",
+        target_model="sd",
+        architecture="t2i",
+        preset_id=ref_preset,
+        base_seed=1,
+        batch_size=1,
+    )
+    db.save_media(_media("/mnt/d/lib/nora.jpg"))
+    subject_id = db.create_subject(
+        sb_id, name="Nora", description="", reference_path="/mnt/d/lib/nora.jpg"
+    )
+    scene_id = db.create_scene(sb_id, name="Room", sort_order=0)
+    panel_id = db.create_panel(scene_id, action="", sort_order=0)
+    beat_id = db.create_beat(
+        panel_id, action="", sort_order=0, subject_ids=[subject_id]
+    )
+    db.update_beat(beat_id, prompt="a woman in a room")
+    monkeypatch.setattr("metascan.utils.path_utils.is_windows", lambda: True)
+
+    runner = make_runner(db, comfy, None, events, tmp_path)
+    await runner.generate(sb_id)
+
+    assert [str(p) for p in comfy.uploaded] == ["D:\\lib\\nora.jpg"]

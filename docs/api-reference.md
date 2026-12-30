@@ -569,7 +569,8 @@ false}`. Submits `ref2v`
 stays per shot, unlike stills. Synchronous (not 202 fire-and-forget).
 Returns `{jobs: [job_id, ...], skipped: [{panel_id, error}, ...], waiting:
 [panel_id, ...]}`. `waiting` holds the shots that continue from another shot
-of the same request: each is submitted once the clip before it is in, and
+of the same request, and those whose earlier take was not looked at yet (its
+last moment goes into the prompt first): each is submitted once that is done, and
 `video_chain_progress` (`{storyboard_id, waiting, error}`, channel
 `storyboard`) reports every step. A clip that fails stops only the shots that
 continue from it. A compiled prompt that no longer matches its shot is compiled
@@ -630,10 +631,14 @@ Returns `{cancelled: n}`. 404 if the storyboard doesn't exist.
   video preset's `MS_LORA_STACK` node; never `null` — clear with `[]`),
   the `video_*`
   fields (`video_prompt`, `video_prompt_locked`, `video_anchor`),
-  `join_mode` (`cut` or `continue`) and `selected_video_id` (one of the
+  `join_mode` (`cut` or `continue`: from the shot before it, in the previous
+  scene for a scene's first shot) and `selected_video_id` (one of the
   shot's takes; `null` = the newest). `GET /api/storyboard/{id}` adds
-  `join` to each shot (`{continues, new_framing, max_s, stale,
-  chosen_video_id}`) and `video_waiting` to the storyboard, whose
+  `join` to each shot (`{continues, new_framing` (it cuts to another framing
+  or place)`, new_place, previous_framing, framing, max_s, stale,
+  chosen_video_id, conflict` (why the shot cannot start from how the take before
+  it really ends, or null)`, first_action` (how the video prompt tells the first
+  beat to fit that ending, or null when it is told as written)`}`) and `video_waiting` to the storyboard, whose
   `geiru_drop` and `auto_rewrite` (booleans, default true) are set with
   `PATCH`. Each shot also has `beats_stale`, `prompt_stale` and `rewrite_due`,
   each take `stale`, and each scene `rewrite_due` and `plan_version` (`{id,
@@ -647,6 +652,10 @@ Returns `{cancelled: n}`. 404 if the storyboard doesn't exist.
   video-prompt block instead. Since the shot/beat reorg, panels carry
   **no** framing/subject/still-prompt/keeper fields — those all moved to
   beats.
+- `POST /api/storyboard/panels/{id}/match-framing` — gives a continued shot's
+  opening beats the shot size, angle and lens the shot before it ends on.
+  Returns `{beats: n}` (how many changed). 400 when the shot does not continue
+  from one in the same place, 404 for an unknown shot.
 - `POST /api/storyboard/panels/{id}/beats` · `PATCH
   /api/storyboard/beats/{id}` · `DELETE /api/storyboard/beats/{id}` —
   beat CRUD: `action`, `duration_s`, `sort_order`, `shot_size`, `angle`,

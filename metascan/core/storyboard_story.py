@@ -474,6 +474,44 @@ def closing_state(panel: Mapping[str, Any]) -> Optional[str]:
     return str(beats[-1]["action"]) if beats else None
 
 
+# The beat fields a clip that continues shares with the end of the one before.
+_HELD_FIELDS = ("shot_size", "angle", "lens")
+
+
+def _continues_block(continues: Mapping[str, Any]) -> str:
+    beat = continues.get("beat") or {}
+    framing = ", ".join(f"{k} {beat[k]}" for k in _HELD_FIELDS if beat.get(k))
+    camera = ", ".join(
+        str(beat[k])
+        for k in ("camera_motion", "camera_amplitude", "camera_speed")
+        if beat.get(k)
+    )
+    source = "as the finished clip shows it" if continues.get("seen") else "as planned"
+    return (
+        "This shot CONTINUES the previous clip: the same camera is still running "
+        "and nothing cuts.\n"
+        f"What already happened there: {continues.get('action') or 'not written'}\n"
+        f"Its last beat: {beat.get('action') or 'not written'}\n"
+        f"Its last moment, {source}: {continues.get('moment') or 'not written'}\n"
+        f"Its framing: {framing or 'not set'}\n"
+        f"Its camera: {camera or 'static'}\n"
+        "Beat 1 starts inside that last moment"
+        + (f", with is_cut false and {framing}" if framing else ", with is_cut false")
+        + ".\n"
+    )
+
+
+def hold_framing(
+    beats: List[Dict[str, Any]], last_beat: Optional[Mapping[str, Any]]
+) -> List[Dict[str, Any]]:
+    """Give the first beat of a clip that continues the framing its first frames
+    really have, whatever the model answered."""
+    if beats and last_beat is not None:
+        held = {k: last_beat[k] for k in _HELD_FIELDS if last_beat.get(k)}
+        beats[0] = {**beats[0], **held, "is_cut": 0}
+    return beats
+
+
 def build_beats_user_prompt(
     outline: Mapping[str, Any],
     scene: Mapping[str, Any],
@@ -484,9 +522,12 @@ def build_beats_user_prompt(
     prev_framing: Optional[str],
     premise: str = "",
     prev_end_state: Optional[str] = None,
+    continues: Optional[Mapping[str, Any]] = None,
 ) -> str:
     """``prev_end_state`` is the state people are in when this shot starts;
-    for a scene's first shot it comes from the scene before."""
+    for a scene's first shot it comes from the scene before. ``continues``
+    (``action``, ``moment``, ``seen``, ``beat``) replaces all of it for a clip
+    that carries on from the previous one without a cut."""
     duration = float(panel.get("duration_s") or 12.0)
     turn_line = (
         "This shot is the story's TURN: reserve its tightest framing for "
@@ -494,7 +535,9 @@ def build_beats_user_prompt(
         if panel.get("is_turn")
         else ""
     )
-    if prev_panel_action:
+    if continues is not None:
+        prev_block = _continues_block(continues)
+    elif prev_panel_action:
         prev_block = f"Previous shot in this scene: {prev_panel_action}\n"
         if prev_end_state:
             prev_block += f"It left people like this: {prev_end_state}\n"
@@ -1036,9 +1079,26 @@ def lint_beats(
     is_scene_opener: bool,
     prev_shot_sizes: Sequence[Optional[str]] = (),
     prev_actions: Sequence[str] = (),
+    continues_from: Optional[Mapping[str, Any]] = None,
 ) -> List[str]:
-    """``prev_actions``: the beats of the scene's earlier shots."""
+    """``prev_actions``: the beats of the scene's earlier shots.
+    ``continues_from``: the last beat of the clip this one carries on from
+    without a cut. Its framing is held, so the rules that want another one do
+    not count the join."""
     out: List[str] = _lint_repeats("beat", beats, prev_actions)
+    if continues_from is not None:
+        prev_shot_sizes, is_scene_opener = (), False
+        if beats:
+            wrong = [
+                f"{k} {continues_from[k]}"
+                for k in _HELD_FIELDS
+                if continues_from.get(k) and beats[0].get(k) != continues_from[k]
+            ]
+            if wrong or beats[0].get("is_cut"):
+                out.append(
+                    "beat 1 carries on in the previous clip's framing: use is_cut "
+                    + ", ".join(["false", *wrong])
+                )
     sizes = list(prev_shot_sizes) + [b.get("shot_size") for b in beats]
     run = 1
     for i in range(1, len(sizes)):
@@ -1085,7 +1145,7 @@ def lint_beats(
                 f"beat {i} has an empty reveals — state what this beat "
                 "shows that the previous beat did not"
             )
-    if is_turn_panel and len(beats) > 1:
+    if is_turn_panel and len(beats) > 1 and continues_from is None:
         indexed = [
             (i, _TIGHTNESS[b["shot_size"]])
             for i, b in enumerate(beats)

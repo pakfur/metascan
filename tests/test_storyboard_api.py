@@ -1230,3 +1230,31 @@ def test_dialogue_fields_and_line_sources(client, storyboard_id, panel_id, beat_
     lines = r.json()["dialog"]
     assert [ln["source"] for ln in lines] == ["llm", "user"]
     assert lines[1]["language"] == "English"
+
+
+# ---- match framing ---------------------------------------------------------
+
+
+def test_match_framing_follows_the_shot_before(client, storyboard_id):
+    first = _make_panel(client, storyboard_id)
+    scene = client.db.get_panel(first)["scene_id"]
+    second = client.db.create_panel(scene, action="b", duration_s=4.0, sort_order=9)
+    client.db.create_beat(first, action="x", shot_size="CU", angle="low", sort_order=0)
+    beat = client.db.create_beat(
+        second, action="y", shot_size="WS", angle="eye", sort_order=0
+    )
+    url = f"/api/storyboard/panels/{second}/match-framing"
+    assert client.post(url).status_code == 400  # it still cuts
+    client.db.update_panel(second, join_mode="continue")
+    tree = client.get(f"/api/storyboard/{storyboard_id}").json()
+    join = tree["scenes"][0]["panels"][1]["join"]
+    assert join["new_framing"] and not join["new_place"]
+    assert join["previous_framing"] != join["framing"]
+
+    assert client.post(url).json() == {"beats": 1}
+    row = client.db.get_beat(beat)
+    assert (row["shot_size"], row["angle"], row["action"]) == ("CU", "low", "y")
+    tree = client.get(f"/api/storyboard/{storyboard_id}").json()
+    panel = tree["scenes"][0]["panels"][1]
+    assert not panel["join"]["new_framing"] and not panel["beats_stale"]
+    assert client.post(f"{url.replace(str(second), '99999')}").status_code == 404

@@ -189,3 +189,7 @@ the root CLAUDE.md still applies.
   has not landed yet (`_mark_running` takes it), and leaves a terminal job
   alone. `render_seconds` (I2V and T2I) reads it, so a clip's render time is
   its own.
+- **`ComfyClient.free_memory` empties ComfyUI's VRAM before another program uses
+  the GPU** (`POST /free`, then `/system_stats` until its torch memory is low or a
+  timeout passes). `/free` only takes effect between prompts, so call it with no job
+  queued or running. Best effort: it never raises for an unreachable server.

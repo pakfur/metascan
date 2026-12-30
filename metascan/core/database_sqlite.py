@@ -2460,6 +2460,21 @@ class DatabaseManager:
                 "ALTER TABLE panel_videos ADD COLUMN geiru_drop "
                 "INTEGER NOT NULL DEFAULT 0",
             )
+            # Extra frames at the take's end for the next clip to make again;
+            # NULL on a take from before this was recorded (clip_joins.has_tail).
+            _idempotent_add_column(
+                conn,
+                "panel_videos",
+                "tail_frames",
+                "ALTER TABLE panel_videos ADD COLUMN tail_frames INTEGER",
+            )
+            # What the take's last moment shows (JSON, clip_endings).
+            _idempotent_add_column(
+                conn,
+                "panel_videos",
+                "ending",
+                "ALTER TABLE panel_videos ADD COLUMN ending TEXT",
+            )
             # When the panel's video_prompt was last compiled (UTC, SQLite
             # datetime('now') shape). The frontend flags "beats changed
             # since compile" when any beat's updated_at is newer.
@@ -6691,14 +6706,15 @@ class DatabaseManager:
         latent_path: Optional[str] = None,
         continued_from_video_id: Optional[int] = None,
         geiru_drop: bool = False,
+        tail_frames: Optional[int] = None,
     ) -> int:
         posix_path = to_posix_path(file_path)
         with self.lock, self._get_connection() as conn:
             cur = conn.execute(
                 "INSERT INTO panel_videos (panel_id, file_path, seed, "
                 "variant_index, prompt_used, preset_id, comfy_prompt_id, "
-                "latent_path, continued_from_video_id, geiru_drop) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "latent_path, continued_from_video_id, geiru_drop, tail_frames) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     panel_id,
                     posix_path,
@@ -6710,10 +6726,18 @@ class DatabaseManager:
                     latent_path,
                     continued_from_video_id,
                     int(geiru_drop),
+                    tail_frames,
                 ),
             )
             conn.commit()
             return int(cur.lastrowid)
+
+    def set_take_ending(self, video_id: int, ending: str) -> None:
+        with self.lock, self._get_connection() as conn:
+            conn.execute(
+                "UPDATE panel_videos SET ending = ? WHERE id = ?", (ending, video_id)
+            )
+            conn.commit()
 
     def list_panel_videos(self, panel_id: int) -> List[Dict[str, Any]]:
         with self.lock, self._get_connection() as conn:

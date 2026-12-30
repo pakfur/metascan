@@ -381,7 +381,7 @@ class StoryRewriter:
         now_scene = next(
             (s for s in (now or {}).get("scenes") or [] if s["id"] == scene_id), None
         )
-        if now_scene is None:
+        if now is None or now_scene is None:
             return []
         open_ids = {panels[n - 1]["id"] for n in numbers}
         after_ids = {p["id"] for p in panels[start:]}
@@ -392,7 +392,7 @@ class StoryRewriter:
             if not panel["beats"]:
                 continue
             changed = pid in written or (pid in open_ids and scene_edited)
-            stale = plan.beats_stale(now_scene, panel)
+            stale = plan.beats_stale(now, now_scene, panel)
             # A locked shot keeps its text, but its beats start from the end of
             # the shot before. Beats of a filmed shot stay as they were filmed.
             held = (
@@ -411,7 +411,7 @@ class StoryRewriter:
                     result["kept"].append({"panel_id": pid, "reason": reason})
             elif pid in open_ids and stale:
                 still_good[pid] = {
-                    "beats_input_hash": plan.beats_hash(now_scene, panel)
+                    "beats_input_hash": plan.beats_hash(now, now_scene, panel)
                 }
         marks = {
             **still_good,

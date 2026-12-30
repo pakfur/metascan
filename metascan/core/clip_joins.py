@@ -30,6 +30,9 @@ MAX_FRAMES = 362
 # moment to cut.
 OPENING_FRAMES = 30
 
+# How a compiled prompt describes the extra frames at a clip's end.
+TAIL_PHRASE = "to the end, the same movement carries on and nobody speaks."
+
 JOIN_CUT = "cut"
 JOIN_CONTINUE = "continue"
 JOIN_MODES: Tuple[str, ...] = (JOIN_CUT, JOIN_CONTINUE)
@@ -119,20 +122,27 @@ class ShotJoin:
 
     previous: Optional[Mapping[str, Any]]  # the shot it continues from
     timing: ClipTiming
+    new_place: bool = False  # it continues, but plays somewhere else
 
 
 def shot_join(
-    panels: Sequence[Mapping[str, Any]], index: int, geiru_drop: bool
+    panels: Sequence[Mapping[str, Any]],
+    index: int,
+    geiru_drop: bool,
+    new_place: bool = False,
 ) -> ShotJoin:
-    """The join of ``panels[index]``, given its scene's shots in order. The
-    first shot of a scene always starts with a cut."""
+    """The join of ``panels[index]``, given the storyboard's shots in order. The
+    first one always starts with a cut. ``new_place``: it plays somewhere else
+    than the shot before it, so a clip that continues has to cut."""
     panel = panels[index]
     previous: Optional[Mapping[str, Any]] = None
     held = opening = dropped = 0
     if index > 0 and panel.get("join_mode") == JOIN_CONTINUE:
         previous = panels[index - 1]
         held = HELD_FRAMES
-        if opens_on_new_framing(previous.get("beats") or [], panel.get("beats") or []):
+        if new_place or opens_on_new_framing(
+            previous.get("beats") or [], panel.get("beats") or []
+        ):
             opening = OPENING_FRAMES
     if (
         geiru_drop
@@ -145,7 +155,53 @@ def shot_join(
         or sum(float(b.get("duration_s") or 0) for b in panel.get("beats") or [])
         or 12.0
     )
-    return ShotJoin(previous, clip_timing(wanted, held, opening, dropped))
+    timing = clip_timing(wanted, held, opening, dropped)
+    return ShotJoin(previous, timing, new_place and previous is not None)
+
+
+def _words(value: Any) -> str:
+    return " ".join(str(value or "").split()).casefold()
+
+
+def _plays_elsewhere(before: Mapping[str, Any], scene: Mapping[str, Any]) -> bool:
+    """True when two scenes differ in place or time of day. The setting is
+    prose, worded anew for each scene, so it only counts without a location."""
+    key = "location" if before.get("location") and scene.get("location") else "setting"
+    return any(
+        bool(_words(before.get(k)) and _words(scene.get(k)))
+        and _words(before.get(k)) != _words(scene.get(k))
+        for k in (key, "time_of_day")
+    )
+
+
+def board_join(
+    tree: Mapping[str, Any], scene: Mapping[str, Any], panel: Mapping[str, Any]
+) -> ShotJoin:
+    """The join of one shot of ``scene``. The shot before the first shot of a
+    scene is the last one of the scenes before it."""
+    # ``scene`` may be newer than the tree it came from.
+    scenes = [
+        scene if s.get("id") == scene.get("id") else s for s in tree.get("scenes") or []
+    ]
+    if not any(s is scene for s in scenes):
+        scenes = [scene]
+    placed = [(s, p) for s in scenes for p in s.get("panels") or []]
+    index = next((i for i, (_, p) in enumerate(placed) if p["id"] == panel["id"]), None)
+    if index is None:
+        placed, index = [(scene, panel)], 0
+    before = placed[index - 1][0] if index else scene
+    return shot_join(
+        [p for _, p in placed],
+        index,
+        bool(tree.get("geiru_drop", 1)),
+        before is not scene and _plays_elsewhere(before, scene),
+    )
+
+
+def shot_numbers(tree: Mapping[str, Any]) -> Dict[int, int]:
+    """Each shot's number as the user sees it: counted through all scenes."""
+    ids = [p["id"] for s in tree.get("scenes") or [] for p in s.get("panels") or []]
+    return {pid: n for n, pid in enumerate(ids, 1)}
 
 
 def join_stale(panel: Mapping[str, Any], join: ShotJoin) -> bool:
@@ -168,18 +224,54 @@ def chosen_take(panel: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
     return max(videos, key=lambda v: int(v["id"]))
 
 
+def has_tail(take: Mapping[str, Any]) -> bool:
+    """True when a take ends with the extra frames that Geiru drop makes again.
+
+    One rendered before the next shot was set to continue ends on the shot's own
+    last frame. Dropping frames from it would cut into its last beat, and the
+    next clip would start in the beat before when that one is short."""
+    tail = take.get("tail_frames")
+    if tail is None:  # a take from before this was recorded
+        return TAIL_PHRASE in (take.get("prompt_used") or "")
+    return int(tail) > 0
+
+
+def drops_tail(tree: Mapping[str, Any], take: Mapping[str, Any]) -> bool:
+    """True when a clip continuing from ``take`` makes its extra frames again."""
+    return bool(tree.get("geiru_drop", 1)) and has_tail(take)
+
+
+def match_framing(
+    prev_beats: Sequence[Mapping[str, Any]], beats: Sequence[Mapping[str, Any]]
+) -> List[Dict[str, Any]]:
+    """What to change in each of ``beats`` so that the shot opens on the framing
+    the previous one ended on. Beats that share the first one's framing follow
+    it, up to the first cut or change of framing."""
+    changes: List[Dict[str, Any]] = [{} for _ in beats]
+    if not prev_beats or not beats:
+        return changes
+    target = {k: prev_beats[-1][k] for k in _FRAMING_KEYS if prev_beats[-1].get(k)}
+    first = _framing(beats[0])
+    for i, beat in enumerate(beats):
+        if i and (beat.get("is_cut") or _framing(beat) != first):
+            break
+        changes[i] = {k: v for k, v in target.items() if beat.get(k) != v}
+    if beats[0].get("is_cut"):
+        changes[0]["is_cut"] = 0
+    return changes
+
+
 def annotate_joins(tree: Dict[str, Any]) -> Dict[str, Any]:
     """Attach ``panel["join"]`` (what the shot header shows) to each shot."""
-    drop = bool(tree.get("geiru_drop", 1))
     for scene in tree.get("scenes") or []:
-        panels = scene.get("panels") or []
-        for i, panel in enumerate(panels):
-            join = shot_join(panels, i, drop)
+        for panel in scene.get("panels") or []:
+            join = board_join(tree, scene, panel)
             t = join.timing
             take = chosen_take(panel)
             panel["join"] = {
                 "continues": join.previous is not None,
                 "new_framing": t.opening > 0,
+                "new_place": join.new_place,
                 "max_s": round(max_shot_s(t.held, t.opening, t.dropped), 2),
                 "stale": join_stale(panel, join),
                 "chosen_video_id": take["id"] if take else None,
@@ -197,16 +289,22 @@ class JoinPart:
 
 
 def plan_scene_join(
-    panels: Sequence[Mapping[str, Any]],
+    tree: Mapping[str, Any], scene_id: int
 ) -> Tuple[List[JoinPart], List[str]]:
-    """The chosen takes in order, and what the user should know about them.
+    """The scene's chosen takes in order, and what the user should know about
+    them.
 
     Frames are cut from a take only when the chosen take after it was really
-    made from it with Geiru drop, whatever the shots' settings say now."""
+    made from it with Geiru drop, whatever the shots' settings say now. That
+    counts for the scene's last take too, so that the joined files of two
+    scenes follow one another."""
     parts: List[JoinPart] = []
     warnings: List[str] = []
-    takes = [chosen_take(p) for p in panels]
+    placed = [(s["id"], p) for s in tree["scenes"] for p in s["panels"]]
+    takes = [chosen_take(p) for _, p in placed]
     for i, take in enumerate(takes):
+        if placed[i][0] != scene_id:
+            continue
         if take is None:
             warnings.append(f"Shot {i + 1} has no take and was left out.")
             continue
@@ -228,5 +326,7 @@ def plan_scene_join(
             and after.get("geiru_drop")
             else 0
         )
-        parts.append(JoinPart(take["file_path"], drop, continues))
+        # The take before a scene's first one is not in this file.
+        opens = i == 0 or placed[i - 1][0] != scene_id
+        parts.append(JoinPart(take["file_path"], drop, continues and not opens))
     return parts, warnings

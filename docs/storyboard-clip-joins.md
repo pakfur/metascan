@@ -13,20 +13,37 @@ Any other workflow works too if it has the three nodes titled `MS_CONTEXT_LATENT
 
 ## Use it
 
-1. Open the later shot and tick **Continue from shot N**. The first shot of a scene cannot continue.
+1. Open the later shot and tick **Continue from the end of shot N**. The clip picks up from the last frames of that shot, so from its last beat. Shots are numbered through the whole storyboard, so the first shot of a scene continues from the last shot of the scene before it. Only shot 1 cannot continue.
 2. Both prompts are then **out of date** (a chip says so). They are compiled again by themselves, a few seconds later or at the latest when you render. A prompt you wrote yourself is not replaced: Metascan asks before rendering it.
 3. Render the scene (⋯ → **Render scene video**). A shot that continues waits until the one before it is done. If a clip fails, only the shots that continue from it stop; rendering the next one goes on from there.
 4. ⋯ → **Join takes into one video** builds the scene from the chosen takes and puts it in the storyboard's folder.
+
+**How the shot is written.** A shot that continues is written as a continuation. The beat writer is told where the previous shot left everyone, how it is framed and what its camera does. The first beat starts inside that moment, in the same framing and without a cut, and goes on with whatever was moving. When you tick the box on a shot that already has beats, Metascan offers:
+
+- **Re-beat shot**: write the beats again as a continuation. This is the smoothest result.
+- **Match framing only**: keep your beats, and give the opening ones the previous shot's size, angle and lens.
+
+Neither runs by itself. A beat whose text names a framing ("close on her hands") is not reworded by **Match framing only**; edit it yourself.
+
+**The real ending counts.** Before a continued shot renders, the vision model looks at the last two seconds of the take it continues from: where people are, how they stand, what they hold and what is still moving. The opening of the video prompt is written from that, because a clip does not always end the way the script says.
+
+It then compares the first beat with that picture. If the plan was "she reads the note in her hand" but the take ends with her only touching it, the video prompt says "She picks up the note." before your text. What has already happened is left out instead of played twice. The shot header shows the line the prompt starts with. Your beats and a prompt you wrote yourself are not changed. If the take contradicts the next shot (someone or something it needs is not in the picture), the shot says so; it is still rendered, so check it, then render the earlier shot again, pick another take, or re-beat this one. **Re-beat shot** looks at the take as well, if there is one.
+
+ComfyUI and the vision model take turns on the GPU for this, so every continued shot takes longer. A take is looked at once, and again when you change the first two beats of the shot that follows it. The look waits until no other ComfyUI job of Metascan is queued or running. Without a vision model, or if it fails, the opening comes from the shot's **Ends with** text, and a warning on the prompt says so when it failed.
 
 **Which take is used.** The take with the ✓ is the one the next shot continues from and the one that goes into the joined video. It is the newest take until you click ✓ on another. If you change it afterwards, render the next shot again; joining warns you when two takes do not follow from each other.
 
 A take rendered before you switched to this preset has no saved ending, so a shot cannot continue from it. Render it once more.
 
-**A change of framing.** When the shot size, angle or lens differs from the end of the previous shot, the clip holds the old framing for about a second and then cuts.
+**A change of framing.** When the shot size, angle or lens differs from the end of the previous shot, the clip holds the old framing for about a second and then cuts. The same happens when the next scene plays in another place or at another time of day (the scene's **Location** and **Time**; without a location, its **Setting**): the clip shows the old place for about a second, then cuts to the new one.
+
+**Joining scenes.** Each scene is joined into its own file. When the next scene continues from this one, its weak ending is left out, so the two files follow one another.
 
 ## Geiru drop
 
 H3's last frames are often weak. With this on (Settings, on by default), the next clip starts 0.7 seconds before the previous clip's end and makes that part again. The joined video leaves the weak part out. A clip opened on its own still has those extra 0.7 seconds at its end, so use **Join takes into one video** rather than placing the clips side by side in an editor.
+
+A take rendered before the next shot was set to continue has no extra part to give up. The next clip then starts from its very last frames, and nothing is cut from it. Render the earlier shot again as well if you want the weak ending hidden.
 
 ## Limits
 

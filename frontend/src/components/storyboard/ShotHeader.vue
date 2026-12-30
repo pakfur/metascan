@@ -11,7 +11,7 @@ import VideoPromptDialog from './VideoPromptDialog.vue'
 import ShotScriptDialog from './ShotScriptDialog.vue'
 import MediaViewer from '../viewer/MediaViewer.vue'
 
-const props = defineProps<{ panel: Panel; scene: Scene; index: number }>()
+const props = defineProps<{ panel: Panel; scene: Scene; number: number }>()
 const emit = defineEmits<{ (e: 'select-beat', beatId: number): void }>()
 const store = useStoryboardStore()
 
@@ -215,6 +215,33 @@ function toggleLock(): void {
 // -- joins between clips --------------------------------------------------
 const waiting = computed(() => (store.tree?.video_waiting ?? []).includes(props.panel.id))
 
+const continueTitle = computed(() => {
+  const base =
+    "Start this clip from the last frames of the previous shot's chosen take, with its motion and sound"
+  return props.scene.panels[0]?.id === props.panel.id
+    ? `${base}. That shot is in the scene before; if the place or time changes, the clip shows the old one for about a second and then cuts`
+    : base
+})
+
+const framingDiffers = computed(
+  () =>
+    props.panel.join.continues &&
+    props.panel.join.new_framing &&
+    !props.panel.join.new_place &&
+    props.panel.beats.length > 0,
+)
+const framingNote = computed(() => {
+  const { previous_framing: before, framing } = props.panel.join
+  return before && framing && before !== framing
+    ? `Shot ${props.number - 1} ends on a ${before}; this one opens on a ${framing}.`
+    : 'This shot opens with a cut.'
+})
+const beatsNote = computed(() =>
+  props.panel.join.continues && !props.panel.join.new_place
+    ? `These beats were not written to carry on from how shot ${props.number - 1} ends.`
+    : 'These beats were written for an older version of the story.',
+)
+
 async function toggleContinue(): Promise<void> {
   const next = props.panel.join_mode === 'continue' ? 'cut' : 'continue'
   await store.patchPanelFields(props.panel.id, { join_mode: next })
@@ -230,7 +257,7 @@ async function chooseTake(video: PanelVideo): Promise<void> {
 async function renderVideo(): Promise<void> {
   const res = await store.generateVideo([props.panel.id])
   if (res && res.skipped.length > 0) {
-    store.error = res.skipped.map((s) => `panel ${s.panel_id}: ${s.error}`).join('\n')
+    store.error = store.skippedText(res.skipped)
   }
 }
 </script>
@@ -239,19 +266,19 @@ async function renderVideo(): Promise<void> {
   <div class="sh-root">
     <div class="sh-row1">
       <span class="sh-breadcrumb">{{ scene.name }} ›</span>
-      <h3 class="sh-title">Shot {{ index + 1 }}</h3>
+      <h3 class="sh-title">Shot {{ number }}</h3>
       <span class="sh-meta">{{ panel.beats.length }} beats</span>
       <label
-        v-if="index > 0 && store.tree?.video_target"
+        v-if="number > 1 && store.tree?.video_target"
         class="sh-continue"
-        title="Start this clip from the end of the previous shot's chosen take, with its motion and sound"
+        :title="continueTitle"
       >
         <input
           type="checkbox"
           :checked="panel.join_mode === 'continue'"
           @change="toggleContinue"
         />
-        Continue from shot {{ index }}
+        Continue from the end of shot {{ number - 1 }}
       </label>
       <div class="sh-row1-actions">
         <button type="button" class="sh-btn" :disabled="store.story.running" @click="rebeat()">
@@ -306,13 +333,49 @@ async function renderVideo(): Promise<void> {
       </span>
     </p>
     <p
-      v-if="panel.beats_stale && !confirmPending && !store.story.running"
+      v-if="framingDiffers && !confirmPending && !store.story.running"
       class="sh-downstream"
     >
-      These beats were written for an older version of the story.
+      {{ framingNote }} The clip holds the old picture for about a second, then cuts.
+      <span class="sh-confirm-actions">
+        <button
+          type="button"
+          class="sh-btn sh-btn--primary"
+          title="Write the beats again so that they carry on from the end of the shot before"
+          @click="rebeat()"
+        >
+          Re-beat shot
+        </button>
+        <button
+          type="button"
+          class="sh-btn"
+          title="Keep the beats and give the opening ones the previous shot's size, angle and lens"
+          @click="store.matchFraming(panel.id)"
+        >
+          Match framing only
+        </button>
+      </span>
+    </p>
+    <p
+      v-else-if="panel.beats_stale && !confirmPending && !store.story.running"
+      class="sh-downstream"
+    >
+      {{ beatsNote }}
       <span class="sh-confirm-actions">
         <button type="button" class="sh-btn" @click="rebeat()">Re-beat shot</button>
       </span>
+    </p>
+    <p
+      v-if="panel.join.first_action && !panel.join.conflict && !panel.video_prompt_locked"
+      class="sh-downstream"
+      title="Only the video prompt says this. Your beats stay as they are"
+    >
+      To follow on from shot {{ number - 1 }}'s take, the video prompt starts with:
+      {{ panel.join.first_action }}
+    </p>
+    <p v-if="panel.join.conflict" class="sh-downstream">
+      Shot {{ number - 1 }}'s take ends differently from what this shot needs:
+      {{ panel.join.conflict }}
     </p>
     <p v-if="dialoguePrompt" class="sh-downstream">
       Exchange changed — rewrite the dialogue for this shot?
@@ -404,8 +467,9 @@ async function renderVideo(): Promise<void> {
           >
             {{ panel.video_prompt_locked === 1 ? 'written for an older version' : 'out of date' }}
           </span>
-          <span v-if="waiting" class="sh-chip" title="Renders once the shot before it is done">
-            waiting for shot {{ index }}
+          <span v-if="waiting" class="sh-chip" title="Renders once the shot before it is done and its ending has been looked at"
+            >
+            waiting for shot {{ number - 1 }}
           </span>
           <button type="button" class="sh-btn" :disabled="store.compile.running" @click="compile">
             Compile
@@ -496,14 +560,14 @@ async function renderVideo(): Promise<void> {
   <VideoPromptDialog
     v-if="videoPromptOpen"
     :panel="panel"
-    :index="index"
+    :number="number"
     @close="videoPromptOpen = false"
   />
   <ShotScriptDialog
     v-if="scriptOpen"
     :panel="panel"
     :scene="scene"
-    :index="index"
+    :number="number"
     @close="scriptOpen = false"
   />
 

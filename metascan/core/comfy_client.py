@@ -56,6 +56,9 @@ logger = logging.getLogger(__name__)
 
 _RECONNECT_BACKOFF_SECONDS = (1.0, 3.0, 10.0)
 
+# ComfyUI counts as unloaded below this (free_memory).
+_FREED_BYTES = 2 * 1024**3
+
 # How often running jobs are checked against ComfyUI's /history, and how
 # long a finished-but-unreported prompt is given for its websocket frame
 # to turn up before the poll acts on it. See _reconcile_loop.
@@ -625,6 +628,32 @@ class ComfyClient:
         if not isinstance(choices, list):
             return []
         return [str(c) for c in choices]
+
+    async def free_memory(self, timeout_s: float = 30.0) -> None:
+        """Ask ComfyUI to unload its models, and wait until the GPU has them no
+        more. Best-effort: only call it while no job runs there."""
+        try:
+            resp = await self._http.post(
+                f"{self.base_url}/free",
+                json={"unload_models": True, "free_memory": True},
+            )
+            resp.raise_for_status()
+            # ComfyUI frees between prompts, a moment after it answered.
+            deadline = asyncio.get_running_loop().time() + timeout_s
+            while asyncio.get_running_loop().time() < deadline:
+                await asyncio.sleep(0.5)
+                stats = await self._http.get(f"{self.base_url}/system_stats")
+                stats.raise_for_status()
+                held = [
+                    int(d.get("torch_vram_total") or 0)
+                    - int(d.get("torch_vram_free") or 0)
+                    for d in stats.json().get("devices") or []
+                ]
+                if all(used < _FREED_BYTES for used in held):
+                    return
+            logger.warning("ComfyUI still holds GPU memory after /free")
+        except Exception as exc:
+            logger.warning("free_memory: %s: %s", self.base_url, type(exc).__name__)
 
     # ---- queue ---------------------------------------------------------
 

@@ -155,6 +155,19 @@ export const useStoryboardStore = defineStore('storyboard', () => {
     return m
   })
 
+  /** Shots are numbered through the whole storyboard, not anew in each scene. */
+  const shotNumbers = computed<Map<number, number>>(() => {
+    const panels = (tree.value?.scenes ?? []).flatMap((s) => s.panels)
+    return new Map(panels.map((p, i) => [p.id, i + 1]))
+  })
+
+  /** What a render left out, one line per shot. */
+  function skippedText(skipped: { panel_id: number; error: string }[]): string {
+    return skipped
+      .map((s) => `shot ${shotNumbers.value.get(s.panel_id) ?? '?'}: ${s.error}`)
+      .join('\n')
+  }
+
   function panelById(id: number): Panel | null {
     if (!tree.value) return null
     for (const scene of tree.value.scenes) {
@@ -512,6 +525,16 @@ export const useStoryboardStore = defineStore('storyboard', () => {
   async function removePanel(id: number, purgeImages = false): Promise<void> {
     try {
       await api.deletePanel(id, purgeImages)
+      await refresh()
+    } catch (e) {
+      error.value = errMessage(e)
+    }
+  }
+
+  /** Open a continued shot on the framing the shot before it ends on. */
+  async function matchFraming(panelId: number): Promise<void> {
+    try {
+      await api.matchFraming(panelId)
       await refresh()
     } catch (e) {
       error.value = errMessage(e)
@@ -1078,7 +1101,10 @@ export const useStoryboardStore = defineStore('storyboard', () => {
     compileVideo,
     generate,
     generateVideo,
+    matchFraming,
     joinScene,
+    shotNumbers,
+    skippedText,
     joiningSceneId,
     cancelAll,
     selectImage,

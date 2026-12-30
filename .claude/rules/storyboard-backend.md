@@ -2,6 +2,9 @@
 paths:
   - "metascan/core/storyboard*.py"
   - "metascan/core/h3_compiler.py"
+  - "metascan/core/clip_joins.py"
+  - "metascan/core/clip_endings.py"
+  - "tests/test_clip_*.py"
   - "metascan/core/shot_templates.py"
   - "metascan/core/video_targets.py"
   - "metascan/core/ref_describe.py"
@@ -407,17 +410,23 @@ the root CLAUDE.md still applies.
 - **Clips can carry motion and sound into the next one** (spec
   `docs/plans/storyboard-continuity-and-prompts-plan.md`, phase 1; user guide
   `docs/storyboard-clip-joins.md`). `metascan/core/clip_joins.py` is pure and
-  the ONLY source of clip lengths, prompt times and joins: `shot_join(panels,
-  index, geiru_drop)` gives the `ClipTiming` that `_compile_panel` renders,
+  the ONLY source of clip lengths, prompt times and joins: `board_join(tree,
+  scene, panel)` (over `shot_join`) gives the `ClipTiming` that `_compile_panel` renders,
   `_submit_video` sends as `MS_DURATION` (on H3's `17n + 5` grid, max 362
   frames) and `annotate_joins` shows. A shot with `panels.join_mode =
   'continue'` starts with the previous shot's last 22 frames (held, trimmed
   off its file in the graph); with `storyboards.geiru_drop` (default 1) a clip
   that is continued from gets 17 extra frames at its end, which stay in its
   file and are cut only by `join_scene`, and only when the next chosen take's
-  `continued_from_video_id` / `geiru_drop` say it was made that way. The first
-  shot of a scene is always a cut. A continued shot whose first beat has
-  another framing gets a beat-less `[Shot 1]` holding the old framing, then
+  `continued_from_video_id` / `geiru_drop` say it was made that way. A take
+  rendered before the next shot was set to continue has no such tail
+  (`panel_videos.tail_frames`, `clip_joins.has_tail`): continuing from it never
+  uses Geiru drop, which would cut into its last beat. Joins run
+  through the whole board: a scene's first shot can continue from the last shot
+  of the scene before, and only the board's first shot is always a cut. A
+  continued shot whose first beat has another framing, or whose scene has
+  another location or time of day (`ShotJoin.new_place`; its prompt then tells
+  the setting at the cut, not at the top), gets a beat-less `[Shot 1]` holding the old framing, then
   the cut. `panels.video_compiled_join` records the join a prompt was written
   for: a mismatch is compiled again before a render unless the prompt is locked.
   The nodes come from the installed ComfyUI-H3-Motion-Context pack (GPL-3.0:
@@ -436,6 +445,33 @@ the root CLAUDE.md still applies.
   one. They count as `storyboard_busy`. The chosen take is
   `selected_video_id`, else the newest (`chosen_take`); `prev_last` uses it
   too, and a chain clears the pick on the shots it re-renders.
+- **A continued shot is written, and opens, as a continuation**
+  (`metascan/core/clip_endings.py`, pure). `opening_of` gives the moment a
+  continued clip opens on: the reading of the previous shot's chosen take
+  (`panel_videos.ending`, JSON `{moment, first_action, conflict, drop, start}`), else the plan
+  (`end_state` plus the last camera move; never the last action, which H3 would
+  play again). It feeds the compiler (`Timeline.opening_moment`) and
+  `video_hash`, so a new reading outdates the prompt. The beats stage reads it
+  too, but `beats_hash` deliberately leaves the reading out: a render must not
+  outdate the beats it films. *Beats:* for a continue in the same place,
+  `build_beats_user_prompt(continues=)`, `lint_beats(continues_from=)` and
+  `hold_framing` (beat 1 always gets the held framing, no cut); a scene whose
+  first shot continues is written after the scene before it, the others in
+  parallel. *Reading:* `_submit_next` looks at the take (`_look_at_ending`) when
+  `_must_look`: a VLM exists, the prompt is not locked, no reading for this
+  frame and first action. It holds `_synth_lock`, waits until no generation job
+  is queued or running, frees ComfyUI (`ComfyClient.free_memory`), asks, and the
+  VLM is unloaded before the submit. So a continued shot whose previous take
+  exists but was not read is `waiting`, not in `jobs`: never read in the request.
+  *Bridge:* a second question (`CLIP_BRIDGE_SYSTEM`, asked without the previous
+  plan, which the model takes for fact) compares the first beat with the picture.
+  `validate_bridge` puts a missing step in front of the beat's own text, so the
+  model cannot lose any of it; `_compile_panel` uses `Opening.first_action` in
+  place of beat 1's action, in the prompt only, never in the beat. The beats stage
+  reads an unread take too (it holds the model already), but plans from the plan
+  when it rewrites the previous shot in the same run (`opening_of(planned=True)`).
+  A failed reading never blocks the render; it warns and the plan is used. The
+  reading is excluded from the lint and stays out of the API tree and the logs.
 - **Unused MiniMax reference slots are removed from the graph**
   (`comfy_bindings._drop_unused_reference_slots`): a slot the shot does not
   fill would otherwise send the picture or voice baked into the workflow file.

@@ -36,6 +36,15 @@ export type JoinMode = 'cut' | 'continue'
 export interface PanelJoin {
   continues: boolean
   new_framing: boolean
+  /** It continues, but plays in another place or at another time: it cuts. */
+  new_place: boolean
+  /** The framing the previous shot ends on and this one opens on, in words. */
+  previous_framing: string | null
+  framing: string | null
+  /** Why this shot cannot start from how the previous take really ends. */
+  conflict: string | null
+  /** How the video prompt tells the first beat, to fit how that take ends. */
+  first_action: string | null
   max_s: number
   /** The compiled prompt was written for another join. */
   stale: boolean

@@ -116,7 +116,7 @@ async def test_chain_waits_for_each_take(rig, db, workflow, events):  # noqa: F8
     await until(lambda: len(rig.comfy.submitted) == 3)
     params = rig.comfy.submitted[2][1]
     take = db.list_panel_videos(a)[0]
-    assert take["latent_path"] == "1.safetensors"
+    assert take["latent_path"] == "1.safetensors" and take["tail_frames"] == 17
     assert params.context_latent.endswith("1.safetensors")
     assert params.geiru_drop and params.first_frame is None
     assert params.meta["continued_from_video_id"] == take["id"]
@@ -133,6 +133,44 @@ async def test_chain_waits_for_each_take(rig, db, workflow, events):  # noqa: F8
     await until(lambda: not rig.runner.chains_running())
     progress = [d for _, ev, d in events if ev == "video_chain_progress"]
     assert progress[-1]["waiting"] == [] and progress[-1]["error"] is None
+
+
+async def test_take_without_a_tail_is_continued_from_its_last_frames(
+    rig, db, workflow  # noqa: F811
+):
+    """The first shot was rendered before the second was set to continue: its
+    last frames are its last beat, so none of them may be dropped."""
+    sb = _storyboard(db, _continue_preset(db, workflow))
+    _, (a, b) = _scene(db, sb, ["cut", "cut"])
+    await rig.runner.generate_video(sb, panel_ids=[a])
+    rig.finish(0)
+    await until(lambda: db.list_panel_videos(a))
+    assert db.list_panel_videos(a)[0]["tail_frames"] == 0
+
+    db.update_panel(a, video_compiled_join="0:0:17")
+    db.update_panel(b, join_mode="continue", video_compiled_join="22:0:0")
+    await rig.runner.generate_video(sb, panel_ids=[b])
+    assert rig.comfy.submitted[1][1].context_latent.endswith("1.safetensors")
+    assert rig.comfy.applied_graphs[1]["161"]["inputs"]["geiru_drop"] is False
+    rig.finish(1)
+    await until(lambda: db.list_panel_videos(b))
+    # So the joined scene cuts nothing from the first take.
+    assert db.list_panel_videos(b)[0]["geiru_drop"] == 0
+
+
+async def test_chain_runs_on_into_the_next_scene(rig, db, workflow):  # noqa: F811
+    sb = _storyboard(db, _continue_preset(db, workflow))
+    _, (a,) = _scene(db, sb, ["cut"])
+    _, (b,) = _scene(db, sb, ["continue"], order=1)
+    db.update_panel(a, video_compiled_join="0:0:17")
+    db.update_panel(b, video_compiled_join="22:0:0")
+    result = await rig.runner.generate_video(sb)
+    assert rig.panels == [a] and result["waiting"] == [b]
+    rig.finish(0)
+    await until(lambda: len(rig.comfy.submitted) == 2)
+    assert rig.panels == [a, b]
+    params = rig.comfy.submitted[1][1]
+    assert params.meta["continued_from_video_id"] == db.list_panel_videos(a)[0]["id"]
 
 
 async def test_failure_stops_only_its_chain(rig, db, workflow, events):  # noqa: F811

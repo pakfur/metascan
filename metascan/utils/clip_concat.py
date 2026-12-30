@@ -69,6 +69,35 @@ def _probe(path: Path) -> _Info:
     )
 
 
+def save_last_moments(
+    path: Path, out_dir: Path, drop_end: int, count: int, span_s: float
+) -> List[Tuple[Path, float]]:
+    """PNGs of ``count`` frames spread over a clip's last ``span_s`` seconds,
+    oldest first, each with its distance in seconds from the last one. The last
+    is the last frame left once ``drop_end`` frames are cut from the end."""
+    ffmpeg = get_ffmpeg_path()
+    if not ffmpeg:
+        raise RuntimeError("ffmpeg not found in PATH or common locations")
+    info = _probe(path)
+    last = info.frames - drop_end - 1
+    if last < 0:
+        raise RuntimeError(f"{path.name} is too short")
+    span = min(last, round(span_s * info.fps))
+    steps = max(1, count - 1)
+    numbers = sorted({last - round(span * i / steps) for i in range(count)})
+    chosen = "+".join(f"eq(n,{n})" for n in numbers)
+    _run(
+        [ffmpeg, "-v", "error", "-i", str(path), "-map", "0:v:0"]
+        + ["-vf", f"select='{chosen}'", "-vsync", "passthrough"]
+        + [str(out_dir / "%02d.png")],
+        f"reading the end of {path.name}",
+    )
+    files = sorted(out_dir.glob("*.png"))
+    if len(files) != len(numbers):
+        raise RuntimeError(f"Could not read the end of {path.name}")
+    return [(f, (last - n) / info.fps) for f, n in zip(files, numbers)]
+
+
 def _run(cmd: List[str], what: str) -> bytes:
     try:
         result = subprocess.run(cmd, capture_output=True, timeout=ENCODE_TIMEOUT_S)

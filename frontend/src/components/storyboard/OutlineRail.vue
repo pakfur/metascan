@@ -34,7 +34,7 @@
 
         <template v-if="!collapsed.has(scene.id)">
           <button
-            v-for="(p, i) in scene.panels"
+            v-for="p in scene.panels"
             :key="p.id"
             type="button"
             class="or-shot"
@@ -49,7 +49,7 @@
                 <span v-if="p.is_turn === 1" class="or-turn" title="Story turn">★</span>
                 <span v-if="p.plan_locked === 1" title="Kept as written by a rewrite">🔒</span>
                 <span v-if="staleTitle(p)" class="or-stale" :title="staleTitle(p)">↻</span>
-                {{ i + 1 }}. {{ p.action }}
+                {{ store.shotNumbers.get(p.id) }}. {{ p.action }}
               </span>
               <span class="or-shot-line2">
                 {{ p.beats.length }} beats · {{ shotSecs(p).toFixed(1) }}s
@@ -224,7 +224,7 @@ function openSceneMenu(scene: Scene, e: Event): void {
 async function renderScene(scene: Scene): Promise<void> {
   const res = await store.generateVideo(scene.panels.map((p) => p.id))
   if (res && res.skipped.length > 0) {
-    store.error = res.skipped.map((s) => `panel ${s.panel_id}: ${s.error}`).join('\n')
+    store.error = store.skippedText(res.skipped)
   }
 }
 

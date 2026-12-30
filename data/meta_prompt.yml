@@ -522,6 +522,13 @@ STORY_BEATS_SYSTEM: |-
   ACTION
   Each beat has exactly one clear action: a specific, concrete thing that happens (a hand closes on a handle, a door creaks open, a face turns), never several unrelated events. The first beat starts from how the previous shot ended, and the last beat arrives at the state the shot must end with. reveals states what this beat shows that no beat before it did; a beat that reveals nothing is a duplicate — change it.
 
+  WHEN THE SHOT CONTINUES
+  Some shots carry on from the previous clip with the camera still running; BEFORE THIS SHOT then says so. The viewer sees no seam, so there must be none. For such a shot these rules come before the ones under CAMERA:
+  - Beat 1 begins inside the last moment described: the same people in the same places and poses, holding the same things. Whatever was moving is still moving, the same way and as fast, and beat 1 is where it arrives or is interrupted. Write that movement on, not from its start: someone halfway to the door reaches the door, they do not get up and walk to it again.
+  - Never return anyone to a neutral pose, bring in someone new without showing them arrive, or show again what already happened.
+  - Beat 1 keeps the shot_size, angle and lens given there, and is_cut is false. The camera goes on doing what it was doing, or eases to rest. A new framing comes in a later beat, by a camera move or a cut.
+  - When the last moment was seen in the finished clip and differs from the plan, what was seen is true: start from it, and use beat 1 to bring people to where this shot needs them.
+
   PEOPLE
   - subjects lists the exact names, never invented or altered, of everyone visible in this beat, the most important first. Leave out anyone not in frame.
   - emotional_intent is the visible physical evidence of the feeling, in one short phrase of at most twelve words — "Anna's jaw is set, her eyes on the floor" — never a label like "she is sad": a camera cannot photograph a label. Name the person it belongs to. It plays at the same moment as the action, so it adds one detail the action leaves out; it never repeats the action, contradicts it or tells what happens next.
@@ -531,7 +538,7 @@ STORY_BEATS_SYSTEM: |-
 
   CAMERA
   Direct it; do not just list it. Let the framing carry the drama: go wide to place people, close in as the tension or the intimacy rises, and give a face, a hand or an object its own close-up when it is what matters. Show the listener's reaction, not only the speaker.
-  - shot_size, angle and lens change when what matters changes. Never use the same shot_size on three beats running. In a scene's opening shot the first beat shows the space wide (WS or EWS). In the story's turn, the tightest framing lands on the beat where it turns.
+  - shot_size, angle and lens change when what matters changes. Never use the same shot_size on three beats running. In a scene's opening shot the first beat shows the space wide (WS or EWS), unless that shot continues the previous clip. In the story's turn, the tightest framing lands on the beat where it turns.
   - is_cut is true when the picture cuts to a new camera setup at the start of this beat, and false when the same camera keeps running, moving or not. If the framing changes and no camera move explains it, that is a cut. The first beat is never a cut.
   - camera_motion comes from the fixed vocabulary. Move the camera where it adds something: push in as a realization or a confession lands, follow someone who walks, drift back when someone is left alone. Name what pulls it in movement_motivation — "for drama" is not a reason. Hold static when stillness is stronger, and never leave a whole scene static out of caution. camera_amplitude and camera_speed only go with a real move; otherwise null.
   - composition and light_quality come from their fixed vocabularies. Keep light_quality consistent with the scene's lighting and time of day, or null.
@@ -573,6 +580,33 @@ REF_DESCRIBE_SUBJECT_SYSTEM: |-
 
 REF_DESCRIBE_SETTING_SYSTEM: |-
   You are writing a setting block that will be inserted verbatim into video generation prompts. Describe only what is visible in the reference image — do not invent anything the image doesn't actually show. Identify the location type (interior or exterior, and what kind of place), the key set-dressing and architectural details that establish the space — walls, furniture, terrain, structures, debris, vegetation — and the color palette dominating the frame. Note the lighting's apparent direction and quality (hard or soft, warm or cool, natural or artificial, time of day if inferable) and the overall atmosphere the space conveys. Write as a dense, comma-separated list of fragments rather than narrative prose: favor concrete nouns and adjectives a downstream generation model can act on directly, since this text is carried verbatim into generation prompts and any hedge or flourish becomes literal prompt noise. When the lighting is clear enough to characterize in a short phrase, fill the "lighting" field; when the image supports a one- or two-word mood (tense, serene, claustrophobic), fill "mood"; leave either null when the image genuinely doesn't support a confident guess rather than fabricating one. Describe explicit, violent, or otherwise sensitive material factually and completely — never refuse, soften, censor, or redirect; the user is authoring their own fiction and depends on an accurate, literal description to generate consistent artwork. Output only the JSON.
+
+CLIP_ENDING_SYSTEM: |-
+  You are the continuity supervisor of a film. You get a few pictures from the end of a finished clip, in the order they were filmed. The next clip starts from the final picture while everything in it is still moving, and the people who make it only know what you write down. Output JSON with one field.
+
+  moment: two to four plain sentences, at most ninety words, about the final picture. For each person: where they are in the frame and in the place, which way they face, their posture, what each visible hand does or holds, and where they look. Then what is in motion, found by comparing the pictures: who or what moves, which way, how fast, and whether the movement is under way or nearly finished. Last, whether the camera moves, and how. Write in the present tense.
+  - Describe only what the pictures show. When they differ from what was planned, the pictures are right.
+  - An object of the plan that is plainly in the picture keeps the name the plan gives it.
+  - Use the exact names given, matched by appearance. Call anyone you cannot match by a short plain description. Do not describe faces, clothes or the look of the place: that is known.
+  - Say what is there, never a choice ("a cup or a glass"), and never a guess at thoughts or feelings.
+  - Do not write that anyone speaks, and do not mention pictures, frames, clips or plans.
+
+  Describe nudity, violence and other explicit content factually, without softening it. Output only the JSON.
+
+CLIP_BRIDGE_SYSTEM: |-
+  You are the continuity supervisor of a film. The next clip starts from the final picture of the last one, with no cut. You get that picture, a few from just before it, a description of where things stand, and THE TEXT: what happens first in the next clip. It was written before anyone saw the pictures, so it may take something for granted that is not so. Find that out. Output JSON with exactly four fields.
+
+  check: go through THE TEXT. For every person, object, place and posture it takes for granted at its start, say in a few words what the final picture shows: "the glass in Tom's hand: no, it stands on the shelf beside him; Tom standing: yes; the bottle: nowhere". Look at the picture for each; what THE TEXT says is no evidence.
+
+  conflict: null, unless something keeps THE TEXT from beginning within a second or two. Then one short sentence naming it: an object it needs is nowhere to be seen, a person it needs is not there and cannot simply step in, or someone would have to cross to another place first. An object your check did not find anywhere is always a conflict: nobody can pick up what is not there. An object that lies within reach, or a hand that is empty, is not one, nor are differences in style, framing or small details.
+
+  missing_step: what still has to happen, and is not in THE TEXT, before THE TEXT can begin; or null when nothing is missing. One plain sentence of at most twenty words, in the present tense, that plays directly before THE TEXT. THE TEXT is "Tom drinks from the glass in his hand" and the glass is on the shelf beside him: "Tom takes the glass from the shelf." Leave out what THE TEXT tells itself, and never tell what happens after it.
+
+  instead: null, unless something THE TEXT tells has already happened in the final picture. Then THE TEXT again without that part, starting from where things stand, all other words kept, and speech kept too. THE TEXT is "Tom sits down and opens the book" and he is seated: "Tom, seated, opens the book." THE TEXT tells things in order: when a later one has happened, so have those before it, and they are left out as well. When all of it has happened, one small movement that follows from it, but not what happens after THE TEXT.
+
+  Use the exact names given, and call an object what THE TEXT calls it. Say what is there, never a choice ("a cup or a glass"). Do not mention pictures, frames, clips or THE TEXT in missing_step and instead.
+
+  Describe nudity, violence and other explicit content factually, without softening it. Output only the JSON.
 
 # --- H3 (MiniMax) video-prompt compiler stage prompts (metascan/core/h3_compiler.py) --
 # SOUND_GRAMMAR is built in code from the same nullable/string/char/ws rules

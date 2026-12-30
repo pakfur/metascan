@@ -34,6 +34,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, FrozenSet, List, Mapping, Optional, Sequence, Set, Tuple
 
+from metascan.core.clip_joins import TAIL_PHRASE
 from metascan.core.storyboard_brief import ANGLES, LENSES, SHOT_SIZES
 from metascan.core.storyboard_story import CAMERA_MOTION_VALUES
 
@@ -127,6 +128,10 @@ class Timeline:
     end_s: Optional[float] = None
     opening_framing: Optional[str] = None
     opening_cast: Tuple[int, ...] = ()
+    # The opening plays in the previous scene's place, not in this one's.
+    opening_elsewhere: bool = False
+    # What the previous clip's last moment shows (clip_endings.Opening).
+    opening_moment: str = ""
 
 
 @dataclass(frozen=True)
@@ -373,6 +378,8 @@ def compute_timeline(
     end_s: Optional[float] = None,
     opening_framing: Optional[str] = None,
     opening_cast: Sequence[int] = (),
+    opening_elsewhere: bool = False,
+    opening_moment: str = "",
 ) -> Timeline:
     """Rescale beat durations to sum exactly to ``duration_s`` and group
     the beats into ``[Shot n]`` sections.
@@ -390,7 +397,8 @@ def compute_timeline(
     In a joined clip the beats fill ``start_s`` to ``end_s`` of the
     ``duration_s`` H3 samples. ``opening_framing`` (not with ``pov``) puts a
     beat-less ``[Shot 1]`` in front that holds the previous clip's framing;
-    the clip's own first beat then opens ``[Shot 2]`` with a cut."""
+    the clip's own first beat then opens ``[Shot 2]`` with a cut, to another
+    place when ``opening_elsewhere``."""
     n = len(beats)
     span_s = (duration_s if end_s is None else end_s) - start_s
     orig_durations = [float(b.get("duration_s") or 0.0) for b in beats]
@@ -439,6 +447,8 @@ def compute_timeline(
         end_s=end_s,
         opening_framing=opening_framing,
         opening_cast=tuple(opening_cast),
+        opening_elsewhere=opening_elsewhere and opening_framing is not None,
+        opening_moment=opening_moment,
     )
 
 
@@ -850,10 +860,7 @@ def _lower_article(text: str) -> str:
 
 def _carry_on_sentence(end_s: float) -> str:
     """For the frames that the next clip makes again."""
-    return (
-        f"From {format_timecode(end_s)} to the end, the same movement carries "
-        "on and nobody speaks."
-    )
+    return f"From {format_timecode(end_s)} {TAIL_PHRASE}"
 
 
 def framing_phrase(beat: Mapping[str, Any]) -> str:
@@ -928,7 +935,9 @@ def render_detailed_description(
     ``compute_timeline``); every shot after the first carries its
     ``At MM:SS.mmm`` cut time per the ref-guide §5 convention, and every
     later beat inside a shot opens with its own start time; a shot after a
-    cut repeats the scene's time of day and lighting. A beat is its
+    cut repeats the scene's time of day and lighting. When the clip opens in
+    the previous scene's place, the setting is told at the cut to this one
+    instead of at the top. A beat is its
     action prose (roster names swapped for their ``<Subject N>`` labels),
     its acting (``emotional_intent``), its framing
     (``SHOT_SIZES``/``ANGLES``/``LENSES`` phrases), its light, its
@@ -954,8 +963,9 @@ def render_detailed_description(
         ]
 
     opening = [f"The target video is in a {style} style."]
-    if scene is not None:
-        opening.extend(_labeled(s) for s in _scene_sentences(scene, refplan))
+    place = [_labeled(s) for s in _scene_sentences(scene, refplan)] if scene else []
+    if not timeline.opening_elsewhere:
+        opening.extend(place)
     parts = [" ".join(opening)]
 
     pov = pov_subject(subjects, refplan) if refplan is not None else None
@@ -1001,19 +1011,33 @@ def render_detailed_description(
             header += f" At {format_timecode(shot.start_s)}, the shot cuts."
 
         sentences: List[str] = []
+        # The held frames already show this, so the words and the picture agree.
+        moment = (
+            f" It opens on this moment: {_labeled(timeline.opening_moment)}"
+            if timeline.opening_moment
+            else ""
+        )
         if shot.number == 1 and timeline.opening_framing is not None:
             framing = timeline.opening_framing
+            elsewhere = timeline.opening_elsewhere
             sentences.append(
-                "The shot continues from the previous clip without a break, "
-                + (f"still framed as a {framing}. " if framing else "")
-                + "Everyone in it carries on with small natural movements and "
+                "The shot continues from the previous clip without a break"
+                + (", in the same place as before" if elsewhere else "")
+                + (f", still framed as a {framing}" if framing else "")
+                + "."
+                + moment
+                + " Everyone in it carries on with small natural movements and "
                 "nobody speaks."
             )
         elif shot.number == 1 and timeline.start_s > 0:
             sentences.append(
                 "The shot continues from the previous clip without a break, "
-                "in the same framing and with the same movement."
+                "in the same framing and with the same movement." + moment
             )
+        new_place = timeline.opening_elsewhere and shot.number == 2
+        if new_place:
+            sentences.append("It is another place now.")
+            sentences.extend(place)
         shown_framing = shown_light = ""
         shown_camera: Optional[str] = None
         for bi in shot.beat_indices:
@@ -1036,6 +1060,7 @@ def render_detailed_description(
             if (
                 scene is not None
                 and shot.number > 1
+                and not new_place
                 and bi == shot.beat_indices[0]
                 and beat_sentences
             ):

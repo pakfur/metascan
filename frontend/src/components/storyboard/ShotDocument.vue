@@ -7,12 +7,7 @@ import BeatCard from './BeatCard.vue'
 const store = useStoryboardStore()
 const panel = computed(() => store.selectedPanel)
 const scene = computed(() => store.selectedScene)
-const shotIndex = computed(() => {
-  const s = scene.value
-  const p = panel.value
-  if (!s || !p) return 0
-  return Math.max(0, s.panels.findIndex((x) => x.id === p.id))
-})
+const shotNumber = computed(() => (panel.value && store.shotNumbers.get(panel.value.id)) || 1)
 
 const scroller = ref<HTMLElement | null>(null)
 const cardEls = new Map<number, HTMLElement>()
@@ -75,7 +70,7 @@ async function addBeat(): Promise<void> {
 <template>
   <main ref="scroller" class="sd-scroll">
     <div v-if="panel && scene" class="sd-col">
-      <ShotHeader :panel="panel" :scene="scene" :index="shotIndex" @select-beat="selectBeat" />
+      <ShotHeader :panel="panel" :scene="scene" :number="shotNumber" @select-beat="selectBeat" />
       <BeatCard
         v-for="(b, i) in panel.beats"
         :key="b.id"

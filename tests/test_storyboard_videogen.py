@@ -19,6 +19,7 @@ from metascan.core.comfy_bindings import apply_overrides, resolve_bindings
 from metascan.core.database_sqlite import DatabaseManager
 from metascan.core.media import Media
 from metascan.core.storyboard_runner import StoryboardError, StoryboardRunner
+from metascan.utils.path_utils import to_posix_path
 
 # ---- fixtures / stubs -------------------------------------------------
 
@@ -270,8 +271,8 @@ async def test_validation_lists_all_failures(db, comfy, events, tmp_path):
         await runner.generate_video(sb_id)
 
     message = str(exc_info.value)
-    assert f"panel {panel_a}" in message
-    assert f"panel {panel_b}" in message
+    assert "shot 1" in message
+    assert "shot 2" in message
     assert comfy.submitted == []
 
 
@@ -291,7 +292,7 @@ async def test_validation_groups_identical_reasons_across_panels(
 
     message = str(exc_info.value)
     assert message.count("no compiled video_prompt") == 1
-    assert f"2 panels ({panel_a}, {panel_b})" in message
+    assert "2 shots (1, 2)" in message
     assert comfy.submitted == []
 
 
@@ -337,7 +338,7 @@ async def test_keeper_anchor_fails_when_first_beat_has_no_keeper(
         await runner.generate_video(sb_id)
 
     message = str(exc_info.value)
-    assert f"panel {panel_id}" in message
+    assert "shot 1" in message
     assert "first beat" in message
     assert comfy.submitted == []
 
@@ -363,7 +364,7 @@ async def test_ref_slot_arithmetic_validated_upfront(db, comfy, events, tmp_path
     with pytest.raises(StoryboardError) as exc_info:
         await runner.generate_video(sb_id)
 
-    assert f"panel {panel_id}" in str(exc_info.value)
+    assert "shot 1" in str(exc_info.value)
     assert comfy.submitted == []
 
 
@@ -703,7 +704,7 @@ async def test_anchor_without_first_frame_binding_fails_upfront(
         await runner.generate_video(sb_id)
 
     message = str(exc_info.value)
-    assert f"panel {panel_id}" in message
+    assert "shot 1" in message
     assert "MS_FIRST_FRAME" in message
     assert comfy.submitted == []
     assert comfy.applied_graphs == []
@@ -759,3 +760,50 @@ async def test_prev_last_uses_the_chosen_take(db, comfy, events, tmp_path, monke
         sb_id, panel_ids=[panel1]
     )
     assert used == [Path("/pics/older.mp4")]
+
+
+async def test_stored_wsl_paths_reach_disk_as_windows_paths(
+    db, comfy, events, tmp_path, monkeypatch
+):
+    """Paths are stored POSIX (/mnt/d/...); Windows can only open D:\\..."""
+    preset_id = _preset(db, n_ref=2)
+    sb_id = _storyboard(db, preset_id)
+    db.update_storyboard(sb_id, video_output_dir="/mnt/d/lib/clips")
+    db.save_media(_media("/mnt/d/lib/nora.jpg"))
+    db.save_media(_media("/mnt/d/lib/room.jpg"))
+    subject_id = db.create_subject(
+        sb_id, name="Nora", description="", reference_path="/mnt/d/lib/nora.jpg"
+    )
+    scene_id = db.create_scene(
+        sb_id, name="Room", sort_order=0, reference_path="/mnt/d/lib/room.jpg"
+    )
+    _bare_panel(db, sb_id, scene_id=scene_id, subject_ids=[subject_id])
+    monkeypatch.setattr("metascan.utils.path_utils.is_windows", lambda: True)
+
+    result = await make_runner(db, comfy, events, tmp_path).generate_video(sb_id)
+
+    assert result["skipped"] == []
+    assert [str(p) for p in comfy.uploaded] == [
+        "D:\\lib\\nora.jpg",
+        "D:\\lib\\room.jpg",
+    ]
+    assert str(comfy.submitted[0][3]).startswith("D:\\lib\\clips")
+
+
+async def test_voice_reference_in_stored_form_is_found(db, comfy, events, tmp_path):
+    """A real file named by its stored (POSIX) path passes the on-disk check."""
+    preset_id = _preset(db, n_audio=1)
+    sb_id = _storyboard(db, preset_id)
+    voice = tmp_path / "nora.wav"
+    voice.write_bytes(b"fake-audio")
+    subject_id = db.create_subject(
+        sb_id, name="Nora", description="", voice_ref_path=to_posix_path(voice)
+    )
+    _, panel_id = _bare_panel(db, sb_id, subject_ids=[subject_id])
+    line = {"subject_id": subject_id, "language": "English", "text": "Hello."}
+    db.update_beat(db.list_beats(panel_id)[0]["id"], dialog=[line])
+
+    result = await make_runner(db, comfy, events, tmp_path).generate_video(sb_id)
+
+    assert result["skipped"] == []
+    assert comfy.uploaded == [voice]

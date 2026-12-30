@@ -5,7 +5,7 @@ import { VIDEO_ANCHORS, type Panel } from '../../types/storyboard'
 import { copyToClipboard } from '../../utils/clipboard'
 import ModalShell from './ModalShell.vue'
 
-const props = defineProps<{ panel: Panel; index: number }>()
+const props = defineProps<{ panel: Panel; number: number }>()
 const emit = defineEmits<{ (e: 'close'): void }>()
 const store = useStoryboardStore()
 
@@ -57,7 +57,7 @@ function compile(): void {
 async function renderVideo(): Promise<void> {
   const res = await store.generateVideo([props.panel.id])
   if (res && res.skipped.length > 0) {
-    store.error = res.skipped.map((s) => `panel ${s.panel_id}: ${s.error}`).join('\n')
+    store.error = store.skippedText(res.skipped)
   }
 }
 </script>
@@ -65,7 +65,7 @@ async function renderVideo(): Promise<void> {
 <template>
   <ModalShell @close="emit('close')">
     <div class="vpd-head">
-      <h3>Video prompt — shot {{ index + 1 }}</h3>
+      <h3>Video prompt — shot {{ number }}</h3>
       <span class="vpd-chip">{{ chipLabel }}</span>
       <select
         v-if="anchorRelevant"

@@ -52,7 +52,7 @@ def test_longest_shot_per_join():
 def test_shot_join_reads_both_neighbours():
     panels = [_panel(1, "continue"), _panel(2, "continue"), _panel(3), _panel(4)]
     first, second, third, _ = (joins.shot_join(panels, i, True) for i in range(4))
-    # The first shot of a scene always starts with a cut.
+    # The first shot of a storyboard always starts with a cut.
     assert first.previous is None and first.timing.signature == "0:0:17"
     assert second.previous is panels[0] and second.timing.signature == "22:0:0"
     assert third.timing.signature == joins.PLAIN_SIGNATURE
@@ -93,22 +93,119 @@ def test_chosen_take_is_the_pick_else_the_newest():
     assert joins.chosen_take(_panel(1)) is None
 
 
+def _tree(*scenes, **kw):
+    return {
+        "scenes": [{"id": i, "panels": list(p)} for i, p in enumerate(scenes, 1)],
+        **kw,
+    }
+
+
 def test_scene_join_drops_frames_only_before_a_take_made_from_that_one():
     made = _take(2, continued_from_video_id=1, geiru_drop=1)
     parts, warnings = joins.plan_scene_join(
-        [_panel(1, videos=[_take(1)]), _panel(2, videos=[made])]
+        _tree([_panel(1, videos=[_take(1)]), _panel(2, videos=[made])]), 1
     )
     assert [(p.drop_end, p.continues) for p in parts] == [(17, False), (0, True)]
     assert warnings == []
 
     # The user picked another take of shot 1 since.
     other = _panel(1, videos=[_take(1), _take(5)])
-    parts, warnings = joins.plan_scene_join([other, _panel(2, videos=[made])])
+    parts, warnings = joins.plan_scene_join(_tree([other, _panel(2, videos=[made])]), 1)
     assert [(p.drop_end, p.continues) for p in parts] == [(0, False), (0, False)]
     assert "another take" in warnings[0]
 
-    parts, warnings = joins.plan_scene_join([_panel(1), _panel(2, videos=[_take(4)])])
+    parts, warnings = joins.plan_scene_join(
+        _tree([_panel(1), _panel(2, videos=[_take(4)])]), 1
+    )
     assert len(parts) == 1 and "no take" in warnings[0]
+
+
+def test_joined_scenes_follow_one_another():
+    """Scene 2 opens on a take made from the end of scene 1."""
+    made = _take(2, continued_from_video_id=1, geiru_drop=1)
+    first = _panel(1, videos=[_take(1)])
+    tree = _tree([first], [_panel(2, videos=[made])])
+    parts, warnings = joins.plan_scene_join(tree, 1)
+    assert [(p.drop_end, p.continues) for p in parts] == [(17, False)]
+    parts, more = joins.plan_scene_join(tree, 2)
+    # Nothing is before it in its own file.
+    assert [(p.drop_end, p.continues) for p in parts] == [(0, False)]
+    assert warnings == more == []
+
+    first["videos"].append(_take(5))
+    _, warnings = joins.plan_scene_join(tree, 2)
+    assert "Shot 2 was made from another take of shot 1" in warnings[0]
+
+
+# -- across scenes ----------------------------------------------------------
+
+
+def test_first_shot_of_a_scene_continues_from_the_scene_before():
+    tree = _tree([_panel(1, "continue"), _panel(2)], [], [_panel(3, "continue")])
+    one, _, three = tree["scenes"]
+    assert joins.shot_numbers(tree) == {1: 1, 2: 2, 3: 3}
+    assert joins.board_join(tree, one, one["panels"][0]).previous is None
+    assert joins.board_join(tree, one, one["panels"][1]).timing.signature == "0:0:17"
+    join = joins.board_join(tree, three, three["panels"][0])
+    assert join.previous is one["panels"][1]
+    assert join.timing.signature == "22:0:0" and not join.new_place
+
+
+@pytest.mark.parametrize(
+    "before, after, elsewhere",
+    [
+        ({"location": "Pier"}, {"location": " pier"}, False),
+        ({"location": "Pier"}, {"location": "Kitchen"}, True),
+        ({"time_of_day": "dawn"}, {"time_of_day": "night"}, True),
+        ({"setting": "A pier"}, {"setting": "A kitchen"}, True),
+        # The same place in other words.
+        (
+            {"location": "Pier", "setting": "A wet pier"},
+            {"location": "Pier", "setting": "The pier in rain"},
+            False,
+        ),
+        ({"location": "Pier"}, {}, False),
+    ],
+)
+def test_a_new_place_gets_a_cut(before, after, elsewhere):
+    tree = _tree([_panel(1)], [_panel(2, "continue")])
+    tree["scenes"][0].update(before)
+    tree["scenes"][1].update(after)
+    scene = tree["scenes"][1]
+    join = joins.board_join(tree, scene, scene["panels"][0])
+    assert join.new_place is elsewhere
+    assert join.timing.opening == (joins.OPENING_FRAMES if elsewhere else 0)
+    # Without a join there is nothing to cut away from.
+    scene["panels"][0]["join_mode"] = "cut"
+    assert not joins.board_join(tree, scene, scene["panels"][0]).new_place
+
+
+def test_prompt_tells_the_new_place_at_the_cut():
+    beats = [{"action": "She sits.", "shot_size": "MS", "duration_s": 5}]
+    scene = {"setting": "a kitchen", "time_of_day": "night"}
+    refplan = h3.assign_reference_labels([], scene)
+
+    def render(elsewhere):
+        timeline = h3.compute_timeline(
+            beats,
+            7.0,
+            "ref2va",
+            refplan,
+            start_s=2.0,
+            opening_framing="wide shot",
+            opening_elsewhere=elsewhere,
+        )
+        speakers = h3.assign_speakers(beats, [], refplan)
+        return h3.render_detailed_description(
+            "cinematic", beats, timeline, speakers, [], refplan, scene
+        ).split("\n")
+
+    top, opening, cut = render(True)
+    assert "kitchen" not in top + opening and "same place as before" in opening
+    assert cut.startswith("[Shot 2] At 00:02.000, the shot cuts. It is another place")
+    assert "a kitchen" in cut and "night" in cut and "unchanged" not in cut
+    top, opening, cut = render(False)
+    assert "kitchen" in top and "unchanged" in cut
 
 
 # -- the prompt -------------------------------------------------------------
@@ -245,3 +342,12 @@ def test_sweep_removes_only_unused_old_latents():
     assert sweep_clip_latents(Db()) == 0  # too young
     assert sweep_clip_latents(Db(), 0.0) == 1
     assert {f.name for f in folder.iterdir()} == {"used.safetensors", "note.txt"}
+
+
+def test_tail_of_a_take():
+    tailed = h3._carry_on_sentence(6.0)
+    assert joins.has_tail({"tail_frames": 17})
+    assert not joins.has_tail({"tail_frames": 0, "prompt_used": tailed})
+    # A take from before the frames were recorded: its prompt tells.
+    assert joins.has_tail({"tail_frames": None, "prompt_used": tailed})
+    assert not joins.has_tail({"tail_frames": None, "prompt_used": "She sits."})

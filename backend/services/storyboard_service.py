@@ -16,6 +16,7 @@ import sqlite3
 from typing import Any, Dict, List, Optional, Tuple
 
 from metascan.core.clip_latents import sweep_clip_latents
+from metascan.core import clip_joins as joins
 from metascan.core import storyboard_plan as plan
 from metascan.core.training_archive import purge_keeping_signal
 from metascan.utils.trash import remove_files_to_trash as _remove_files_sync
@@ -144,6 +145,39 @@ class StoryboardService:
                         )
 
         await asyncio.to_thread(_run)
+
+    async def match_framing(self, storyboard_id: int, panel_id: int) -> Optional[int]:
+        """See ``clip_joins.match_framing``; returns how many beats changed, or
+        None when the shot does not continue without a cut."""
+
+        def _find() -> Any:
+            tree = self.db.get_storyboard_tree(storyboard_id)
+            for scene in (tree or {}).get("scenes") or []:
+                for panel in scene["panels"]:
+                    if panel["id"] == panel_id:
+                        return tree, scene, panel
+            return None
+
+        def _run() -> Optional[int]:
+            found = _find()
+            if found is None:
+                return None
+            join = joins.board_join(*found)
+            if join.previous is None or join.new_place:
+                return None
+            beats = found[2]["beats"]
+            changes = joins.match_framing(join.previous.get("beats") or [], beats)
+            for beat, fields in zip(beats, changes):
+                if fields:
+                    self.db.update_beat(beat["id"], **fields)
+            fresh = _find()
+            if fresh is not None and beats:
+                self.db.set_fingerprints(
+                    {panel_id: {"beats_input_hash": plan.beats_hash(*fresh)}}
+                )
+            return sum(1 for fields in changes if fields)
+
+        return await asyncio.to_thread(_run)
 
     async def restore_plan_version(self, version_id: int) -> Dict[str, Any]:
         return await asyncio.to_thread(self.db.restore_plan_version, version_id)

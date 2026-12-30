@@ -16,6 +16,7 @@ import hashlib
 import json
 from typing import AbstractSet, Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
+from metascan.core import clip_endings as endings
 from metascan.core import clip_joins as joins
 from metascan.core import h3_compiler as h3
 from metascan.core import storyboard_dialogue as talk
@@ -50,6 +51,15 @@ _BEAT_PROMPT_FIELDS = (
     "subject_ids",
     "sound",
     "emotional_intent",
+)
+# What a clip that continues takes over from the end of the one before it.
+_HELD_BEAT_FIELDS = (
+    "shot_size",
+    "angle",
+    "lens",
+    "camera_motion",
+    "camera_amplitude",
+    "camera_speed",
 )
 _LINE_FIELDS = ("subject_id", "voice", "delivery", "language", "text")
 _SUBJECT_FIELDS = (
@@ -125,13 +135,27 @@ def _index_of(scene: Mapping[str, Any], panel: Mapping[str, Any]) -> int:
     return next((i for i, p in enumerate(scene["panels"]) if p["id"] == panel["id"]), 0)
 
 
-def beats_hash(scene: Mapping[str, Any], panel: Mapping[str, Any]) -> str:
+def beats_hash(
+    tree: Mapping[str, Any], scene: Mapping[str, Any], panel: Mapping[str, Any]
+) -> str:
     """What the beats call reads that belongs to the scene and its shots. The
     premise and outline are left out (``outline_stale`` covers them), and so are
-    the roster's descriptions, which do not change what happens."""
+    the roster's descriptions, which do not change what happens. So is what a
+    take's ending really shows: a render must not outdate the beats it films."""
     i = _index_of(scene, panel)
     before = _pick(scene["panels"][i - 1], ("action", "end_state")) if i else None
-    return _digest([plan_of(panel), _pick(scene, _SCENE_BEATS_FIELDS), before])
+    read = [plan_of(panel), _pick(scene, _SCENE_BEATS_FIELDS), before]
+    join = joins.board_join(tree, scene, panel)
+    if join.previous is not None and not join.new_place:
+        last = (join.previous.get("beats") or [{}])[-1]
+        read.append(
+            [
+                "continues",
+                _pick(join.previous, ("action", "end_state")),
+                _pick(last, _HELD_BEAT_FIELDS),
+            ]
+        )
+    return _digest(read)
 
 
 def video_hash(
@@ -139,14 +163,19 @@ def video_hash(
 ) -> str:
     """Everything the H3 compiler reads for a shot, except the ambience of the
     shot before it: that would make one changed sound recompile a whole scene."""
-    join = joins.shot_join(
-        scene["panels"], _index_of(scene, panel), bool(tree.get("geiru_drop", 1))
-    )
+    join = joins.board_join(tree, scene, panel)
     timing = join.timing
     opening: Any = None
-    if timing.opening and join.previous is not None:
-        last = (join.previous.get("beats") or [{}])[-1]
-        opening = _pick(last, ("shot_size", "angle", "lens", "subject_ids"))
+    if join.previous is not None:
+        moment = endings.opening_of(tree, scene, panel, join)
+        opening = [moment.moment if moment else ""]
+        if moment and moment.first_action:
+            opening.append(["first action", moment.first_action])
+        if timing.opening:
+            last = (join.previous.get("beats") or [{}])[-1]
+            opening += _pick(last, ("shot_size", "angle", "lens", "subject_ids"))
+        if join.new_place:
+            opening.append("new place")
     return _digest(
         [
             _pick(tree, ("video_mode", "style_block")),
@@ -188,9 +217,13 @@ def kept_sound(
     return (soundscape, music) if soundscape and music else None
 
 
-def beats_stale(scene: Mapping[str, Any], panel: Mapping[str, Any]) -> bool:
+def beats_stale(
+    tree: Mapping[str, Any], scene: Mapping[str, Any], panel: Mapping[str, Any]
+) -> bool:
     known = panel.get("beats_input_hash")
-    return bool(known and panel.get("beats") and known != beats_hash(scene, panel))
+    return bool(
+        known and panel.get("beats") and known != beats_hash(tree, scene, panel)
+    )
 
 
 def _seconds(value: Any) -> str:
@@ -201,10 +234,7 @@ def _older_than_beats(
     tree: Mapping[str, Any], scene: Mapping[str, Any], panel: Mapping[str, Any]
 ) -> bool:
     """The evidence a prompt without a fingerprint leaves."""
-    join = joins.shot_join(
-        scene["panels"], _index_of(scene, panel), bool(tree.get("geiru_drop", 1))
-    )
-    if joins.join_stale(panel, join):
+    if joins.join_stale(panel, joins.board_join(tree, scene, panel)):
         return True
     at = _seconds(panel.get("video_compiled_at"))
     return bool(at) and any(
@@ -248,7 +278,7 @@ def missing_fingerprints(tree: Mapping[str, Any]) -> Dict[int, Dict[str, str]]:
         for panel in scene["panels"]:
             new: Dict[str, str] = {}
             if panel.get("beats") and not panel.get("beats_input_hash"):
-                new["beats_input_hash"] = beats_hash(scene, panel)
+                new["beats_input_hash"] = beats_hash(tree, scene, panel)
             if panel.get("video_prompt") and not panel.get("video_input_hash"):
                 if _older_than_beats(tree, scene, panel):
                     new["video_input_hash"] = OUTDATED
@@ -311,26 +341,54 @@ def edit_marks(
     return {"rewrite_from": None if base == dict(after) else json.dumps(base)}
 
 
+def _annotate_opening(
+    tree: Mapping[str, Any], scene: Mapping[str, Any], panel: Dict[str, Any]
+) -> None:
+    """Add to ``panel["join"]`` what the shot header says about a continued shot:
+    the two framings, and why the take cannot lead into this shot."""
+    shown = panel.get("join")
+    if shown is None:
+        return
+    join = joins.board_join(tree, scene, panel)
+    shown["previous_framing"] = shown["framing"] = None
+    shown["conflict"] = shown["first_action"] = None
+    if join.previous is None:
+        return
+    opening = endings.opening_of(tree, scene, panel, join)
+    last, first = (
+        (p.get("beats") or [{}])[at] for p, at in ((join.previous, -1), (panel, 0))
+    )
+    shown["previous_framing"] = h3.framing_phrase(last) or None
+    shown["framing"] = h3.framing_phrase(first) or None
+    shown["conflict"] = opening.conflict if opening else None
+    shown["first_action"] = opening.first_action if opening else None
+
+
 def annotate_plan(tree: Dict[str, Any]) -> Dict[str, Any]:
     """Attach what the UI shows, and drop the stored fingerprints."""
+    before: Optional[Dict[str, Any]] = None  # a scene can continue the one before
     for scene in tree["scenes"]:
         panels = scene["panels"]
         fixed_scene = bool(scene.get("template_id"))
         is_open = [not fixed_scene and shot_kept(p) is None for p in panels]
         for i, panel in enumerate(panels):
-            panel["beats_stale"] = beats_stale(scene, panel)
+            panel["beats_stale"] = beats_stale(tree, scene, panel)
             panel["prompt_stale"] = prompt_stale(tree, scene, panel)
             panel["rewrite_due"] = bool(panel.get("rewrite_from")) and any(
                 is_open[i + 1 :]
             )
-            previous = panels[i - 1] if i else None
+            _annotate_opening(tree, scene, panel)
             for video in panel.get("videos") or []:
-                video["stale"] = take_stale(video, panel, previous)
+                video["stale"] = take_stale(video, panel, before)
+            before = panel
         scene["rewrite_due"] = bool(scene.get("rewrite_from")) and any(is_open)
         scene.pop("rewrite_from", None)
-        for panel in panels:
+    for scene in tree["scenes"]:
+        for panel in scene["panels"]:
             for key in INTERNAL_FIELDS:
                 panel.pop(key, None)
+            for video in panel.get("videos") or []:
+                video.pop("ending", None)
     return tree
 
 
