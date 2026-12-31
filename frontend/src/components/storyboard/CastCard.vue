@@ -38,6 +38,7 @@ const shown = (path: string | null): path is string => !!path && !failed.value.i
 function pick(path: string): void {
   const slot = picking.value
   picking.value = null
+  failed.value = failed.value.filter((p) => p !== path) // try it again
   if (slot) void save({ [slot]: path })
 }
 

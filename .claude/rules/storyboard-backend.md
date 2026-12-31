@@ -25,6 +25,10 @@ paths:
 Moved out of the root CLAUDE.md so it loads only when you work with the files above;
 the root CLAUDE.md still applies.
 
+- **Reference pictures are stored as POSIX paths and leave as native ones.** `GET
+  /api/storyboard/{id}` converts `reference_path` / `reference_path_2` as its last step,
+  after `annotate_plan`: the fingerprints hash the stored form, so converting earlier
+  would mark every clip out of date.
 - **Storyboard domain (Phase B, reorganized 2026-08-17): six tables layered
   on top of ComfyUI's `workflow_presets`/`generation_jobs`.**
   `storyboards` (script + render settings) → `storyboard_subjects` (characters, LoRA + reference

@@ -368,7 +368,7 @@ def test_patch_subject_reference_path_2_round_trips_and_clears(
 
     tree = client.get(f"/api/storyboard/{board_id}").json()
     subject = next(s for s in tree["subjects"] if s["id"] == subj_id)
-    assert subject["reference_path_2"] == media_path_2
+    assert subject["reference_path_2"] == to_native_path(media_path_2)
 
     r = client.patch(
         f"/api/storyboard/subjects/{subj_id}",
@@ -402,4 +402,4 @@ def test_patch_scene_reference_path_unknown_is_400_known_is_200(
 
     tree = client.get(f"/api/storyboard/{board_id}").json()
     scene = next(s for s in tree["scenes"] if s["id"] == scene_id)
-    assert scene["reference_path"] == media_path
+    assert scene["reference_path"] == to_native_path(media_path)

@@ -32,6 +32,7 @@ const describing = ref(false)
 
 function pick(path: string): void {
   picking.value = false
+  failedThumb.value = null // try it again
   void save({ reference_path: path })
 }
 

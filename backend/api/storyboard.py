@@ -558,9 +558,15 @@ async def get_storyboard(storyboard_id: int) -> Dict[str, Any]:
     tree["video_waiting"] = runner.waiting_video_panels(storyboard_id) if runner else []
     tree["film_updating"] = bool(runner and runner.film_updating(storyboard_id))
     tree["film_export"] = runner.film_export(storyboard_id) if runner else None
-    return plan.annotate_plan(
+    tree = plan.annotate_plan(
         annotate_film(annotate_joins(shot_templates.annotate_tree(tree)))
     )
+    # Last: the fingerprints above are taken from the paths as they are stored.
+    for row in [*tree["subjects"], *tree["scenes"]]:
+        for key in ("reference_path", "reference_path_2"):
+            if row.get(key):
+                row[key] = to_native_path(row[key])
+    return tree
 
 
 @router.patch("/{storyboard_id}")

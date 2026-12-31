@@ -1236,3 +1236,55 @@ def test_match_framing_follows_the_shot_before(client, storyboard_id):
     panel = tree["scenes"][0]["panels"][1]
     assert not panel["join"]["new_framing"] and not panel["beats_stale"]
     assert client.post(f"{url.replace(str(second), '99999')}").status_code == 404
+
+
+def test_the_tree_gives_reference_pictures_as_paths_this_machine_can_open(
+    client, monkeypatch, tmp_path
+):
+    """They are stored as POSIX paths; a page asks for a thumbnail by them."""
+    from PIL import Image
+
+    c, db = client, client.db
+    picture = tmp_path / "maya.png"
+    Image.new("RGB", (40, 30), "teal").save(picture)
+    now = datetime.now()
+    db.save_media(
+        Media(
+            file_path=picture,
+            file_size=1,
+            width=40,
+            height=30,
+            format="PNG",
+            created_at=now,
+            modified_at=now,
+        )
+    )
+    sid = c.post("/api/storyboard", json={"name": "S", "target_model": "sd"}).json()[
+        "id"
+    ]
+    ref = {"reference_path": str(picture)}
+    subject = c.post(
+        f"/api/storyboard/{sid}/subjects",
+        json={"name": "Maya", "description": "x", **ref},
+    ).json()["id"]
+    second = {"reference_path_2": str(picture)}
+    assert c.patch(f"/api/storyboard/subjects/{subject}", json=second).is_success
+    assert c.post(
+        f"/api/storyboard/{sid}/scenes", json={"name": "Pier", **ref}
+    ).is_success
+
+    seen: List[Any] = []
+    annotate = storyboard_api.plan.annotate_plan
+
+    def spy(tree):
+        seen.append(tree["subjects"][0]["reference_path"])
+        return annotate(tree)
+
+    monkeypatch.setattr(storyboard_api.plan, "annotate_plan", spy)
+    tree = c.get(f"/api/storyboard/{sid}").json()
+    maya, scene = tree["subjects"][0], tree["scenes"][0]
+    assert maya["reference_path"] == maya["reference_path_2"] == str(picture)
+    assert scene["reference_path"] == str(picture)
+    # What is out of date is worked out from the stored path, or every clip
+    # filmed with a picture would look out of date.
+    assert seen == [to_posix_path(str(picture))]
