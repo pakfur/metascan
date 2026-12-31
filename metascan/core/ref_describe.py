@@ -1,7 +1,7 @@
 """Reference-image describe: grammars, validators, prompt accessors.
 
-Pure module; the VLM calls live in backend/api/storyboard.py's describe
-routes. System prompts are YAML-backed via the prompt store.
+The subject's VLM call is ``describe_subject``, for the describe route and the
+outline stage; the scene's lives in backend/api/storyboard.py. System prompts are YAML-backed via the prompt store.
 
 NOTE: access the *_SYSTEM prompts as module attributes at call time
 (``rd.REF_DESCRIBE_SUBJECT_SYSTEM``). A module-scope
@@ -14,7 +14,10 @@ for its own ``TAGGING_*`` attributes.
 from __future__ import annotations
 
 import json
-from typing import Any, Dict, Optional
+from pathlib import Path
+from typing import Any, Dict, List, Mapping, Optional
+
+from metascan.utils.path_utils import to_native_path
 
 _COMMON = r"""nullable ::= string | "null"
 string ::= "\"" char* "\""
@@ -74,6 +77,29 @@ def validate_subject_describe(raw: str) -> Dict[str, Any]:
     if not description:
         raise DescribeError("empty description")
     return {"description": description, "voice": _clean(data.get("voice"))}
+
+
+def subject_pictures(subject: Mapping[str, Any]) -> List[str]:
+    return [
+        str(subject[k])
+        for k in ("reference_path", "reference_path_2")
+        if subject.get(k)
+    ]
+
+
+async def describe_subject(vlm: Any, subject: Mapping[str, Any]) -> Dict[str, Any]:
+    """``{description, voice}`` from the subject's pictures; the model is
+    loaded."""
+    raw = await vlm.generate_text(
+        system_prompt=__getattr__("REF_DESCRIBE_SUBJECT_SYSTEM"),
+        user_prompt=SUBJECT_USER_PROMPT,
+        image_paths=[Path(to_native_path(p)) for p in subject_pictures(subject)],
+        grammar=SUBJECT_DESCRIBE_GRAMMAR,
+        temperature=0.3,
+        max_tokens=400,
+        timeout=180.0,
+    )
+    return validate_subject_describe(raw)
 
 
 def validate_setting_describe(raw: str) -> Dict[str, Any]:

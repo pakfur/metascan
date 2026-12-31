@@ -166,25 +166,35 @@ the root CLAUDE.md still applies.
   `storyboard_story.py`; system prompts (`STORY_OUTLINE_SYSTEM`,
   `STORY_SCENES_SYSTEM`, `STORY_SHOTS_SYSTEM`, `STORY_BEATS_SYSTEM`) live in
   `data/meta_prompt.yml` and hot-reload through the same `PromptStore` as
-  the render pipeline's prompts. **Story length is scaled by
-  `storyboards.story_scale`** (`short`/`standard`/`extended`,
-  `STORY_SCALES` in `storyboard_story.py`, default `standard` = the
-  pre-scale behavior byte-for-byte). A scale moves three things together
-  per `_SCALE_SPECS`: the GBNF repetition caps (arc 2–4/2–7/2–12, scenes
-  1–4/2–8/2–12, shots per scene 1–4/1–6/1–12 — accessors
-  `outline_grammar(scale)`/`scenes_grammar(scale)`/`shots_grammar(scale)`;
-  the bare `*_GRAMMAR` constants stay the standard versions), the explicit
-  shot-count numbers in the shots prompt (`pacing_guidance`'s
-  `shot_factor` ×0.5/×1/×2 clamped to the scale's grammar ceiling — this
-  explicit instruction is what binds in practice; premise-level "make it
-  long" requests never beat it), and `stage_max_tokens(stage, scale)` so
-  extended output isn't tail-truncated through `_loads_array`'s salvage.
-  Beats never scale (bounded by the clip cap). The outline prompt gains a
-  scale hint (extended: repeat `rising` arc entries — the arc/scene lint
-  requires scenes' `arc_beats` to cover the outline arc exactly, so a
-  long middle expresses itself as more scenes). `PATCH
-  /api/storyboard/{id}` validates against `STORY_SCALES` (400); the UI
-  exposes it on the Story page only; it takes effect with Write or Rebuild the story.
+  the render pipeline's prompts. **Length** is `storyboards.story_scale`, or an
+  exact `storyboards.shot_count` (2–24, 400 outside), which decides over it
+  (`story.scale_of`). `plan_range` puts the number of shots into the outline
+  grammar; `_SCALE_SPECS` also moves the arc and scene caps and
+  `stage_max_tokens`. Beats never scale (bounded by the clip cap;
+  `beat_guidance` lowers the numbers for a short shot).
+- **The outline plans every shot** (`outline.shots`: `stage`, `happens`, `because`,
+  `changes`, `talk`, `seconds`; plus `people` and `speech`). `settle_plan` clamps the
+  lengths and keeps one turn; `duration_target_s` is their sum, never the model's.
+  The scenes stage answers `first_shot`, and `assign_shots` gives every planned shot to
+  exactly one scene (`scenes.story_shots`). The shots stage writes exactly those, at most
+  `SHOTS_PER_CALL` a call, **in story order, never in parallel**: each call reads the real
+  shots before it. Each shot keeps its entry in `panels.story_shot`; a changed `action`
+  clears it (`update_panel`, `apply_plan`), Undo restores it (`_VERSION_PANEL`), and a
+  rebuild of a scene starts from its shots' entries (`context.scene_plan`), not from
+  `story_shots`. A merge joins the plans, or keeps none if one is missing. An outline
+  without `shots` (older, or written by the storyboard skill) takes the free-form path, so
+  both must keep working.
+- **`storyboard_context.tell` is the only source of what a writing call knows of the film**
+  (shots, beats, dialogue, replan): never hand a builder the premise, roster or outline
+  by itself. `tests/test_storyboard_context.py` checks which marker reaches which call.
+  Later shots and `NEXT` are deliberately not in `beats_hash`, or one edit would outdate
+  the whole film. `people` and `speech` are in `story_of` only when present, so older
+  outlines still equal their stored copy; `shots` never is.
+- **The outline stage describes pictures first** (`_describe_pictures`,
+  `ref_describe.describe_subject`, shared with the route): only an EMPTY description, re-read
+  before the write. `story_stage_complete` carries `described` (for the Undo) and `notes`
+  (sentences for the user). Renaming a subject renames it in `outline.people`, which
+  are matched by name.
 - **A story edit can be undone until a scene follows it.** `_mark_story_edit` keeps the
   premise and outline as they were in `storyboards.story_before` (API: `story_undo`, never the
   text); `POST /{id}/undo-story` writes them back. `set_story_followed` (a scene was rewritten,
@@ -211,7 +221,10 @@ the root CLAUDE.md still applies.
   `storyboard_wording.py` holds the two wording checks (an open "a couch or a seat",
   speech with no line) for every stage's lint and, as warnings, for the compiler; a
   line for someone whose action says they do not speak is dropped after the re-roll
-  (`drop_silenced`). `scene_ids` limits shots, beats AND dialogue. A caller that rebuilds beats must
+  (`drop_silenced`). A beat whose exchange is spoken (`is_spoken`; the model also writes
+  one for a look) is *owed* a line, and `dialogue_grammar(owed=)` demands it: asked in
+  words only, the model sometimes answered `[]` twice and lost a confession. Nothing is
+  owed under an author's wish, which may be silence. `scene_ids` limits shots, beats AND dialogue. A caller that rebuilds beats must
   send `beats` and `dialogue`, or the shot has no lines.
 - **`panels.end_state`** (written by the shots stage, editable) is where everyone is
   as the shot ends; the next shot's beats call starts from it. The premise goes to
@@ -300,7 +313,7 @@ the root CLAUDE.md still applies.
   stored prompt). `scenes.music` is chosen by the first compile
   (`set_scene_music_if_unset`) and then used for every shot of the scene; NULL =
   not chosen, `N/A` = none.
-- **Describe endpoints are review-only.** `POST /api/storyboard/subjects/{id}/describe`
+- **Describe endpoints are review-only** (only the outline stage writes one by itself). `POST /api/storyboard/subjects/{id}/describe`
   and `/scenes/{id}/describe` VLM-describe a subject/scene from its reference
   image(s) and return the parsed descriptor JSON without ever writing the
   DB — the frontend shows the suggestion and the user accepts it through the

@@ -14,6 +14,7 @@ from metascan.core import clip_joins as joins
 from metascan.core import storyboard_plan as plan
 from metascan.core import storyboard_runner as runner_mod
 from metascan.core import storyboard_story as story
+from metascan.core.storyboard_context import Told
 from metascan.core.vlm_client import VlmError
 from metascan.utils.clip_concat import save_last_moments
 from tests.test_background_generation import until
@@ -163,10 +164,10 @@ def test_the_last_picture_is_the_last_frame_kept(tmp_path):
 def test_beats_prompt_and_rules_of_a_continued_shot():
     held = _beat("she reaches the door", "CU", angle="low", camera_motion="push_in")
     text = story.build_beats_user_prompt(
+        Told(story="", people="", speech="", so_far="", next=""),
         {},
         {"name": "Hall"},
         {"action": "She opens it"},
-        [],
         {"beats_min": 1, "beats_max": 2, "beat_asl_s": 4},
         None,
         None,

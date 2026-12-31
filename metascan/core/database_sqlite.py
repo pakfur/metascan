@@ -1436,6 +1436,13 @@ class DatabaseManager:
                 "ALTER TABLE storyboards ADD COLUMN story_scale "
                 "TEXT NOT NULL DEFAULT 'standard'",
             )
+            # How many shots the film has, when the user sets it; NULL: by length.
+            _idempotent_add_column(
+                conn,
+                "storyboards",
+                "shot_count",
+                "ALTER TABLE storyboards ADD COLUMN shot_count INTEGER",
+            )
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS storyboard_subjects (
@@ -2281,6 +2288,15 @@ class DatabaseManager:
                 "composed_from",
                 "ALTER TABLE scenes ADD COLUMN composed_from TEXT",
             )
+            # The film plan (outline ``shots``): the entries a scene is built
+            # from (JSON list), and the one each shot was written for (JSON).
+            for table, column in (("scenes", "story_shots"), ("panels", "story_shot")):
+                _idempotent_add_column(
+                    conn,
+                    table,
+                    column,
+                    f"ALTER TABLE {table} ADD COLUMN {column} TEXT",
+                )
             # Spec Phase E: template slot kind
             # (establishing/action/reaction/insert). NULL for beats the
             # beats stage composed.
@@ -4369,6 +4385,7 @@ class DatabaseManager:
             "image_name_template",
             "pacing",
             "story_scale",
+            "shot_count",
             "geiru_drop",
             "auto_rewrite",
         }
@@ -4776,11 +4793,44 @@ class DatabaseManager:
         assignments = ", ".join(f"{k} = ?" for k in fields)
         values = list(fields.values()) + [subject_id]
         with self.lock, self._get_connection() as conn:
+            if fields.get("name"):
+                self._rename_in_outline(conn, subject_id, fields["name"])
             conn.execute(
                 f"UPDATE storyboard_subjects SET {assignments} WHERE id = ?",
                 values,
             )
             conn.commit()
+
+    @staticmethod
+    def _rename_in_outline(
+        conn: sqlite3.Connection, subject_id: int, name: str
+    ) -> None:
+        """The outline knows people by name: a renamed subject keeps its role."""
+        import json as _json
+
+        row = conn.execute(
+            "SELECT b.id, b.outline, s.name FROM storyboard_subjects s "
+            "JOIN storyboards b ON b.id = s.storyboard_id WHERE s.id = ?",
+            (subject_id,),
+        ).fetchone()
+        try:
+            outline = _json.loads(row["outline"] or "{}") if row else {}
+        except ValueError:
+            return
+        people = outline.get("people") if isinstance(outline, dict) else None
+        old = str(row["name"]).strip().lower() if row else ""
+        found = [
+            p
+            for p in people or []
+            if isinstance(p, dict) and str(p.get("name")).strip().lower() == old
+        ]
+        for person in found:
+            person["name"] = name
+        if found:
+            conn.execute(
+                "UPDATE storyboards SET outline = ? WHERE id = ?",
+                (_json.dumps(outline), row["id"]),
+            )
 
     def get_subject(self, subject_id: int) -> Optional[Dict[str, Any]]:
         with self.lock, self._get_connection() as conn:
@@ -5111,12 +5161,18 @@ class DatabaseManager:
             conn.execute(
                 "UPDATE scenes SET brief = ?, arc_beats = ?, "
                 "charge_out = ?, template_id = NULL, composed_from = ?, "
-                "story_from = ? WHERE id = ?",
+                "story_shots = ?, story_from = ? WHERE id = ?",
                 (
                     _join("brief"),
                     _json.dumps(arc),
                     last.get("charge_out"),
                     _json.dumps(stamp),
+                    # Part of a plan is no plan: a rebuild would lose the rest.
+                    (
+                        _json.dumps([x for r in ordered for x in r["story_shots"]])
+                        if all(r["story_shots"] for r in ordered)
+                        else None
+                    ),
                     next(
                         (r["story_from"] for r in ordered if r.get("story_from")), None
                     ),
@@ -5228,6 +5284,11 @@ class DatabaseManager:
         assignments = ", ".join(f"{k} = ?" for k in fields)
         values = list(fields.values()) + [panel_id]
         with self.lock, self._get_connection() as conn:
+            if "action" in fields:  # the film plan's reasons are for the old text
+                conn.execute(
+                    "UPDATE panels SET story_shot = NULL WHERE id = ? AND action != ?",
+                    (panel_id, fields["action"]),
+                )
             conn.execute(
                 f"UPDATE panels SET {assignments}, "
                 "updated_at = datetime('now') WHERE id = ?",
@@ -5246,6 +5307,7 @@ class DatabaseManager:
             except (ValueError, TypeError):
                 decoded = []
             d[key] = decoded if isinstance(decoded, list) else []
+        d["story_shot"] = _json.loads(d.get("story_shot") or "null")
         return d
 
     @staticmethod
@@ -5264,6 +5326,7 @@ class DatabaseManager:
         except (ValueError, TypeError):
             cf = None
         d["composed_from"] = cf if isinstance(cf, dict) else None
+        d["story_shots"] = _json.loads(d.get("story_shots") or "[]")
         return d
 
     def get_panel(self, panel_id: int) -> Optional[Dict[str, Any]]:
@@ -6372,6 +6435,7 @@ class DatabaseManager:
         "subtext",
         "end_state",
         "is_turn",
+        "story_shot",
         "duration_s",
         "plan_source",
         "plan_locked",
@@ -6516,7 +6580,8 @@ class DatabaseManager:
                     "UPDATE panels SET "
                     + ", ".join(f"{k} = ?" for k in self._VERSION_PANEL)
                     + ", updated_at = datetime('now') WHERE id = ?",
-                    [*(panel[k] for k in self._VERSION_PANEL), pid],
+                    # A version saved before a column was added has no value for it.
+                    [*(panel.get(k) for k in self._VERSION_PANEL), pid],
                 )
                 restored.append(pid)
             conn.commit()
@@ -6558,7 +6623,8 @@ class DatabaseManager:
                 conn.execute(
                     "UPDATE panels SET "
                     + ", ".join(f"{k} = ?" for k in after)
-                    + ", plan_source = 'llm', updated_at = datetime('now') "
+                    + ", plan_source = 'llm', story_shot = NULL, "
+                    "updated_at = datetime('now') "
                     "WHERE id = ?",
                     [*after.values(), pid],
                 )
@@ -6700,8 +6766,8 @@ class DatabaseManager:
                     "INSERT INTO scenes (storyboard_id, sort_order, name, "
                     "setting, location, time_of_day, mood, "
                     "lighting, arc_beats, charge_in, charge_out, "
-                    "function, brief) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    "function, brief, story_shots) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         storyboard_id,
                         i,
@@ -6716,6 +6782,11 @@ class DatabaseManager:
                         sc.get("charge_out"),
                         sc.get("function"),
                         sc.get("brief"),
+                        (
+                            _json.dumps(sc["story_shots"])
+                            if sc.get("story_shots")
+                            else None
+                        ),
                     ),
                 )
                 new_ids.append(int(cur.lastrowid))
@@ -6740,6 +6811,8 @@ class DatabaseManager:
         rows -- beat images and rendered clips -- are deleted via
         ``_purge_media_rows`` instead of unhidden (``thumbs`` as there);
         returns ``(new_panel_ids, purged_files)``."""
+        import json as _json
+
         with self.lock, self._get_connection() as conn:
             old_ids = self._panel_ids_for_scene(conn, scene_id)
             purge_paths = self._release_panels(conn, old_ids, purge_images)
@@ -6759,8 +6832,8 @@ class DatabaseManager:
             for i, p in enumerate(panels):
                 cur = conn.execute(
                     "INSERT INTO panels (scene_id, sort_order, action, "
-                    "duration_s, is_turn, subtext, end_state) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    "duration_s, is_turn, subtext, end_state, story_shot) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         scene_id,
                         i,
@@ -6769,6 +6842,7 @@ class DatabaseManager:
                         int(p.get("is_turn", 0)),
                         p.get("subtext"),
                         p.get("end_state"),
+                        _json.dumps(p["story_shot"]) if p.get("story_shot") else None,
                     ),
                 )
                 new_ids.append(int(cur.lastrowid))

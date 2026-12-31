@@ -54,6 +54,7 @@ export function patchStoryboard(
     batch_size: number
     pacing: string
     story_scale: string
+    shot_count: number | null
     video_target: string | null
     video_mode: string | null
     video_preset_id: number | null

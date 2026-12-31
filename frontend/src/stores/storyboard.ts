@@ -21,6 +21,14 @@ import { onWsConnect, useWebSocket } from '../composables/useWebSocket'
 import { useToast } from '../composables/useToast'
 import { errorText } from '../utils/gpuBusy'
 
+/** A subject the writer described from its picture; `voice` only when it set one. */
+interface Described {
+  id: number
+  name: string
+  description: string
+  voice?: string
+}
+
 // "GPU busy: training" for a training-lock refusal (409 gpu_busy_training).
 function errMessage(e: unknown): string {
   return errorText(e)
@@ -1043,6 +1051,35 @@ export const useStoryboardStore = defineStore('storyboard', () => {
     await refresh()
   }
 
+  /** The writer filled in how somebody looks from their picture, or has something
+   * to say about the cast. */
+  function showCastNotes(described: Described[], notes: string[]): void {
+    const names = described.map((s) => s.name).join(', ')
+    const text = [names && `Described ${names} from the picture.`, ...notes].filter(Boolean)
+    useToast().show(text.join(' '), notes.length ? 'warn' : 'success', 15000, {
+      action: described.length
+        ? { label: 'Undo', run: () => void undoDescribed(described) }
+        : undefined,
+    })
+  }
+
+  async function undoDescribed(described: Described[]): Promise<void> {
+    try {
+      for (const { id, description, voice } of described) {
+        const now = tree.value?.subjects.find((s) => s.id === id)
+        if (now?.description !== description) continue // edited since
+        await api.patchSubject(id, {
+          description: '',
+          ...(voice && now.voice === voice ? { voice: null } : {}),
+        })
+      }
+    } catch (e) {
+      error.value = errorText(e)
+    } finally {
+      await refresh()
+    }
+  }
+
   async function removeSubject(id: number, mode: api.SubjectDeleteMode = 'unlink'): Promise<void> {
     await api.deleteSubject(id, mode)
     await refresh()
@@ -1221,7 +1258,11 @@ export const useStoryboardStore = defineStore('storyboard', () => {
         }
       } else if (event === 'story_stage_complete') {
         const warns = Array.isArray(d.warnings) ? (d.warnings as string[]) : []
-        if (warns.length) {
+        const notes = (d.notes as string[] | undefined) ?? []
+        const described = (d.described as Described[] | undefined) ?? []
+        if (described.length || notes.length) {
+          showCastNotes(described, notes)
+        } else if (warns.length) {
           useToast().show(
             `Composed ${String(d.stage)} with ${warns.length} style warning${warns.length === 1 ? '' : 's'} (see server log)`,
             'warn',

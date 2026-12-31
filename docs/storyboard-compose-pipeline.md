@@ -16,6 +16,7 @@ end only as far as their inputs connect.
 | Grammars, validators, lints, prompt builders (pure, no I/O) | `metascan/core/storyboard_story.py` |
 | System prompts (hot-reloaded YAML) | `data/meta_prompt.yml` — `STORY_OUTLINE_SYSTEM`, `STORY_SCENES_SYSTEM`, `STORY_SHOTS_SYSTEM`, `STORY_BEATS_SYSTEM`, `STORY_DIALOGUE_SYSTEM` |
 | Dialogue: grammar, checks, fitting lines to seconds (pure) | `metascan/core/storyboard_dialogue.py` |
+| What each call is told of the film around it (pure) | `metascan/core/storyboard_context.py` |
 | Shot-duration cap per video dialect | `metascan/core/video_targets.py` — `shot_cap()` |
 | HTTP entry point | `POST /api/storyboard/{id}/compose` (`backend/api/storyboard.py`) |
 | UI entry point | `StoryPage.vue` (the Story page) |
@@ -26,11 +27,11 @@ end only as far as their inputs connect.
 flowchart TD
     P["Premise\nstoryboards.source_text"] --> O
     R["Subject roster\nstoryboard_subjects"] --> O
-    SC["story_scale\nshort / standard / extended"] --> O
-    O["Stage 1 — OUTLINE\n1 VLM call"] --> OJ["storyboards.outline JSON\n+ pacing + new subjects"]
+    SC["story_scale\nor shot_count"] --> O
+    O["Stage 1 — OUTLINE\n1 VLM call\n(+ 1 per undescribed picture)"] --> OJ["storyboards.outline JSON\npeople, arc, every shot\n+ pacing + new subjects"]
     OJ --> S["Stage 2 — SCENES\n1 VLM call"]
-    S --> SR["scenes rows\narc_beats, charges, setting"]
-    SR --> SH["Stage 3 — SHOTS\n1 VLM call per scene, parallel"]
+    S --> SR["scenes rows\nstory_shots, charges, setting"]
+    SR --> SH["Stage 3 — SHOTS\n1 VLM call per scene\nin story order"]
     OJ --> SH
     PG["Pacing table ×\nshot_cap(video_target) ×\nstory_scale"] --> SH
     SH --> PN["panels rows\naction, duration_s, subtext, end_state, is_turn"]
@@ -66,7 +67,7 @@ one scene, or just the beats of three panels, without touching the rest.
 | `panel_ids` | Optional filter for the **beats** and **dialogue** stages — only these shots. `null` = all shots. |
 | `confirm` | The destructive-recompose acknowledgment. Doubles as the **purge** flag: a confirmed recompose deletes the destroyed subtree's generated media (files go to the OS trash), instead of releasing it into the library. |
 | `storyboards.source_text` | The premise. Edited on the Story page, which saves it before writing. |
-| `storyboards.story_scale` | `short` / `standard` / `extended`. Edited on the Story page; takes effect when the story is written or rebuilt. |
+| `storyboards.story_scale`, `storyboards.shot_count` | `short` / `standard` / `extended`, or an exact number of shots (2 to 24). Edited on the Story page; take effect when the story is written or rebuilt. |
 
 **What happens.** The route calls `check_compose_gates` synchronously *before*
 creating the 202 fire-and-forget task, so gate failures are real HTTP errors,
@@ -119,21 +120,34 @@ if generation was cut off at `max_tokens` mid-element, it walks back to the
 last complete element boundary and closes the array — recovering everything the
 model finished rather than failing the stage.
 
-**`story_scale`.** Three lengths, moving three things together (standard is
-byte-identical to the pre-scale behavior):
+**The story context.** Every shots, beats, dialogue and rewrite call is told the
+film around the step it writes (`metascan/core/storyboard_context.py`):
 
-| Knob | short | standard | extended |
+| Block | What it holds |
+|---|---|
+| STORY | The premise (it wins over the outline), logline, tone, and the whole arc with its ending |
+| SUBJECTS / CHARACTERS | How each person looks and sounds, their role, what they want, and their manner |
+| HOW THIS FILM TALKS | The outline's `speech` |
+| STORY SO FAR | One line per earlier shot of the whole film, the lines said in it (beats and dialogue), and how the last one ends |
+| NEXT | What comes after this step, "to lead towards, never to show" (a rewrite is not told this) |
+
+The blocks share about 2,500 tokens, since the smaller models serve about 8,000 per
+call. On a long film the oldest shots are shortened first, then lose their lines, then
+people who are not in the shot get one sentence of looks, then the oldest shots go.
+The premise, the arc, the shot before and the shot after are never cut.
+
+**Length.** `storyboards.story_scale`, or an exact `storyboards.shot_count` (2 to 24),
+which decides over it:
+
+| | short | standard | extended |
 |---|---|---|---|
+| **Shots in the film plan** | 4–6 | 8–12 | 16–24 |
 | Arc entries (grammar cap) | 2–4 | 2–7 | 2–12 |
-| Scenes (grammar cap) | 1–4 | 2–8 | 2–12 |
-| Shots per scene (grammar cap) | 1–4 | 1–6 | 1–12 |
-| Shot-count prompt factor | ×0.5 | ×1 | ×2 |
-| max_tokens (outline / scenes / shots) | 2048 / 2048 / 1600 | same | 3072 / 4096 / 3200 |
+| Scenes (grammar cap) | up to 4 | up to 8 | up to 12 |
+| max_tokens (outline) | 2800 | 3800 | 5600 |
 
-The grammar caps are hard ceilings; the *explicit shot-count numbers in the
-prompt* are what bind in practice (premise-level "make it long" requests never
-beat them); the token budgets keep long output from being tail-truncated.
-**Beats never scale** — they're bounded by the video clip cap, not story length.
+The plan's shot count is in the grammar, so the model cannot write more or fewer.
+Beats do not scale: the clip cap bounds them.
 
 **The pacing table.** `storyboards.pacing` (chosen by the outline stage, one of
 `contemplative` / `standard` / `propulsive`) drives ASL-derived numbers for the
@@ -161,24 +175,38 @@ compose must not write shots the compiler can't render as a single clip.
 |---|---|
 | `storyboards.source_text` | The premise, verbatim. Setting, named subjects, central action, and stated resolution are declared fixed; the model may invent only where the premise leaves gaps. |
 | Subject roster | Existing `storyboard_subjects` rows as `- name: description` lines. The prompt orders names reused **verbatim**, never re-described — so user-authored subjects keep their identity. |
-| `story_scale` | Sets the arc grammar cap, the token budget, and (short/extended only) an arc-length hint line — extended asks for six to ten arc entries, repeating `rising` between setup and resolution. |
-| `STORY_OUTLINE_SYSTEM` | The "story architect" persona: design a 1–2-minute visual short. |
-| `outline_grammar(scale)` | Forces the exact JSON object shape and the `pacing` / arc-stage enums. |
+| `story_scale` / `shot_count` | How many shots to plan; also the arc cap, the token budget and an arc-length hint. |
+| `STORY_OUTLINE_SYSTEM` | The writer and director who plans the whole film before anything is made. |
+| `outline_grammar(scale, count)` | Forces the exact JSON object shape, the number of shots and the `pacing` / arc-stage enums. |
+
+**Pictures first.** A subject with a reference picture and no description is described
+from the picture before the outline is written, one call each; without that the story
+would be written about a bare name. Only an empty description is filled in, and an empty
+voice of a character. A message names who was described and offers **Undo**. A picture
+that cannot be described stops nothing.
 
 ### What the stage does
 
-A single call produces the story's skeleton: a logline, a tone, a **pacing**
-choice (the register that later scales every shot and beat count), a duration
-target, a **subject roster** (each a dense visual description — concrete nouns
-and adjectives, never backstory — plus an optional voice description for
-speakers), and the **arc**: an ordered list drawn from the fixed sequence
-`setup → rising → turn → climax → resolution` (subset allowed, reordering not),
-each entry paired with a one-to-two-sentence summary.
+A single call plans the whole film: a logline, a tone, a **pacing** choice, a **subject
+roster** (each a dense visual description plus an optional voice), the **people** (role,
+wants, manner), how the film talks (`speech`), the **arc** (an ordered subset of
+`setup → rising → turn → climax → resolution`, each with a summary), and **every shot in
+order**: its arc stage, what `happens`, `because` of what, what it `changes`, what any
+`talk` is about, and its `seconds`. `speech` names the film's language first. `talk` is only
+for words said aloud: a look or a silence belongs in `happens`.
 
 The validator requires logline, tone, and a non-empty arc; it defaults a
 missing/invalid duration to 90 s and an invalid pacing to `standard`, and drops
 malformed subjects/arc entries rather than failing. `lint_outline` (one targeted
-re-roll) looks for open choices in the subjects' descriptions (below).
+re-roll) looks for open choices in the subjects' descriptions (below) and checks the
+plan: every shot after the first has a cause; every shot changes something, and does not
+only repeat what happens; no two shots tell the same event; exactly one shot is the turn
+when the arc has one; the last shot belongs to the last stage of the arc. Code then keeps
+each length between 5 s and the clip cap (`settle_plan`); the film's length is their sum.
+When an English premise never names the language in `speech`, code writes English there
+(`settle_language`): the model likes to take one from the characters' names.
+One of the user's characters who is in no planned shot is named in a message, not
+retried.
 
 **Open choices and speech without words.** Two habits of language models give odd
 video, so every stage looks for them (`metascan/core/storyboard_wording.py`), and
@@ -209,10 +237,11 @@ the video-prompt compiler warns about any that are left or were typed by hand:
 | Element | Description |
 |---|---|
 | `storyboards.outline` | The full outline JSON, verbatim in the user prompt. (Stages 2–4 all fail fast with "needs an outline first" if it's missing.) |
-| Outline `arc` | Parsed separately to drive the charge lint. |
-| `story_scale` | Scene-count grammar cap + token budget. |
+| Outline `shots` | The film plan, numbered. The answer says which shot each scene starts with (`first_shot`). |
+| Outline `arc` | Drives the charge lint for an outline without a plan. |
+| `story_scale` / `shot_count` | Scene-count grammar cap + token budget. |
 | `STORY_SCENES_SYSTEM` | Persona: break the outline into scenes with no gaps in arc coverage. |
-| `scenes_grammar(scale)` | Object shape, arc-stage enum, charge range `-5..5`. |
+| `scenes_grammar(scale, planned)` | Object shape, arc-stage enum, charge range `-5..5`. |
 
 ### What the stage does
 
@@ -221,14 +250,16 @@ time — moving elsewhere or skipping forward starts a new scene. Each carries a
 slate-label **name**, visual **setting** (what a camera would see), optional
 `location` / `time_of_day` / `mood` / `lighting`
 (genuinely-unknown fields stay null rather than guessed), and its dramatic
-bookkeeping: **`arc_beats`** (which outline arc stages land inside it) and
-**`charge_in` / `charge_out`** (the story's emotional value from the
+bookkeeping: its run of the planned shots (`scenes.story_shots`, which also gives
+**`arc_beats`**, the arc stages inside it) and **`charge_in` / `charge_out`** (the story's emotional value from the
 protagonist's POV, −5..+5, as the scene opens and closes).
 
 `lint_scene_charges` then enforces the dramatic geometry, with one targeted
 re-roll:
 
-- The scenes' `arc_beats`, concatenated in scene order, must equal the outline
+- With a plan, the scenes start in order, the first one with shot 1. After the re-roll,
+  `assign_shots` settles it in code: every planned shot lands in exactly one scene.
+- Without a plan, the scenes' `arc_beats`, concatenated in scene order, must equal the outline
   arc exactly — every arc entry in exactly one scene, in order, no gaps.
 - The charge chain must be continuous (each scene's `charge_in` = previous
   scene's `charge_out`) and no scene may have missing charges.
@@ -248,21 +279,26 @@ re-roll:
 
 ## Stage 3 — Shots
 
-*One VLM call per target scene, running in parallel across scenes (bounded by
-the VLM's `parallel_slots`). `temperature=0.6`, `timeout=300 s`.*
+*One VLM call per target scene (8 planned shots at most per call), one scene after another
+in story order, since each reads how the one before it ends. `temperature=0.6`,
+`timeout=300 s`.*
 
 ### Inputs (per scene call)
 
 | Element | Description |
 |---|---|
-| `storyboards.outline` | Full outline JSON for story context. |
-| `storyboards.source_text` | The premise (first 4000 characters). It wins where the outline differs. |
-| The scene row | Name, setting/location, mood, lighting, time_of_day, its `arc_beats`, and its charge_in/charge_out — all rendered into the prompt. |
-| Neighbor scene names | Previous and next scene names (or "(story opening)" / "(story ending)") for continuity. |
-| Subject roster | `- name: description` lines; the prompt orders exact-name reuse. |
-| `pacing_guidance(pacing, shot_cap, scale)` | The explicit instruction "Produce between N and M shots, each lasting between X and Y seconds" — pacing row × scale factor, duration clamped to the video target's clip cap. This is the binding length control. |
-| `is_turn_scene` | `"turn" ∈ scene.arc_beats`. Switches the turn directive: exactly one shot must set `is_turn=true` in the turn scene; every shot false otherwise. |
-| `STORY_SHOTS_SYSTEM`, `shots_grammar(scale)` | Cinematographer persona; array-of-shots shape with the scale's per-scene cap. |
+| The story context | Story, people, how the film talks, the story so far, what comes after the scene. |
+| The scene row | Name, setting/location, mood, lighting, time_of_day, its `arc_beats`, and its charge_in/charge_out. |
+| Its planned shots | `scenes.story_shots`: one entry comes back for each. Number, length and the turn are set by the plan; the model writes `action`, `subtext` and `end_state`. |
+| `pacing_guidance(pacing, shot_cap, scale)` | Only for a scene without a plan (added by hand, or from an older outline): "Produce between N and M shots, each lasting between X and Y seconds". |
+| `is_turn_scene` | Without a plan: exactly one shot must set `is_turn=true` in the turn scene; every shot false otherwise. |
+| `STORY_SHOTS_SYSTEM`, `shots_grammar(scale, planned)` | Cinematographer persona; with a plan, exactly that many shots. |
+
+**The plan belongs to the shot.** Each shot keeps the entry it was written for
+(`panels.story_shot`), so it survives reordering, moving and merging. It is dropped when
+the shot's action changes, by hand or by a rewrite, since its reasons are for the old
+text; Undo brings it back. **Rebuild the shots** starts from the shots the scene has now:
+their number, order and entries, with an edited shot standing in as its own text.
 
 ### What the stage does
 
@@ -301,12 +337,13 @@ the previous shot's ending for continuity), parallel across scenes.
 
 | Element | Description |
 |---|---|
-| Premise, logline and tone | Story-level context (not the full outline JSON). The premise wins. |
+| The story context | Story, people, how the film talks, every earlier shot with its lines, and the next shot. |
+| The plan's reasons | Why the shot happens, what it changes and what any talk is about (`panels.story_shot`). |
 | Scene context | Name, setting, time_of_day, lighting, mood. |
 | The panel | Its `action`, `subtext`, `end_state` (what the last beat must arrive at), `duration_s` (the target the beats must sum to), and `is_turn` (adds the "reserve the tightest framing for the turn beat" directive). |
 | Continuity state | For the scene's first shot: an "establish the space wide (WS/EWS)" directive. For later shots: the previous shot's `action` and `end_state` plus a framing summary of its last beat (`describe_beat_framing` — shot size, angle, lens, composition, light). Skipped panels (when `panel_ids` filters) still contribute their existing beats to this chain. The last two shot sizes also carry into the lint so "same size three beats running" is caught **across shot boundaries**. |
 | Subject roster | Assigned per beat by exact name; also the lookup table for dialog speakers. |
-| `pacing_guidance` | "Produce N to M beats of roughly K seconds each" — the pacing row's beat numbers, unscaled by story_scale. |
+| `pacing_guidance` | "Produce N to M beats of roughly K seconds each" — the pacing row's beat numbers, fewer for a short shot (5 s holds 2). |
 | `STORY_BEATS_SYSTEM`, `BEATS_GRAMMAR` | Director persona; the largest grammar — a 2–6-element array where every camera field is enum-locked. |
 
 ### What the stage does
@@ -339,7 +376,8 @@ running; a scene-opening shot's first beat must be WS/EWS; any non-static
 motion needs a `movement_motivation`; every beat needs a non-empty `reveals`;
 a turn shot's tightest framing must not land on beat 1; no beat may repeat an
 action from this shot or the ones before it in the scene; no open choices; a beat
-that says someone speaks needs an `exchange`.
+that says someone speaks needs an `exchange`, and so does at least one beat of a shot that
+the plan gives `talk`.
 
 ### Outputs
 
@@ -361,20 +399,20 @@ dialogue slots, unless `panel_ids` names their shots.*
 
 | Element | Description |
 |---|---|
-| Premise, logline, tone | The premise wins. |
+| The story context | Story, the characters with their wants and manner, how the film talks, every earlier shot with what was said, and what comes after the scene. |
 | The scene | Place, mood, function and brief. |
-| Characters | Name, description and `voice`, which also carries how they speak. |
-| Earlier lines | The last 40 lines of the story so far. |
-| Every beat of the scene | Label (`B1`, `B2`, …), who is on screen, action, `exchange`, and how many words fit. |
+| Every beat of the scene | Label (`B1`, `B2`, …), who is on screen, action, `exchange`, what the shot's talk is about, and how many words fit. |
 | Kept lines | Lines the user wrote or edited, and lines from before this stage existed, shown as "Already spoken". |
 
 ### What the stage does
 
 The model returns a list of lines, each with a beat label, a speaker (or a voice
-description for someone off the roster), delivery, language and text. An empty
-list is fine: a scene without speech stays silent. One targeted re-roll follows if
+description for someone off the roster), delivery, language and text. A beat whose
+`exchange` is spoken always gets a line: the grammar does not accept an answer without
+one. Everywhere else silence is fine, and so it is in a shot written again with a wish of
+yours. One targeted re-roll follows if
 a shot has more words than it can hold, a line repeats an earlier one, a beat says
-someone speaks but has no line, or a line goes to someone whose action says they do
+someone speaks but has no line, a shot planned with talk has none, or a line goes to someone whose action says they do
 not speak ("no words come"). A line of that last kind that is still there after the
 re-roll is dropped.
 
@@ -454,8 +492,7 @@ Compose ends with a fully specified tree; two separate pipelines read it:
   references/voices on disk, anchor prerequisites), then submits per-panel
   ComfyUI jobs; clips ingest as hidden `panel_videos` rows.
 
-Which is why compose quality matters where it does: the outline's *pacing* and
-the scale's *shot counts* determine clip count; the shots stage's *durations*
-(capped at the dialect's 15 s) determine whether each shot fits one clip; and
+Which is why compose quality matters where it does: the outline's
+plan sets how many clips there are and how long each is (capped at the dialect's 15 s); and
 the camera, acting and dialog fields flow into the video prompt **verbatim**,
 with no later paraphrase step to clean them up.

@@ -19,6 +19,7 @@ from typing import AbstractSet, Any, Dict, List, Mapping, Optional, Sequence, Se
 from metascan.core import clip_endings as endings
 from metascan.core import clip_joins as joins
 from metascan.core import h3_compiler as h3
+from metascan.core import storyboard_context as context
 from metascan.core import storyboard_dialogue as talk
 from metascan.core import storyboard_story as story
 
@@ -130,6 +131,13 @@ def story_of(board: Mapping[str, Any]) -> Dict[str, Any]:
     if not isinstance(outline, dict):
         outline = {"logline": raw}
     arc = outline.get("arc")
+    people = "; ".join(
+        f"{p.get('name')}: "
+        + ", ".join(str(p[k]) for k in ("role", "wants", "manner") if p.get(k))
+        for p in outline.get("people") or []
+        if isinstance(p, dict)
+    )
+    speech = outline.get("speech")
     return {
         "premise": story.premise_text(board.get("source_text")) or None,
         "logline": outline.get("logline") or None,
@@ -140,6 +148,9 @@ def story_of(board: Mapping[str, Any]) -> Dict[str, Any]:
             if isinstance(a, dict)
         )
         or None,
+        # Only where there are any: an older outline still equals its copy.
+        **({"people": people} if people else {}),
+        **({"speech": speech} if speech else {}),
     }
 
 
@@ -553,6 +564,8 @@ _STORY_LABELS = {
     "logline": "Logline",
     "tone": "Tone",
     "arc": "Arc",
+    "people": "People",
+    "speech": "How the film talks",
 }
 
 
@@ -665,6 +678,13 @@ def build_replan_user_prompt(
         else "This scene does not contain the story's turn: is_turn is always false."
     )
     asked = ", ".join(str(n) for n in numbers)
+    film = context.tell(
+        tree,
+        scene,
+        before=0,
+        after=len(scene["panels"]),
+        about=" ".join(str(p["action"]) for p in scene["panels"]),
+    )
     brief_line = (
         "Also return the scene's brief: word for word if it still holds, "
         "otherwise rewritten for the story as it is now.\n"
@@ -673,10 +693,11 @@ def build_replan_user_prompt(
     )
     return (
         "When two sections disagree, the earlier one in this list wins: "
-        "WHAT CHANGED, FIXED shots, SCENE, STORY, OPEN shots.\n\n"
-        f"STORY\nPremise: {story.premise_text(tree.get('source_text')) or 'not given'}\n"
-        f"Outline: {tree.get('outline') or 'none'}\n\n"
-        f"SUBJECTS (use these exact names)\n{story._roster_lines(tree['subjects'])}\n\n"
+        "WHAT CHANGED, FIXED shots, SCENE, STORY, STORY SO FAR, OPEN shots.\n\n"
+        f"STORY\n{film.story}\n\n"
+        f"SUBJECTS (use these exact names)\n{film.people}\n\n"
+        f"{film.talks}"
+        f"STORY SO FAR\n{film.so_far}\n\n"
         f"BEFORE THIS SCENE\n{before_text}\n\n"
         f"SCENE\n{scene['name']} — "
         f"{scene.get('setting') or scene.get('location') or 'unspecified'}\n"

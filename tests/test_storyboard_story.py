@@ -5,6 +5,7 @@ import json
 import pytest
 
 from metascan.core import storyboard_story as story
+from metascan.core.storyboard_context import Told
 from metascan.core.storyboard_story import (
     BEATS_GRAMMAR,
     CAMERA_MOTION_VALUES,
@@ -114,7 +115,7 @@ def test_scenes_grammar_and_validator_carry_brief():
 
 
 def test_scenes_prompt_includes_premise():
-    p = story.build_scenes_user_prompt('{"logline": "L"}', "Two rivals meet.")
+    p = story.build_scenes_user_prompt({"logline": "L"}, "Two rivals meet.")
     assert "Two rivals meet." in p and "Premise" in p and "Story outline:" in p
 
 
@@ -218,6 +219,16 @@ def test_rescale_beat_durations_only_outside_tolerance():
     assert [b["duration_s"] for b in beats2] == [5.0, 6.0]
 
 
+def _told(premise=""):
+    return Told(
+        story=f"Premise: {premise}\nTone: grim",
+        people="(none yet)",
+        speech="",
+        so_far="",
+        next="",
+    )
+
+
 def _guidance():
     return story.pacing_guidance("standard", 15.0)
 
@@ -233,20 +244,15 @@ def test_build_shots_user_prompt_carries_spine_and_pacing():
         "charge_in": -3,
         "charge_out": 2,
     }
-    p = story.build_shots_user_prompt(
-        "{}", scene, [], None, None, _guidance(), is_turn_scene=True
-    )
+    p = story.build_shots_user_prompt(_told(), scene, _guidance(), is_turn_scene=True)
     assert "Arc stages this scene covers: turn" in p
     assert "opens at -3, closes at 2" in p
     assert "exactly one shot must set is_turn to true" in p.lower()
     assert "between 2 and 4 shots" in p
     assert "8 and 15 seconds" in p
     p2 = story.build_shots_user_prompt(
-        "{}",
+        _told(),
         dict(scene, arc_beats=["setup"]),
-        [],
-        None,
-        None,
         _guidance(),
         is_turn_scene=False,
     )
@@ -270,14 +276,13 @@ def test_build_beats_user_prompt_reinjects_bible_and_context():
         "is_turn": 1,
     }
     p = story.build_beats_user_prompt(
+        _told("Maya must cross the yard."),
         outline,
         scene,
         panel,
-        [],
         _guidance(),
         prev_panel_action="He watches",
         prev_framing="MCU, low, soft",
-        premise="Maya must cross the yard.",
         prev_end_state="He is at the gate, one hand on the latch.",
     )
     assert "Premise: Maya must cross the yard." in p
@@ -291,7 +296,7 @@ def test_build_beats_user_prompt_reinjects_bible_and_context():
     assert "2 to 4 beats" in p
     # opener variant
     p2 = story.build_beats_user_prompt(
-        outline, scene, dict(panel, is_turn=0), [], _guidance(), None, None
+        _told(), outline, scene, dict(panel, is_turn=0), _guidance(), None, None
     )
     assert "opening shot" in p2 and "WS or EWS" in p2
 
@@ -309,7 +314,7 @@ def test_beats_prompt_carries_brief_and_arc():
     scene = {"name": "S", "arc_beats": ["turn"], "brief": "B must break."}
     panel = {"action": "act", "duration_s": 10}
     p = story.build_beats_user_prompt(
-        outline, scene, panel, [], story.pacing_guidance("standard", 15.0), None, None
+        _told(), outline, scene, panel, _guidance(), None, None
     )
     assert "Scene brief: B must break." in p
     assert "Arc covered by this scene:\n- turn: T" in p
@@ -697,6 +702,37 @@ def test_lint_beats_rules():
         )
         == []
     )
+
+
+def test_names_do_not_change_the_language():
+    letter = "Joon finds a letter in the wall and carries it to the woman it was for."
+
+    def speech(said, premise):
+        return story.settle_language({"speech": said, "tone": "T"}, premise)["speech"]
+
+    korean = "The film is spoken in Korean. Joon says little."
+    assert speech(korean, letter) == "The film is spoken in English. Joon says little."
+    assert speech("English, in short lines.", letter) == "English, in short lines."
+    assert speech(None, letter) is None
+    assert speech(korean, letter + " They speak Korean.") == korean
+    # A premise in another language is not judged.
+    assert speech(korean, "준은 벽에서 편지를 발견한다.") == korean
+
+
+def test_planned_talk_needs_a_beat_in_which_somebody_speaks():
+    def lint(about, **beat):
+        return story.lint_beats(
+            [dict(_beat("WS"), **beat)],
+            is_turn_panel=False,
+            is_scene_opener=False,
+            planned_talk=about,
+        )
+
+    about = "Ruth admits to Ada that it is sold"
+    assert len(lint(about)) == 1 and about in lint(about)[0]
+    assert len(lint(about, exchange="Ruth silently holds out the receipt")) == 1
+    assert not lint(about, exchange="Ruth tells Ada it is sold")
+    assert not lint(None) and not lint("They part in silence")
 
 
 def test_describe_beat_framing():

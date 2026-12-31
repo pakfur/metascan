@@ -39,7 +39,9 @@ from metascan.core.clip_latents import latent_file
 from metascan.core.comfy_bindings import Bindings, GenerationParams, resolve_bindings
 from metascan.core.database_sqlite import infer_subject_type
 from metascan.core import h3_compiler as h3
+from metascan.core import ref_describe
 from metascan.core import shot_templates as templates
+from metascan.core import storyboard_context as context
 from metascan.core import storyboard_dialogue as talk
 from metascan.core import storyboard_film as film
 from metascan.core import storyboard_plan as plan
@@ -818,6 +820,53 @@ class StoryboardRunner:
             return result, violations
         return second, lint(second)
 
+    async def _describe_pictures(
+        self,
+        vlm: Any,
+        run: _Run,
+        tree: Dict[str, Any],
+        progress: Any,
+    ) -> Tuple[List[Dict[str, Any]], List[str]]:
+        """Give each subject that is only a picture its description, so that the
+        story is written about somebody. Only an empty text is ever filled in.
+        Returns what was filled, for the Undo, and what to tell the user."""
+        waiting = [
+            s
+            for s in tree["subjects"]
+            if not (s["description"] or "").strip() and ref_describe.subject_pictures(s)
+        ]
+        total = len(waiting) + 1
+        filled: List[Dict[str, Any]] = []
+        notes: List[str] = []
+        for done, subject in enumerate(waiting):
+            progress(done, total)
+            await self._checkpoint(run)
+            run.calls += 1
+            try:
+                seen = await ref_describe.describe_subject(vlm, subject)
+            except (VlmError, TimeoutError, RuntimeError, OSError, ValueError) as exc:
+                logger.warning(
+                    "Could not describe subject %s: %s",
+                    subject["id"],
+                    type(exc).__name__,
+                )
+                notes.append(f"The picture of {subject['name']} was not described.")
+                continue
+            finally:
+                self._call_done(run)
+            now = await asyncio.to_thread(self.db.get_subject, subject["id"])
+            if now is None or (now["description"] or "").strip():
+                continue  # deleted or written meanwhile
+            new = {"description": seen["description"]}
+            is_person = (now.get("subject_type") or "character") == "character"
+            if is_person and seen["voice"] and not now.get("voice"):
+                new["voice"] = seen["voice"]
+            await asyncio.to_thread(self.db.update_subject, subject["id"], **new)
+            subject.update(new)
+            filled.append({"id": subject["id"], "name": subject["name"], **new})
+        progress(len(waiting), total)
+        return filled, notes
+
     async def _beats_touched(self, panel: Dict[str, Any]) -> bool:
         """The shot's beats are not the ones a run read any more."""
         now = await asyncio.to_thread(self.db.list_beats, panel["id"])
@@ -847,31 +896,37 @@ class StoryboardRunner:
         # dropped by validate_beats_response with the usual warning.
         castable = story.castable_subjects(tree["subjects"])
         roster = {s["name"].strip().lower(): int(s["id"]) for s in castable}
-        # storyboards.story_scale widens/narrows the outline/scenes/shots
-        # stages together: grammar caps, the explicit shot-count prompt
-        # numbers, and max_tokens. "standard" reproduces the pre-scale
-        # behavior exactly; beats are bounded by the clip cap and don't
-        # scale.
-        scale = str(tree.get("story_scale") or "standard")
+        # The length moves the outline, scenes and shots stages together: grammar
+        # caps, the numbers in the prompts and max_tokens. Beats do not scale: the
+        # clip cap bounds them.
+        count = tree.get("shot_count")
+        scale = story.scale_of(str(tree.get("story_scale") or "standard"), count)
 
         progress = functools.partial(self._story_progress, run, stage)
         generate_validated = functools.partial(self._generate_validated, vlm, run)
 
         if stage == "outline":
-            progress(0, 1)
+            described, notes = await self._describe_pictures(vlm, run, tree, progress)
+            cap = float(shot_cap(tree.get("video_target")))
             outline, outline_warnings = await generate_validated(
                 "outline",
                 story.validate_outline_response,
                 lint=story.lint_outline,
                 system_prompt=story.STORY_OUTLINE_SYSTEM,
                 user_prompt=story.build_outline_user_prompt(
-                    tree["source_text"], tree["subjects"], scale
+                    tree["source_text"], tree["subjects"], scale, count, cap
                 ),
-                grammar=story.outline_grammar(scale),
+                grammar=story.outline_grammar(scale, count),
                 temperature=0.7,
                 max_tokens=story.stage_max_tokens("outline", scale),
                 timeout=600.0,
             )
+            outline = story.settle_plan(outline, cap)
+            outline = story.settle_language(outline, str(tree["source_text"] or ""))
+            notes += [
+                f"{name} is in none of the planned shots."
+                for name in story.missing_cast(outline, tree["subjects"])
+            ]
             await asyncio.to_thread(
                 self.db.update_storyboard,
                 storyboard_id,
@@ -900,40 +955,50 @@ class StoryboardRunner:
                     subject_type=infer_subject_type(subj["name"], subj["description"]),
                 )
                 created += 1
-            progress(1, 1)
-            return 1, outline_warnings, {}
+            self._progress(run, run.total, run.total)
+            # ``notes`` are for the user, the warnings for the log.
+            return 1, outline_warnings, {"described": described, "notes": notes}
 
         outline_json = tree.get("outline") or ""
         if not outline_json:
             raise StoryboardError(f"stage {stage!r} needs an outline first")
+        outline_data = context.outline_of(tree)
 
         if stage == "scenes":
             progress(0, 1)
-            arc: List[Dict[str, Any]] = []
-            try:
-                arc = json.loads(outline_json).get("arc") or []
-            except (TypeError, ValueError):
-                pass
+            arc = outline_data.get("arc") or []
+            planned = outline_data.get("shots") or []
+
+            def _lint_scenes(sc: List[Dict[str, Any]]) -> List[str]:
+                # The plan says which stages a scene covers, so only the charges
+                # are left to check.
+                out = (
+                    story.lint_scene_shots(sc, len(planned))
+                    + story.lint_scene_charges(story.assign_shots(sc, planned), [])
+                    if planned
+                    else story.lint_scene_charges(sc, arc)
+                )
+                for i, s in enumerate(sc, 1):
+                    out += wording.lint_choices(
+                        f"scene {i}", s, ("setting", "lighting")
+                    )
+                return out
+
             scenes, stage_warnings = await generate_validated(
                 "scenes",
                 story.validate_scenes_response,
-                lint=lambda sc: story.lint_scene_charges(sc, arc)
-                + [
-                    problem
-                    for i, s in enumerate(sc, 1)
-                    for problem in wording.lint_choices(
-                        f"scene {i}", s, ("setting", "lighting")
-                    )
-                ],
+                lint=_lint_scenes,
                 system_prompt=story.STORY_SCENES_SYSTEM,
                 user_prompt=story.build_scenes_user_prompt(
-                    outline_json, tree.get("source_text") or ""
+                    outline_data, tree.get("source_text") or ""
                 ),
-                grammar=story.scenes_grammar(scale),
+                grammar=story.scenes_grammar(scale, len(planned)),
                 temperature=0.7,
                 max_tokens=story.stage_max_tokens("scenes", scale),
                 timeout=300.0,
             )
+            if planned:
+                scenes = story.assign_shots(scenes, planned)
             new_ids, purged_files = await asyncio.to_thread(
                 purge_keeping_signal,
                 self.db,
@@ -972,9 +1037,6 @@ class StoryboardRunner:
                 if scene_ids is None or s["id"] in scene_ids
             ]
             total = len(targets)
-            done = 0
-            lock = asyncio.Lock()
-            made = 0
             shots_warnings: List[str] = []
             template_scenes: List[int] = []
             stamp_hash = templates.outline_hash(outline_json)
@@ -988,7 +1050,6 @@ class StoryboardRunner:
                 }
 
             async def _shots_for(idx: int, scene: Dict[str, Any]) -> int:
-                nonlocal done
                 tid = scene.get("template_id")
                 if tid:
                     # A user-selected shot-list template owns this scene's
@@ -1009,43 +1070,90 @@ class StoryboardRunner:
                         scene["id"],
                         composed_from=_stamp(str(tid)),
                     )
-                    async with lock:
-                        template_scenes.append(scene["id"])
-                        done += 1
-                        progress(done, total)
-                    return n_panels
-                prev_name = tree["scenes"][idx - 1]["name"] if idx > 0 else None
-                next_name = (
-                    tree["scenes"][idx + 1]["name"]
-                    if idx + 1 < len(tree["scenes"])
-                    else None
-                )
-                is_turn_scene = "turn" in (scene.get("arc_beats") or [])
-                async with sem:
-                    panels, warns = await generate_validated(
-                        f"shots ({scene['name']})",
-                        story.validate_shots_response,
-                        lint=lambda ps: story.lint_shots(ps, is_turn_scene),
-                        system_prompt=story.STORY_SHOTS_SYSTEM,
-                        user_prompt=story.build_shots_user_prompt(
-                            outline_json,
-                            scene,
-                            tree["subjects"],
-                            prev_name,
-                            next_name,
-                            guidance,
-                            is_turn_scene,
-                            tree.get("source_text") or "",
-                        ),
-                        grammar=story.shots_grammar(scale),
-                        temperature=0.6,
-                        max_tokens=story.stage_max_tokens("shots", scale),
-                        timeout=300.0,
+                    template_scenes.append(scene["id"])
+                    now = await asyncio.to_thread(
+                        self.db.get_storyboard_tree, storyboard_id
                     )
+                    if now is not None:  # the next scene reads how this one ends
+                        scene["panels"] = next(
+                            (
+                                s["panels"]
+                                for s in now["scenes"]
+                                if s["id"] == scene["id"]
+                            ),
+                            [],
+                        )
+                    return n_panels
+                planned = scene["story_shots"]
+                panels: List[Dict[str, Any]] = scene["panels"]
+                earlier = [
+                    str(p["action"]) for s in tree["scenes"][:idx] for p in s["panels"]
+                ]
+                is_turn_scene = (
+                    any(p.get("stage") == "turn" for p in planned)
+                    if planned
+                    else "turn" in (scene.get("arc_beats") or [])
+                )
+                parts = [
+                    planned[i : i + story.SHOTS_PER_CALL]
+                    for i in range(0, len(planned), story.SHOTS_PER_CALL)
+                ] or [[]]
+                for part in parts:
+                    written = [*earlier, *(str(p["action"]) for p in panels)]
+                    turn_now = (
+                        any(p.get("stage") == "turn" for p in part)
+                        if part
+                        else is_turn_scene
+                    )
+
+                    def _lint_shots(
+                        ps: List[Dict[str, Any]],
+                        turn: bool = turn_now,
+                        written: List[str] = written,
+                    ) -> List[str]:
+                        return story.lint_shots(ps, turn, written)
+
+                    async with sem:
+                        new, warns = await generate_validated(
+                            f"shots (scene {scene['id']})",
+                            functools.partial(
+                                story.validate_shots_response, planned=part
+                            ),
+                            lint=_lint_shots,
+                            system_prompt=story.STORY_SHOTS_SYSTEM,
+                            user_prompt=story.build_shots_user_prompt(
+                                context.tell(
+                                    tree,
+                                    scene,
+                                    before=len(panels),
+                                    after=len(panels),
+                                    about=" ".join(
+                                        [scene.get("brief") or ""]
+                                        + [p["happens"] for p in part]
+                                    ),
+                                ),
+                                scene,
+                                guidance,
+                                is_turn_scene,
+                                planned,
+                                len(panels),
+                                len(part),
+                            ),
+                            grammar=story.shots_grammar(scale, len(part)),
+                            temperature=0.6,
+                            max_tokens=(
+                                400 + 250 * len(part)
+                                if part
+                                else story.stage_max_tokens("shots", scale)
+                            ),
+                            timeout=300.0,
+                        )
+                    panels.extend(new)
+                    shots_warnings.extend(f"scene {idx + 1}: {w}" for w in warns)
                 if not is_turn_scene:
                     for p in panels:
                         p["is_turn"] = 0
-                _, purged_files = await asyncio.to_thread(
+                new_ids, purged_files = await asyncio.to_thread(
                     purge_keeping_signal,
                     self.db,
                     "scene",
@@ -1057,27 +1165,28 @@ class StoryboardRunner:
                 )
                 if purged_files:
                     await asyncio.to_thread(remove_files_to_trash, purged_files)
+                for p, pid in zip(panels, new_ids):
+                    p["id"] = pid
                 await asyncio.to_thread(
                     self.db.update_scene, scene["id"], composed_from=_stamp(None)
                 )
-                async with lock:
-                    done += 1
-                    progress(done, total)
-                    shots_warnings.extend(warns)
                 return len(panels)
 
-            results = await self._gather_run([_shots_for(i, s) for i, s in targets])
-            made = sum(results)
+            # The shots about to be replaced are no longer part of the story; what
+            # they were planned as is.
+            for _, s in targets:
+                s["story_shots"], s["panels"] = context.scene_plan(s), []
+            # In story order: each scene starts from how the one before it ends.
+            made = 0
+            for done, (i, s) in enumerate(targets):
+                progress(done, total)
+                made += await _shots_for(i, s)
+            progress(total, total)
             return made, shots_warnings, {"template_scenes": template_scenes}
 
         # The beats stage is sequential within a scene (each call sees how the
         # previous shot ended) and parallel across scenes; the dialogue stage
         # goes through the whole story in order.
-        outline_data: Dict[str, Any] = {}
-        try:
-            outline_data = json.loads(outline_json) or {}
-        except (TypeError, ValueError):
-            pass
         pacing = str(tree.get("pacing") or "standard")
         guidance = story.pacing_guidance(pacing, shot_cap(tree.get("video_target")))
         scene_work = [
@@ -1119,7 +1228,6 @@ class StoryboardRunner:
         total = sum(len(ids) for _, ids in scene_work)
         done = 0
         lock = asyncio.Lock()
-        premise = tree.get("source_text") or ""
         names = {int(s["id"]): str(s["name"]) for s in castable}
         # Where each scene leaves people, for the next scene's first shot.
         closing: Dict[int, Optional[str]] = {}
@@ -1131,6 +1239,17 @@ class StoryboardRunner:
         beats_warnings: List[str] = []
         numbers = joins.shot_numbers(tree)
         written_ids = {pid for _, ids in scene_work for pid in ids}
+        # Lines this run writes again are not part of the story so far.
+        heard = {
+            p["id"]: [
+                talk.said(ln, names)
+                for b in p.get("beats") or []
+                for ln in b.get("dialog") or []
+            ]
+            for s in tree["scenes"]
+            for p in s["panels"]
+            if p["id"] not in written_ids
+        }
 
         async def _beats_for_scene(scene: Dict[str, Any], target_ids: List[int]) -> int:
             nonlocal done
@@ -1213,6 +1332,12 @@ class StoryboardRunner:
                             prev_shot_sizes=prev_sizes,
                             prev_actions=prev_actions,
                             continues_from=held_beat,
+                            # The author's wish may be that nobody speaks.
+                            planned_talk=(
+                                None
+                                if asked is not None and asked.wish
+                                else (panel.get("story_shot") or {}).get("talk")
+                            ),
                         )
 
                     (beats, roster_warns), lint_warns = await generate_validated(
@@ -1221,18 +1346,26 @@ class StoryboardRunner:
                         lint=_lint,
                         system_prompt=story.STORY_BEATS_SYSTEM,
                         user_prompt=story.build_beats_user_prompt(
+                            context.tell(
+                                tree,
+                                scene,
+                                before=idx,
+                                after=idx + 1,
+                                spoken=heard,
+                                cast_only=True,
+                                about=str(panel["action"]),
+                            ),
                             outline_data,
                             scene,
                             panel,
-                            castable,
                             guidance,
                             prev_action,
                             prev_summary,
-                            premise,
                             prev_end,
                             continues,
                             wish=asked.wish if asked else None,
                             spoken=spoken,
+                            note=context.note_lines(panel),
                         ),
                         grammar=story.BEATS_GRAMMAR,
                         temperature=0.6,
@@ -1370,6 +1503,7 @@ class StoryboardRunner:
 
         warnings: List[str] = []
         earlier: List[Dict[str, Any]] = []
+        heard: Dict[int, List[str]] = {}  # panel id -> what is said in it
         made = done = 0
         progress(0, len(targets))
         for scene in tree["scenes"]:
@@ -1390,6 +1524,12 @@ class StoryboardRunner:
                         replaced[b["id"]], b["dialog"] = b.get("dialog") or [], []
             rooms = self._shot_rooms(tree, scene)
             plan = talk.SceneTalk.build(rooms, open_shots)
+            # The author's wish may be that nobody speaks.
+            by_plan = asked is None or not asked.wish
+            planned = {
+                i: str((scene["panels"][i].get("story_shot") or {}).get("talk") or "")
+                for i in (sorted(open_shots) if by_plan else [])
+            }
             written: Dict[str, List[Dict[str, Any]]] = {}
             if plan.labels and characters:
 
@@ -1417,9 +1557,10 @@ class StoryboardRunner:
                     lines: Dict[str, List[Dict[str, Any]]],
                     plan: talk.SceneTalk = plan,
                     scene: Dict[str, Any] = scene,
+                    planned: Dict[int, str] = planned,
                 ) -> List[str]:
                     out = talk.lint_dialogue(
-                        lines, plan, [e["text"] for e in earlier], name_by_id
+                        lines, plan, [e["text"] for e in earlier], name_by_id, planned
                     )
                     # Balance is judged on a whole scene, never on one shot.
                     if len(plan.shots) == len(open_shots):
@@ -1436,18 +1577,27 @@ class StoryboardRunner:
                     lint=_lint,
                     system_prompt=talk.STORY_DIALOGUE_SYSTEM,
                     user_prompt=talk.build_dialogue_user_prompt(
+                        context.tell(
+                            tree,
+                            scene,
+                            before=0,
+                            after=len(scene["panels"]),
+                            spoken=heard,
+                            cast_only=True,
+                            about=" ".join(str(p["action"]) for p in scene["panels"]),
+                        ),
                         outline,
-                        tree.get("source_text") or "",
                         scene,
                         scene["panels"],
                         plan,
                         characters,
-                        [talk.said(e, name_by_id) for e in earlier],
                         wish=asked.wish if asked else None,
                         current=current,
                     ),
                     grammar=talk.dialogue_grammar(
-                        list(plan.labels), [s["name"] for s in characters]
+                        list(plan.labels),
+                        [s["name"] for s in characters],
+                        plan.owed() if by_plan else (),
                     ),
                     temperature=0.7,
                     max_tokens=2000,
@@ -1467,13 +1617,19 @@ class StoryboardRunner:
             # What later scenes hear: this scene in order, fixed lines too.
             label_of = {pos: label for label, pos in plan.labels.items()}
             for si, shot in enumerate(plan.shots):
-                for bi, beat in enumerate(shot.beats):
-                    label = label_of.get((si, bi))
-                    earlier.extend(
-                        written.get(label, [])
-                        if label is not None
+                said = [
+                    line
+                    for bi, beat in enumerate(shot.beats)
+                    for line in (
+                        written.get(label_of[(si, bi)], [])
+                        if (si, bi) in label_of
                         else beat.get("dialog") or []
                     )
+                ]
+                earlier.extend(said)
+                heard[scene["panels"][si]["id"]] = [
+                    talk.said(line, name_by_id) for line in said
+                ]
             if scene["id"] in targets:
                 done += 1
                 progress(done, len(targets))

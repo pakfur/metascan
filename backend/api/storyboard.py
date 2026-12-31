@@ -48,6 +48,8 @@ from metascan.core.storyboard_film import annotate_film
 from metascan.core.storyboard_parse import ParseError
 from metascan.core.storyboard_runner import ConfirmRequiredError, StoryboardError
 from metascan.core.storyboard_story import (
+    MAX_SHOTS,
+    MIN_SHOTS,
     PACING_VALUES,
     SCENE_FUNCTION_VALUES,
     STORY_SCALES,
@@ -255,6 +257,7 @@ class StoryboardPatch(BaseModel):
     image_name_template: Optional[str] = None
     pacing: Optional[str] = None
     story_scale: Optional[str] = None
+    shot_count: Optional[int] = None
     geiru_drop: Optional[bool] = None
     auto_rewrite: Optional[bool] = None
 
@@ -582,6 +585,12 @@ async def patch_storyboard(storyboard_id: int, body: StoryboardPatch) -> Dict[st
         raise HTTPException(
             status_code=400,
             detail=f"pacing must be one of: {', '.join(PACING_VALUES)}",
+        )
+    count = fields.get("shot_count")
+    if count is not None and not MIN_SHOTS <= count <= MAX_SHOTS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"shot_count must be between {MIN_SHOTS} and {MAX_SHOTS}",
         )
     if "story_scale" in fields and fields["story_scale"] not in STORY_SCALES:
         raise HTTPException(
@@ -1263,10 +1272,7 @@ async def describe_subject(subject_id: int) -> Dict[str, Any]:
     subject = await svc.get_subject(subject_id)
     if subject is None:
         raise HTTPException(status_code=404, detail="subject not found")
-    refs = [
-        p for p in (subject.get("reference_path"), subject.get("reference_path_2")) if p
-    ]
-    if not refs:
+    if not rd.subject_pictures(subject):
         raise HTTPException(status_code=400, detail="no reference image set")
     try:
         model_id = pick_vlm_model(vlm)
@@ -1275,16 +1281,7 @@ async def describe_subject(subject_id: int) -> Dict[str, Any]:
     try:
         with interactive_vlm_hold("Subject describe"):
             await vlm.ensure_started(model_id)
-            raw = await vlm.generate_text(
-                system_prompt=rd.REF_DESCRIBE_SUBJECT_SYSTEM,
-                user_prompt=rd.SUBJECT_USER_PROMPT,
-                image_paths=[Path(to_native_path(p)) for p in refs],
-                grammar=rd.SUBJECT_DESCRIBE_GRAMMAR,
-                temperature=0.3,
-                max_tokens=400,
-                timeout=180.0,
-            )
-        return rd.validate_subject_describe(raw)
+            return await rd.describe_subject(vlm, subject)
     except (VlmError, TimeoutError, RuntimeError) as e:
         raise HTTPException(status_code=502, detail=str(e))
     except rd.DescribeError as e:

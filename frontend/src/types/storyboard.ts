@@ -359,6 +359,8 @@ export interface StoryboardSummary {
   batch_size: number
   pacing: string
   story_scale: string
+  /** The user's own number of shots; null: `story_scale` decides. */
+  shot_count: number | null
   geiru_drop: 0 | 1
   auto_rewrite: 0 | 1
   folder_id: string | null
@@ -397,19 +399,29 @@ export const TARGET_MODELS = ['sd', 'pony', 'flux1', 'flux2', 'zimage', 'chroma'
 export const PACINGS = ['contemplative', 'standard', 'propulsive'] as const
 
 // storyboards.story_scale — mirrors STORY_SCALES in
-// metascan/core/storyboard_story.py (grammar caps + shot-count guidance
-// + token budgets per compose run).
+// metascan/core/storyboard_story.py, whose plan_lo..plan_hi the labels name.
 export const STORY_SCALES = ['short', 'standard', 'extended'] as const
 export const STORY_SCALE_LABELS: Record<string, string> = {
-  short: 'Short: up to 4 scenes',
-  standard: 'Standard: 2 to 8 scenes',
-  extended: 'Long: up to 12 scenes with many shots',
+  short: 'Short: 4 to 6 shots',
+  standard: 'Standard: 8 to 12 shots',
+  extended: 'Long: 16 to 24 shots',
+}
+export const MIN_SHOTS = 2
+export const MAX_SHOTS = 24
+
+export interface OutlinePerson {
+  name: string
+  role?: string | null
+  wants?: string | null
+  manner?: string | null
 }
 
 /** `storyboards.outline`, as far as the UI reads it. */
 export interface Outline {
   logline?: string
   tone?: string
+  speech?: string | null
+  people?: OutlinePerson[]
   arc?: { beat: string; summary: string }[]
 }
 

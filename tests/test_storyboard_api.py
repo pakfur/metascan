@@ -1046,6 +1046,10 @@ def test_patch_cinematic_fields(client):
         client.patch(f"/api/storyboard/{sb}", json={"story_scale": None}).status_code
         == 400
     )
+    for count, code in ((7, 200), (1, 400), (25, 400), (None, 200), (24, 200)):
+        r = client.patch(f"/api/storyboard/{sb}", json={"shot_count": count})
+        assert r.status_code == code, count
+    assert client.get(f"/api/storyboard/{sb}").json()["shot_count"] == 24
 
     scene = client.post(f"/api/storyboard/{sb}/scenes", json={"name": "S"}).json()["id"]
     r = client.patch(

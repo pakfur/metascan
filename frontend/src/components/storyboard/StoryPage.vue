@@ -4,9 +4,12 @@ import { useDraft } from '../../composables/useDraft'
 import { useStoryboardStore } from '../../stores/storyboard'
 import {
   ASPECT_RATIOS,
+  MAX_SHOTS,
+  MIN_SHOTS,
   STORY_SCALES,
   STORY_SCALE_LABELS,
   type Outline,
+  type OutlinePerson,
 } from '../../types/storyboard'
 import { errorText } from '../../utils/gpuBusy'
 import CastCard from './CastCard.vue'
@@ -22,6 +25,16 @@ const hasScenes = computed(() => board.value.scenes.length > 0)
 let saving: Promise<unknown> = Promise.resolve()
 function save(fields: Parameters<typeof store.patchStoryboardFields>[0]): void {
   saving = store.patchStoryboardFields(fields)
+}
+
+/** Empty: the length decides. */
+function saveCount(field: HTMLInputElement): void {
+  const n = field.valueAsNumber
+  const count = Number.isNaN(n)
+    ? null
+    : Math.round(Math.min(MAX_SHOTS, Math.max(MIN_SHOTS, n)))
+  field.value = String(count ?? '')
+  if (count !== board.value.shot_count) save({ shot_count: count })
 }
 
 // ---- premise ---------------------------------------------------------------
@@ -102,6 +115,31 @@ function saveOutline(change: (o: Outline) => void): void {
   save({ outline: JSON.stringify(next) })
 }
 
+const same = (a: string, b: string): boolean =>
+  a.trim().toLowerCase() === b.trim().toLowerCase()
+/** Everyone who can act in the story, with what the outline says of them. */
+const people = computed<OutlinePerson[]>(() =>
+  board.value.subjects
+    .filter((s) => s.subject_type === 'character')
+    .map((s) => ({
+      ...outline.value?.people?.find((p) => same(p.name, s.name)),
+      name: s.name,
+    })),
+)
+const PERSON = [
+  { key: 'role', label: 'In the story' },
+  { key: 'wants', label: 'Wants' },
+  { key: 'manner', label: 'Manner' },
+] as const
+function savePerson(name: string, key: (typeof PERSON)[number]['key'], text: string): void {
+  saveOutline((o) => {
+    o.people ??= []
+    let person = o.people.find((p) => same(p.name, name))
+    if (!person) o.people.push((person = { name }))
+    person[key] = text || null
+  })
+}
+
 // ---- cast ------------------------------------------------------------------
 const cast = ref<HTMLElement | null>(null)
 async function addSubject(): Promise<void> {
@@ -158,12 +196,26 @@ function started(): void {
             <span>Length</span>
             <select
               :value="board.story_scale"
+              :disabled="board.shot_count !== null"
+              :title="board.shot_count !== null ? 'The number of shots decides' : undefined"
               @change="save({ story_scale: ($event.target as HTMLSelectElement).value })"
             >
               <option v-for="s in STORY_SCALES" :key="s" :value="s">
                 {{ STORY_SCALE_LABELS[s] }}
               </option>
             </select>
+          </label>
+          <label class="cell">
+            <span>Number of shots</span>
+            <input
+              type="number"
+              data-testid="shot-count"
+              placeholder="By length"
+              :min="MIN_SHOTS"
+              :max="MAX_SHOTS"
+              :value="board.shot_count ?? ''"
+              @change="saveCount($event.target as HTMLInputElement)"
+            />
           </label>
           <label class="cell">
             <span>Aspect ratio</span>
@@ -214,7 +266,7 @@ function started(): void {
             Rebuild the story…
           </button>
           <span class="muted">
-            For another length, or more or fewer scenes. It writes all scenes and shots anew; the
+            For another length or number of shots. It writes all scenes and shots anew; the
             cast stays.
           </span>
         </div>
@@ -235,6 +287,28 @@ function started(): void {
             :value="a.summary"
             :label="BEATS[a.beat] ?? a.beat"
             @save="saveOutline((o) => (o.arc![i].summary = $event))"
+          />
+        </div>
+      </section>
+
+      <section v-if="outline && hasScenes && people.length" data-testid="story-people">
+        <h2>What drives them</h2>
+        <div class="arc">
+          <TextField
+            :value="outline.speech"
+            label="How they talk"
+            placeholder="Who speaks to whom, how much, and in what way"
+            @save="saveOutline((o) => (o.speech = $event || null))"
+          />
+        </div>
+        <div v-for="p in people" :key="p.name" class="arc person">
+          <h3>{{ p.name }}</h3>
+          <TextField
+            v-for="f in PERSON"
+            :key="f.key"
+            :value="p[f.key]"
+            :label="f.label"
+            @save="savePerson(p.name, f.key, $event)"
           />
         </div>
       </section>
@@ -325,7 +399,7 @@ h2 {
 
 .cells {
   display: grid;
-  grid-template-columns: minmax(0, 2fr) minmax(0, 2fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 2fr) minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1fr);
   gap: 12px;
 }
 
@@ -336,7 +410,8 @@ h2 {
   font-size: 12px;
 }
 
-.cell select {
+.cell select,
+.cell input {
   width: 100%;
   height: 32px;
   padding: 0 6px;
@@ -346,6 +421,10 @@ h2 {
   color: var(--text-color);
   font: inherit;
   font-size: 13px;
+}
+
+.cell select:disabled {
+  opacity: 0.5;
 }
 
 .write {
@@ -400,6 +479,15 @@ h2 {
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+h3 {
+  margin: 0;
+  font-size: 14px;
+}
+
+.person {
+  margin-top: 4px;
 }
 
 .arc :deep(.tf) {

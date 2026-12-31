@@ -40,6 +40,11 @@ _SILENT_RE = re.compile(
     r"|\bin (?:\w+ )?silence\b|\bwordless(?:ly)?\b",
     re.I,
 )
+_TELLS_RE = re.compile(
+    r"\b(?:tells|admits|greets|demands|begs|orders|warns|promises|insists|thanks)\b",
+    re.I,
+)
+_GESTURE_RE = re.compile(r"\b(?:silen(?:t|tly|ce)|unspoken|nonverbal(?:ly)?)\b", re.I)
 # Speech that has not begun, is over, or is only wished for.
 _NOT_SPOKEN_RE = re.compile(
     r"\b(?:about to|as if to|as though to|tries to|trying to|wants to|before|after"
@@ -81,6 +86,23 @@ def says_speech(text: Any) -> Optional[str]:
             if not _NEGATED_RE.search(before) and not _NOT_SPOKEN_RE.search(before):
                 return m[0]
     return None
+
+
+def is_spoken(exchange: Any, action: Any = None) -> bool:
+    """Whether ``exchange`` (or a plan's talk) is said aloud. The model also
+    writes one for a look or a gesture ("silently hands her the map")."""
+    text = str(exchange or "").strip()
+    if not text:
+        return False
+    if says_speech(text) or says_speech(action):
+        return True
+    # "Ruth tells Ada; Ada takes it without speaking": one of them talks.
+    if any(
+        _TELLS_RE.search(c) and not _SILENT_RE.search(c) and not _GESTURE_RE.search(c)
+        for c in _CLAUSE_RE.split(text)
+    ):
+        return True
+    return not _GESTURE_RE.search(text) and not _SILENT_RE.search(text)
 
 
 def silent_people(text: Any, names: Mapping[int, str]) -> List[int]:

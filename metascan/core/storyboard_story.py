@@ -10,28 +10,39 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Dict,
+    List,
+    Mapping,
+    Optional,
+    Sequence,
+    Tuple,
+)
 
-from metascan.core.storyboard_wording import lint_choices, says_speech
+from metascan.core.storyboard_wording import is_spoken, lint_choices, says_speech
 from metascan.core.storyboard_parse import (
     ANGLE_VALUES,
     LENS_VALUES,
     SHOT_SIZE_VALUES,
 )
 
+if TYPE_CHECKING:
+    from metascan.core.storyboard_context import Told
+
 STAGES = ("outline", "scenes", "shots", "beats", "dialogue")
 
-# Per-storyboard story length (storyboards.story_scale). "standard" must
-# stay byte-identical to the pre-scale behavior: same grammar caps, same
-# prompt text, same token budgets. The other scales change three things
-# together -- the GBNF repetition caps (a hard ceiling the model cannot
-# exceed), the explicit shot-count instruction in the shots prompt (the
-# binding constraint in practice), and max_tokens (so a long list isn't
-# silently tail-truncated through _loads_array's salvage).
+# Per-storyboard story length (storyboards.story_scale): how many shots the film
+# plan has (``plan_lo``..``plan_hi``, unless storyboards.shot_count sets it), and
+# the grammar caps and token budgets that go with it. ``shot_*`` are for a scene
+# without a plan (added by hand, or from an older outline).
 STORY_SCALES = ("short", "standard", "extended")
 
 _SCALE_SPECS: Dict[str, Dict[str, Any]] = {
     "short": {
+        "plan_lo": 4,
+        "plan_hi": 6,
         "arc_hi": 3,  # arc: 2-4 entries
         "scene_lo": 0,  # scenes: 1-4
         "scene_hi": 3,
@@ -39,11 +50,13 @@ _SCALE_SPECS: Dict[str, Dict[str, Any]] = {
         "shot_factor": 0.5,
         "shot_cap": 4,
         "arc_hint": "Keep the arc tight: three or four arc entries.",
-        "outline_tokens": 2048,
+        "outline_tokens": 2800,
         "scenes_tokens": 2048,
         "shots_tokens": 1600,
     },
     "standard": {
+        "plan_lo": 8,
+        "plan_hi": 12,
         "arc_hi": 6,  # arc: 2-7 entries
         "scene_lo": 1,  # scenes: 2-8
         "scene_hi": 7,
@@ -51,11 +64,13 @@ _SCALE_SPECS: Dict[str, Dict[str, Any]] = {
         "shot_factor": 1.0,
         "shot_cap": 6,
         "arc_hint": None,
-        "outline_tokens": 2048,
+        "outline_tokens": 3800,
         "scenes_tokens": 2048,
         "shots_tokens": 1600,
     },
     "extended": {
+        "plan_lo": 16,
+        "plan_hi": 24,
         "arc_hi": 11,  # arc: 2-12 entries
         "scene_lo": 1,  # scenes: 2-12
         "scene_hi": 11,
@@ -67,15 +82,44 @@ _SCALE_SPECS: Dict[str, Dict[str, Any]] = {
             "repeating 'rising' stages between setup and resolution as "
             "the conflict escalates."
         ),
-        "outline_tokens": 3072,
+        "outline_tokens": 5600,
         "scenes_tokens": 4096,
         "shots_tokens": 3200,
     },
 }
 
 
+# The most shots a film plan can have: its answer must fit a small context.
+MAX_SHOTS = 24
+MIN_SHOTS = 2
+# The shortest a planned shot may be, in seconds.
+MIN_SHOT_S = 5.0
+# Shots written in one call. A longer scene takes more calls, each seeing the
+# shots before it.
+SHOTS_PER_CALL = 8
+
+
 def _scale_spec(scale: str) -> Dict[str, Any]:
     return _SCALE_SPECS.get(scale, _SCALE_SPECS["standard"])
+
+
+def scale_of(scale: str, count: Optional[int] = None) -> str:
+    """The length to write for: the user's own number of shots decides over the
+    length they chose."""
+    if not count:
+        return scale if scale in _SCALE_SPECS else "standard"
+    fits = (s for s in ("short", "standard") if count <= _SCALE_SPECS[s]["plan_hi"])
+    return next(fits, "extended")
+
+
+def plan_range(scale: str = "standard", count: Optional[int] = None) -> Tuple[int, int]:
+    """How many shots the film plan may have; ``count`` is the user's own
+    number."""
+    if count:
+        exact = max(MIN_SHOTS, min(MAX_SHOTS, int(count)))
+        return exact, exact
+    spec = _scale_spec(scale)
+    return int(spec["plan_lo"]), int(spec["plan_hi"])
 
 
 def stage_max_tokens(stage: str, scale: str = "standard") -> int:
@@ -231,9 +275,13 @@ def _alts(values: Tuple[str, ...], with_null: bool = True) -> str:
 
 
 _OUTLINE_TEMPLATE = (
-    r"""root ::= "{{" ws "\"logline\"" ws ":" ws string ws "," ws "\"tone\"" ws ":" ws string ws "," ws "\"pacing\"" ws ":" ws pacingv ws "," ws "\"duration_target_s\"" ws ":" ws number ws "," ws "\"subjects\"" ws ":" ws subjects ws "," ws "\"arc\"" ws ":" ws arc ws "}}"
+    r"""root ::= "{{" ws "\"logline\"" ws ":" ws string ws "," ws "\"tone\"" ws ":" ws string ws "," ws "\"pacing\"" ws ":" ws pacingv ws "," ws "\"subjects\"" ws ":" ws subjects ws "," ws "\"people\"" ws ":" ws people ws "," ws "\"speech\"" ws ":" ws string ws "," ws "\"arc\"" ws ":" ws arc ws "," ws "\"shots\"" ws ":" ws shots ws "}}"
 subjects ::= "[" ws subject (ws "," ws subject){{0,5}} ws "]"
 subject ::= "{{" ws "\"name\"" ws ":" ws string ws "," ws "\"description\"" ws ":" ws string ws "," ws "\"voice\"" ws ":" ws nullable ws "}}"
+people ::= "[" ws (person (ws "," ws person){{0,7}})? ws "]"
+person ::= "{{" ws "\"name\"" ws ":" ws string ws "," ws "\"role\"" ws ":" ws string ws "," ws "\"wants\"" ws ":" ws string ws "," ws "\"manner\"" ws ":" ws string ws "}}"
+shots ::= "[" ws shot (ws "," ws shot){{{shots_lo},{shots_hi}}} ws "]"
+shot ::= "{{" ws "\"stage\"" ws ":" ws arcbeat ws "," ws "\"happens\"" ws ":" ws string ws "," ws "\"because\"" ws ":" ws nullable ws "," ws "\"changes\"" ws ":" ws string ws "," ws "\"talk\"" ws ":" ws nullable ws "," ws "\"seconds\"" ws ":" ws number ws "}}"
 arc ::= "[" ws arcitem (ws "," ws arcitem){{1,{arc_hi}}} ws "]"
 arcitem ::= "{{" ws "\"beat\"" ws ":" ws arcbeat ws "," ws "\"summary\"" ws ":" ws string ws "}}"
 arcbeat ::= {arcbeat_alts}
@@ -244,10 +292,8 @@ pacingv ::= {pacing_alts}
 
 _SCENES_TEMPLATE = (
     r"""root ::= "[" ws scene (ws "," ws scene){{{scene_lo},{scene_hi}}} ws "]"
-scene ::= "{{" ws "\"name\"" ws ":" ws string ws "," ws "\"setting\"" ws ":" ws nullable ws "," ws "\"location\"" ws ":" ws nullable ws "," ws "\"time_of_day\"" ws ":" ws nullable ws "," ws "\"mood\"" ws ":" ws nullable ws "," ws "\"lighting\"" ws ":" ws nullable ws "," ws "\"arc_beats\"" ws ":" ws arcbeats ws "," ws "\"charge_in\"" ws ":" ws charge ws "," ws "\"charge_out\"" ws ":" ws charge ws "," ws "\"function\"" ws ":" ws scenefn ws "," ws "\"brief\"" ws ":" ws string ws "}}"
-arcbeats ::= "[" ws (arcbeat (ws "," ws arcbeat){{0,4}})? ws "]"
-arcbeat ::= {arcbeat_alts}
-scenefn ::= {scenefn_alts}
+scene ::= "{{" ws "\"name\"" ws ":" ws string ws "," ws "\"setting\"" ws ":" ws nullable ws "," ws "\"location\"" ws ":" ws nullable ws "," ws "\"time_of_day\"" ws ":" ws nullable ws "," ws "\"mood\"" ws ":" ws nullable ws "," ws "\"lighting\"" ws ":" ws nullable ws "," ws {covers} ws "," ws "\"charge_in\"" ws ":" ws charge ws "," ws "\"charge_out\"" ws ":" ws charge ws "," ws "\"function\"" ws ":" ws scenefn ws "," ws "\"brief\"" ws ":" ws string ws "}}"
+{covers_rules}scenefn ::= {scenefn_alts}
 charge ::= "-"? [0-5]
 """
     + _COMMON_RULES
@@ -261,45 +307,64 @@ shot ::= "{{" ws "\"action\"" ws ":" ws string ws "," ws "\"duration_s\"" ws ":"
 )
 
 
-def _build_scale_grammars(scale: str) -> Dict[str, str]:
+# A scene of a planned film says which shot it starts with; one from an outline
+# without a plan names the arc stages it covers.
+_COVERS_SHOTS = (r""""\"first_shot\"" ws ":" ws shotno""", "shotno ::= [1-9] [0-9]?\n")
+_COVERS_ARC = (
+    r""""\"arc_beats\"" ws ":" ws arcbeats""",
+    r"""arcbeats ::= "[" ws (arcbeat (ws "," ws arcbeat){0,4})? ws "]"
+arcbeat ::= """
+    + _alts(ARC_BEAT_VALUES, with_null=False)
+    + "\n",
+)
+
+# The shots of a planned scene: how many, how long and which is the turn is set.
+_PLANNED_SHOTS_TEMPLATE = (
+    r"""root ::= "[" ws shot (ws "," ws shot){{{more}}} ws "]"
+shot ::= "{{" ws "\"action\"" ws ":" ws string ws "," ws "\"subtext\"" ws ":" ws string ws "," ws "\"end_state\"" ws ":" ws string ws "}}"
+"""
+    + _COMMON_RULES
+)
+
+
+def outline_grammar(scale: str = "standard", count: Optional[int] = None) -> str:
+    lo, hi = plan_range(scale, count)
+    return _OUTLINE_TEMPLATE.format(
+        arcbeat_alts=_alts(ARC_BEAT_VALUES, with_null=False),
+        pacing_alts=_alts(PACING_VALUES, with_null=False),
+        arc_hi=_scale_spec(scale)["arc_hi"],
+        shots_lo=lo - 1,
+        shots_hi=hi - 1,
+    )
+
+
+def scenes_grammar(scale: str = "standard", planned: int = 0) -> str:
+    """``planned``: the number of shots in the film plan, 0 without one."""
     spec = _scale_spec(scale)
-    return {
-        "outline": _OUTLINE_TEMPLATE.format(
-            arcbeat_alts=_alts(ARC_BEAT_VALUES, with_null=False),
-            pacing_alts=_alts(PACING_VALUES, with_null=False),
-            arc_hi=spec["arc_hi"],
-        ),
-        "scenes": _SCENES_TEMPLATE.format(
-            arcbeat_alts=_alts(ARC_BEAT_VALUES, with_null=False),
-            scenefn_alts=_alts(SCENE_FUNCTION_VALUES),
-            scene_lo=spec["scene_lo"],
-            scene_hi=spec["scene_hi"],
-        ),
-        "shots": _SHOTS_TEMPLATE.format(shot_hi=spec["shot_hi"]),
-    }
+    lo, hi = int(spec["scene_lo"]), int(spec["scene_hi"])
+    if planned:
+        lo, hi = 0, min(hi, planned - 1)
+    covers, rules = _COVERS_SHOTS if planned else _COVERS_ARC
+    return _SCENES_TEMPLATE.format(
+        covers=covers,
+        covers_rules=rules,
+        scenefn_alts=_alts(SCENE_FUNCTION_VALUES),
+        scene_lo=lo,
+        scene_hi=hi,
+    )
 
 
-_SCALE_GRAMMARS: Dict[str, Dict[str, str]] = {
-    s: _build_scale_grammars(s) for s in STORY_SCALES
-}
-
-
-def outline_grammar(scale: str = "standard") -> str:
-    return _SCALE_GRAMMARS.get(scale, _SCALE_GRAMMARS["standard"])["outline"]
-
-
-def scenes_grammar(scale: str = "standard") -> str:
-    return _SCALE_GRAMMARS.get(scale, _SCALE_GRAMMARS["standard"])["scenes"]
-
-
-def shots_grammar(scale: str = "standard") -> str:
-    return _SCALE_GRAMMARS.get(scale, _SCALE_GRAMMARS["standard"])["shots"]
+def shots_grammar(scale: str = "standard", planned: int = 0) -> str:
+    """``planned``: exactly this many shots, whose length and turn are set."""
+    if planned:
+        return _PLANNED_SHOTS_TEMPLATE.format(more=planned - 1)
+    return _SHOTS_TEMPLATE.format(shot_hi=_scale_spec(scale)["shot_hi"])
 
 
 # Standard-scale constants, kept for existing imports.
-OUTLINE_GRAMMAR = _SCALE_GRAMMARS["standard"]["outline"]
-SCENES_GRAMMAR = _SCALE_GRAMMARS["standard"]["scenes"]
-SHOTS_GRAMMAR = _SCALE_GRAMMARS["standard"]["shots"]
+OUTLINE_GRAMMAR = outline_grammar()
+SCENES_GRAMMAR = scenes_grammar()
+SHOTS_GRAMMAR = shots_grammar()
 
 _BEATS_TEMPLATE = (
     r"""root ::= "[" ws beat (ws "," ws beat){{1,5}} ws "]"
@@ -361,56 +426,112 @@ def castable_subjects(
 
 
 def build_outline_user_prompt(
-    premise: str, subjects: Sequence[Mapping[str, Any]], scale: str = "standard"
+    premise: str,
+    subjects: Sequence[Mapping[str, Any]],
+    scale: str = "standard",
+    count: Optional[int] = None,
+    max_shot_s: float = 15.0,
 ) -> str:
     hint = _scale_spec(scale)["arc_hint"]
     hint_line = f"{hint}\n" if hint else ""
+    lo, hi = plan_range(scale, count)
+    number = f"exactly {lo}" if lo == hi else f"between {lo} and {hi}"
     return (
-        f"Premise:\n{premise}\n\nExisting subjects (reuse names verbatim; "
-        f"do not re-describe them):\n{_roster_lines(subjects)}\n\n"
-        f"{hint_line}"
-        "Write the story outline JSON."
+        f"PREMISE\n{premise}\n\n"
+        "EXISTING SUBJECTS (reuse these names word for word; do not describe them "
+        f"again)\n{_roster_lines(subjects)}\n\n"
+        f"LENGTH\n{hint_line}Plan {number} shots, each {MIN_SHOT_S:.0f} to "
+        f"{max_shot_s:.0f} seconds long.\n\n"
+        "Write the story outline JSON. The film is spoken in the language the "
+        "premise above is written in, unless the premise names another: where the "
+        "story is set and what people are called never change it."
     )
 
 
-def build_scenes_user_prompt(outline_json: str, premise: str = "") -> str:
+def _plan_line(n: int, shot: Mapping[str, Any]) -> str:
+    """One planned shot, as the scenes and the shots call read it."""
+    out = [
+        f"{n}. [{shot.get('stage') or 'no stage'}, "
+        f"{float(shot.get('seconds') or 0):.0f} s] {shot['happens']}"
+    ]
+    for label, key in (
+        ("Because", "because"),
+        ("Changes", "changes"),
+        ("They talk about", "talk"),
+    ):
+        if shot.get(key):
+            out.append(f"   {label}: {shot[key]}")
+    return "\n".join(out)
+
+
+def build_scenes_user_prompt(outline: Mapping[str, Any], premise: str = "") -> str:
     premise_block = (
         f"Premise (wins where the outline differs):\n{premise.strip()}\n\n"
         if premise.strip()
         else ""
     )
+    told = {k: v for k, v in outline.items() if k not in ("shots", "duration_target_s")}
+    shots = outline.get("shots") or []
+    plan = (
+        "SHOTS OF THE FILM, IN ORDER\n"
+        + "\n".join(_plan_line(i, s) for i, s in enumerate(shots, 1))
+        + "\n\nPut every shot in a scene: first_shot is the number of the shot a "
+        "scene starts with, and the scene runs until the next one starts. The first "
+        "scene starts with shot 1.\n\n"
+        if shots
+        else ""
+    )
     return (
-        f"{premise_block}Story outline:\n{outline_json}\n\n"
+        f"{premise_block}Story outline:\n{json.dumps(told, ensure_ascii=False)}\n\n"
+        f"{plan}"
         "Write the scene list JSON."
     )
 
 
 def build_shots_user_prompt(
-    outline_json: str,
+    told: "Told",
     scene: Mapping[str, Any],
-    subjects: Sequence[Mapping[str, Any]],
-    prev_scene_name: Optional[str],
-    next_scene_name: Optional[str],
     guidance: Mapping[str, float],
     is_turn_scene: bool,
-    premise: str = "",
+    planned: Sequence[Mapping[str, Any]] = (),
+    first: int = 0,
+    count: int = 0,
 ) -> str:
+    """``planned``: the scene's shots in the film plan; ``count`` of them, from
+    index ``first``, are written now."""
     arc = ", ".join(scene.get("arc_beats") or []) or "unspecified"
-    turn_directive = (
-        "This scene contains the story's TURN: exactly one shot must set "
-        "is_turn to true — the shot where the scene's emotional value "
-        "reverses. Every other shot sets is_turn false.\n"
-        if is_turn_scene
-        else "This scene does not contain the story's turn: every shot "
-        "sets is_turn false.\n"
-    )
     brief = f"Brief: {scene['brief']}\n" if scene.get("brief") else ""
+    if planned:
+        numbers = [str(i + 1) for i in range(first, first + count)]
+        task = "PLANNED SHOTS OF THIS SCENE\n" + "\n".join(
+            _plan_line(i, s) for i, s in enumerate(planned, 1)
+        ) + f"\n\nWrite one entry, in order, for each of these planned shots: " f"{', '.join(numbers)}. Each fills the seconds given." + (
+            " The shots before them are written already." if first else ""
+        )
+        wins = "STORY, SCENE, PLANNED SHOTS OF THIS SCENE, STORY SO FAR"
+    else:
+        turn = (
+            "This scene contains the story's TURN: exactly one shot must set "
+            "is_turn to true — the shot where the scene's emotional value "
+            "reverses. Every other shot sets is_turn false."
+            if is_turn_scene
+            else "This scene does not contain the story's turn: every shot "
+            "sets is_turn false."
+        )
+        task = (
+            f"LENGTH\n{turn}\n"
+            f"Produce between {int(guidance['shots_min'])} and "
+            f"{int(guidance['shots_max'])} shots, each lasting between "
+            f"{guidance['panel_min_s']:.0f} and {guidance['panel_max_s']:.0f} "
+            "seconds."
+        )
+        wins = "LENGTH, STORY, SCENE, STORY SO FAR"
     return (
-        "When two sections disagree, the earlier one in this list wins: "
-        "LENGTH, STORY, SCENE, OUTLINE.\n\n"
-        f"STORY\nPremise: {premise_text(premise) or 'not given'}\n\n"
-        f"OUTLINE\n{outline_json}\n\n"
-        f"SUBJECTS (use these exact names)\n{_roster_lines(subjects)}\n\n"
+        f"When two sections disagree, the earlier one in this list wins: {wins}.\n\n"
+        f"STORY\n{told.story}\n\n"
+        f"SUBJECTS (use these exact names)\n{told.people}\n\n"
+        f"{told.talks}"
+        f"STORY SO FAR\n{told.so_far}\n\n"
         f"SCENE\nScene to break into shots: {scene['name']}"
         f" — {scene.get('setting') or scene.get('location') or ''}\n"
         f"{brief}"
@@ -419,15 +540,9 @@ def build_shots_user_prompt(
         f"time: {scene.get('time_of_day') or 'unspecified'}\n"
         f"Arc stages this scene covers: {arc}\n"
         f"Emotional charge (protagonist's POV, -5..+5): opens at "
-        f"{scene.get('charge_in')}, closes at {scene.get('charge_out')}\n"
-        f"Previous scene: {prev_scene_name or '(story opening)'}\n"
-        f"Next scene: {next_scene_name or '(story ending)'}\n"
-        f"{turn_directive}\n"
-        "LENGTH\n"
-        f"Produce between {int(guidance['shots_min'])} and "
-        f"{int(guidance['shots_max'])} shots, each lasting between "
-        f"{guidance['panel_min_s']:.0f} and {guidance['panel_max_s']:.0f} "
-        "seconds.\n\n"
+        f"{scene.get('charge_in')}, closes at {scene.get('charge_out')}\n\n"
+        f"NEXT, AFTER THIS SCENE\n{told.next}\n\n"
+        f"{task}\n\n"
         "Write the shot list JSON."
     )
 
@@ -500,27 +615,38 @@ def hold_framing(
     return beats
 
 
+def beat_guidance(guidance: Mapping[str, float], duration_s: float) -> Dict[str, float]:
+    """The pacing's beat numbers for a shot of this length: a short one has no
+    room for as many."""
+    row = dict(guidance)
+    row["beats_max"] = max(2.0, min(row["beats_max"], duration_s // 2.5))
+    row["beats_min"] = min(row["beats_min"], row["beats_max"])
+    row["beat_asl_s"] = min(row["beat_asl_s"], duration_s / row["beats_min"])
+    return row
+
+
 def build_beats_user_prompt(
+    told: "Told",
     outline: Mapping[str, Any],
     scene: Mapping[str, Any],
     panel: Mapping[str, Any],
-    subjects: Sequence[Mapping[str, Any]],
     guidance: Mapping[str, float],
     prev_panel_action: Optional[str],
     prev_framing: Optional[str],
-    premise: str = "",
     prev_end_state: Optional[str] = None,
     continues: Optional[Mapping[str, Any]] = None,
     wish: Optional[str] = None,
     spoken: Sequence[str] = (),
+    note: str = "",
 ) -> str:
-    """``wish``: what the author asks for in this shot, whose beats are written
-    again. ``spoken``: the author's own lines, which stay in the shot.
+    """``note``: why this shot is in the film. ``wish``: what the author asks for
+    in this shot, whose beats are written again. ``spoken``: the author's own lines, which stay in the shot.
     ``prev_end_state`` is the state people are in when this shot starts;
     for a scene's first shot it comes from the scene before. ``continues``
     (``action``, ``moment``, ``seen``, ``beat``) replaces all of it for a clip
     that carries on from the previous one without a cut."""
     duration = float(panel.get("duration_s") or 12.0)
+    guidance = beat_guidance(guidance, duration)
     turn_line = (
         "This shot is the story's TURN: reserve its tightest framing for "
         "the beat where the turn lands.\n"
@@ -567,13 +693,12 @@ def build_beats_user_prompt(
     return (
         "When two sections disagree, the earlier one in this list wins: "
         f"{'WHAT THE AUTHOR ASKS FOR, ' if wish else ''}"
-        "LENGTH, THIS SHOT, BEFORE THIS SHOT, SCENE, STORY.\n\n"
+        "LENGTH, THIS SHOT, BEFORE THIS SHOT, SCENE, STORY, STORY SO FAR.\n\n"
         f"{asked}"
-        f"STORY\nPremise: {premise_text(premise) or 'not given'}\n"
-        f"Story logline: {outline.get('logline') or ''}\n"
-        f"Tone: {outline.get('tone') or 'unspecified'}\n\n"
-        f"SUBJECTS (assign per beat; exact names)\n"
-        f"{_roster_lines(subjects)}\n\n"
+        f"STORY\n{told.story}\n\n"
+        f"SUBJECTS (assign per beat; exact names)\n{told.people}\n\n"
+        f"{told.talks}"
+        f"STORY SO FAR\n{told.so_far}\n\n"
         f"SCENE\n{scene['name']} — setting: "
         f"{scene.get('setting') or scene.get('location') or 'unspecified'}\n"
         f"Time: {scene.get('time_of_day') or 'unspecified'}; "
@@ -582,8 +707,10 @@ def build_beats_user_prompt(
         f"{scene_context_block(outline, scene)}\n"
         f"BEFORE THIS SHOT\n{prev_block}\n"
         f"THIS SHOT\nShot: {panel['action']}\n"
+        f"{note}"
         f"Shot subtext: {panel.get('subtext') or 'unspecified'}\n"
         f"{end_line}{turn_line}\n"
+        f"NEXT, IN THE SHOT AFTER THIS ONE\n{told.next}\n\n"
         f"LENGTH\nTarget duration: {duration:.0f} seconds\n"
         f"Produce {int(guidance['beats_min'])} to "
         f"{int(guidance['beats_max'])} beats of roughly "
@@ -685,14 +812,86 @@ def validate_outline_response(raw: str) -> Dict[str, Any]:
     pacing = data.get("pacing")
     if pacing not in PACING_VALUES:
         pacing = "standard"
+    people = [
+        {
+            "name": _clean(p.get("name")),
+            **{k: _clean(p.get(k)) for k in ("role", "wants", "manner")},
+        }
+        for p in data.get("people") or []
+        if isinstance(p, dict) and _clean(p.get("name"))
+    ]
+    shots = [s for s in map(_planned_shot, data.get("shots") or []) if s is not None]
+    if shots:
+        duration = sum(s["seconds"] for s in shots)
     return {
         "logline": logline,
         "tone": tone,
         "pacing": pacing,
         "duration_target_s": duration,
         "subjects": subjects,
+        "people": people,
+        "speech": _clean(data.get("speech")),
         "arc": arc,
+        "shots": shots,
     }
+
+
+def _planned_shot(item: Any) -> Optional[Dict[str, Any]]:
+    happens = _clean(item.get("happens")) if isinstance(item, dict) else None
+    if not happens:
+        return None
+    try:
+        seconds = float(item.get("seconds") or 0)
+    except (TypeError, ValueError):
+        seconds = 0.0
+    return {
+        "stage": item.get("stage") if item.get("stage") in ARC_BEAT_VALUES else None,
+        "happens": happens,
+        **{k: _clean(item.get(k)) for k in ("because", "changes", "talk")},
+        "seconds": seconds if seconds > 0 else 10.0,
+    }
+
+
+def settle_plan(outline: Dict[str, Any], max_shot_s: float) -> Dict[str, Any]:
+    """The outline with the plan's arithmetic done in code: lengths the video
+    model can film, their sum, and one turn at most."""
+    shots: List[Dict[str, Any]] = []
+    turned = False
+    for shot in outline.get("shots") or []:
+        seconds = round(max(MIN_SHOT_S, min(float(max_shot_s), shot["seconds"])), 1)
+        stage = shot["stage"]
+        if stage == "turn" and turned:
+            stage = "climax"
+        turned = turned or stage == "turn"
+        shots.append({**shot, "seconds": seconds, "stage": stage})
+    if not shots:
+        return outline
+    total = round(sum(s["seconds"] for s in shots), 1)
+    return {**outline, "shots": shots, "duration_target_s": total}
+
+
+def assign_shots(
+    scenes: Sequence[Mapping[str, Any]], planned: Sequence[Mapping[str, Any]]
+) -> List[Dict[str, Any]]:
+    """Give each scene its run of the planned shots (``story_shots``) and the arc
+    stages they cover. Every shot lands in exactly one scene: a scene that does
+    not start after the one before it is dropped."""
+    kept: List[Tuple[int, Mapping[str, Any]]] = []
+    for scene in scenes:
+        start = int(scene.get("first_shot") or 0) if kept else 1
+        if not kept or kept[-1][0] < start <= len(planned):
+            kept.append((start, scene))
+    out: List[Dict[str, Any]] = []
+    for i, (start, scene) in enumerate(kept):
+        end = kept[i + 1][0] - 1 if i + 1 < len(kept) else len(planned)
+        shots = [dict(s) for s in planned[start - 1 : end]]
+        stages: List[str] = []
+        for s in shots:
+            if s.get("stage") and s["stage"] not in stages:
+                stages.append(s["stage"])
+        row = {k: v for k, v in scene.items() if k != "first_shot"}
+        out.append({**row, "story_shots": shots, "arc_beats": stages})
+    return out
 
 
 def _charge(v: Any) -> Optional[int]:
@@ -701,6 +900,10 @@ def _charge(v: Any) -> Optional[int]:
     except (TypeError, ValueError):
         return None
     return n if -5 <= n <= 5 else None
+
+
+def _shot_number(v: Any) -> Optional[int]:
+    return v if isinstance(v, int) and not isinstance(v, bool) and v > 0 else None
 
 
 def validate_scenes_response(raw: str) -> List[Dict[str, Any]]:
@@ -725,6 +928,7 @@ def validate_scenes_response(raw: str) -> List[Dict[str, Any]]:
                 "arc_beats": [
                     b for b in (sc.get("arc_beats") or []) if b in ARC_BEAT_VALUES
                 ],
+                "first_shot": _shot_number(sc.get("first_shot")),
                 "charge_in": _charge(sc.get("charge_in")),
                 "charge_out": _charge(sc.get("charge_out")),
                 "function": (
@@ -740,7 +944,11 @@ def validate_scenes_response(raw: str) -> List[Dict[str, Any]]:
     return scenes
 
 
-def validate_shots_response(raw: str) -> List[Dict[str, Any]]:
+def validate_shots_response(
+    raw: str, planned: Sequence[Mapping[str, Any]] = ()
+) -> List[Dict[str, Any]]:
+    """``planned``: the planned shots these were written for, one each. They set
+    the length and the turn."""
     data = _loads_array(raw)
     if not isinstance(data, list):
         raise StoryError("shots response is not a JSON array")
@@ -766,6 +974,15 @@ def validate_shots_response(raw: str) -> List[Dict[str, Any]]:
         )
     if not panels:
         raise StoryError("no shots in the response")
+    if planned:
+        if len(panels) != len(planned):
+            raise StoryError(
+                f"the response has {len(panels)} shots for {len(planned)} planned ones"
+            )
+        for panel, entry in zip(panels, planned):
+            panel["duration_s"] = float(entry["seconds"])
+            panel["is_turn"] = 1 if entry.get("stage") == "turn" else 0
+            panel["story_shot"] = dict(entry)
     return panels
 
 
@@ -965,12 +1182,106 @@ def lint_scene_dialogue(
     return out
 
 
+_LANGUAGE_RE = re.compile(
+    r"\b(?:Arabic|Bengali|Bulgarian|Cantonese|Chinese|Croatian|Czech|Danish|Dutch"
+    r"|Finnish|French|German|Greek|Hebrew|Hindi|Hungarian|Indonesian|Italian"
+    r"|Japanese|Korean|Mandarin|Norwegian|Persian|Polish|Portuguese|Romanian"
+    r"|Russian|Serbian|Spanish|Swahili|Swedish|Tagalog|Thai|Turkish|Ukrainian"
+    r"|Urdu|Vietnamese)\b"
+)
+_ENGLISH_RE = re.compile(r"\b(?:the|and|is|to|of|his|her|their|with|has|that)\b", re.I)
+
+
+def settle_language(outline: Mapping[str, Any], premise: str) -> Dict[str, Any]:
+    """``outline`` with its speech in English when the premise is in English and
+    never names the other language. The model takes one from the characters'
+    names, and keeps it when told. A premise in another language is not judged."""
+    out = dict(outline)
+    if out.get("speech") and len(_ENGLISH_RE.findall(premise)) >= 3:
+        told = premise.lower()
+        out["speech"] = _LANGUAGE_RE.sub(
+            lambda m: m[0] if m[0].lower() in told else "English", out["speech"]
+        )
+    return out
+
+
 def lint_outline(outline: Mapping[str, Any]) -> List[str]:
     return [
         problem
         for s in outline.get("subjects") or []
         for problem in lint_choices(s["name"], s, ("description", "voice"))
+    ] + lint_plan(outline)
+
+
+def lint_plan(outline: Mapping[str, Any]) -> List[str]:
+    """Whether the planned shots follow from one another and tell the whole arc."""
+    shots = outline.get("shots") or []
+    if not shots:
+        return []
+    out: List[str] = []
+    for i, s in enumerate(shots, 1):
+        if i > 1 and not s.get("because"):
+            out.append(
+                f"shot {i} has no because — name the earlier event that makes it "
+                "happen, or replace the shot with one that follows from the story"
+            )
+        changes = s.get("changes")
+        if not changes:
+            out.append(f"shot {i} has no changes — say what is different afterwards")
+        elif _same_words(changes, s["happens"]):
+            out.append(
+                f"shot {i}'s changes only repeat what happens — say what is "
+                "different afterwards, and for whom"
+            )
+    out.extend(_lint_repeats("shot", [{"action": s["happens"]} for s in shots], ()))
+    stages = [a["beat"] for a in outline.get("arc") or []]
+    turns = sum(1 for s in shots if s.get("stage") == "turn")
+    if "turn" in stages and turns != 1:
+        out.append(
+            "the arc has a turn, so exactly one shot must have the stage turn (you "
+            f"gave it to {turns})"
+        )
+    if stages and shots[-1].get("stage") != stages[-1]:
+        out.append(
+            f"the last shot must belong to {stages[-1]}, the end of the arc: the "
+            "film stops before its story does"
+        )
+    return out
+
+
+def missing_cast(
+    outline: Mapping[str, Any], subjects: Sequence[Mapping[str, Any]]
+) -> List[str]:
+    """The user's own characters whom no planned shot names."""
+    shots = outline.get("shots") or []
+    if not shots:
+        return []
+    text = " ".join(
+        str(s.get(k) or "")
+        for s in shots
+        for k in ("happens", "because", "changes", "talk")
+    ).lower()
+    return [
+        str(s["name"])
+        for s in castable_subjects(subjects)
+        if str(s["name"]).strip().lower() not in text
     ]
+
+
+def lint_scene_shots(scenes: Sequence[Mapping[str, Any]], planned: int) -> List[str]:
+    out: List[str] = []
+    before = 0
+    for i, scene in enumerate(scenes, 1):
+        start = scene.get("first_shot") or 0
+        if i == 1 and start != 1:
+            out.append("the first scene must start with shot 1")
+        elif i > 1 and not before < start <= planned:
+            out.append(
+                f"scene {i} must start with a shot after shot {before} and no later "
+                f"than shot {planned}; you gave {start or 'none'}"
+            )
+        before = max(before, start)
+    return out
 
 
 def lint_scene_charges(
@@ -1024,7 +1335,12 @@ def lint_scene_charges(
     return out
 
 
-def lint_shots(panels: Sequence[Mapping[str, Any]], scene_is_turn: bool) -> List[str]:
+def lint_shots(
+    panels: Sequence[Mapping[str, Any]],
+    scene_is_turn: bool,
+    earlier: Sequence[str] = (),
+) -> List[str]:
+    """``earlier``: the actions of the film's shots before these."""
     out: List[str] = []
     if scene_is_turn:
         turns = sum(1 for p in panels if p.get("is_turn"))
@@ -1048,7 +1364,7 @@ def lint_shots(panels: Sequence[Mapping[str, Any]], scene_is_turn: bool) -> List
                 "when it ends, their posture and what they hold"
             )
         out.extend(lint_choices(f"shot {i}", p, ("action", "end_state")))
-    out.extend(_lint_repeats("shot", panels, ()))
+    out.extend(_lint_repeats("shot", panels, earlier))
     return out
 
 
@@ -1056,6 +1372,11 @@ def _content_words(text: Any) -> frozenset:
     """A text's words worth comparing: no short words, no plural or verb s."""
     words = re.findall(r"[^\W\d_]{4,}", str(text or "").lower())
     return frozenset(w.rstrip("s") for w in words)
+
+
+def _same_words(a: Any, b: Any) -> bool:
+    one, two = _content_words(a), _content_words(b)
+    return len(one) >= 3 and len(one & two) >= 0.75 * len(one | two)
 
 
 def _lint_repeats(
@@ -1085,8 +1406,10 @@ def lint_beats(
     prev_shot_sizes: Sequence[Optional[str]] = (),
     prev_actions: Sequence[str] = (),
     continues_from: Optional[Mapping[str, Any]] = None,
+    planned_talk: Optional[str] = None,
 ) -> List[str]:
     """``prev_actions``: the beats of the scene's earlier shots.
+    ``planned_talk``: what people talk about in this shot, by the film's plan.
     ``continues_from``: the last beat of the clip this one carries on from
     without a cut. Its framing is held, so the rules that want another one do
     not count the join."""
@@ -1123,6 +1446,13 @@ def lint_beats(
                 "the first beat of a scene's opening shot must establish "
                 "the space wide: use WS or EWS"
             )
+    if is_spoken(planned_talk) and not any(
+        is_spoken(b.get("exchange"), b.get("action")) for b in beats
+    ):
+        out.append(
+            f"people talk in this shot ({planned_talk}) but no beat has an exchange "
+            "in which somebody speaks — give one to the beat where they say it"
+        )
     for i, b in enumerate(beats, 1):
         out.extend(
             lint_choices(f"beat {i}", b, ("action", "emotional_intent", "sound"))

@@ -75,8 +75,11 @@ the root CLAUDE.md still applies.
   a prompt of the user's own that they agreed to film. A premise or arc edit sets
   `scene.story_changed`; `StoryPage.vue` offers Undo (`story_undo`) or `FollowStoryDialog.vue`,
   where an unticked scene is left as it is (`leaveScenes`) and loses the mark.
-- **The Story page** (`StoryPage.vue`, `?view=story`): premise, title, length, aspect ratio, look,
-  arc, `CastCard`s. Without a `view` in the address a board with scenes opens on the film, one
+- **The Story page** (`StoryPage.vue`, `?view=story`): premise, title, length, number of shots
+  (empty = by length; a number turns Length off), aspect ratio, look, arc, "What drives them"
+  (`outline.speech` and `outline.people`, matched to the cast by name), `CastCard`s. The outline's
+  planned `shots` are not shown. `showCastNotes` in the store tells what the outline stage
+  described from pictures, with Undo. Without a `view` in the address a board with scenes opens on the film, one
   without on its story; the page sets `view=story` when it starts writing, or the first scene
   would switch it. A run it started ends in the film; a stopped one (`story.stage` null) stays.
   `write()` awaits the premise's PATCH, since the run reads it from the database. Rebuild asks

@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import re
 
 import pytest
 
@@ -11,9 +12,11 @@ from metascan.core import storyboard_story as story
 from metascan.core.database_sqlite import DatabaseManager
 from metascan.core.storyboard_runner import (
     ConfirmRequiredError,
+    OneShot,
     StoryboardError,
     StoryboardRunner,
 )
+from metascan.core.storyboard_wording import is_spoken
 
 pytestmark = pytest.mark.asyncio
 
@@ -292,7 +295,7 @@ async def test_stage_writes_in_story_order_with_earlier_lines(db, tmp_path, boar
     assert "Anna must sell the boat." in first and "low and dry" in first
     assert "Exchange: Anna asks Tom to help" in first
     assert "B1 [room for 7 words] On screen: Anna, Tom." in first
-    assert "(nothing yet)" in first
+    assert "(nothing yet" in first
     assert 'Anna: "Help me with the ropes."' in second and 'Tom: "No."' in second
     got = [[ln["subject_id"] for ln in b["dialog"]] for b in beats_of(db, sb)]
     assert got == [[anna], [tom], [], [tom]]
@@ -406,3 +409,72 @@ async def test_a_silent_person_gets_no_line():
     # nor does a line that is too long move there
     fit = talk.fit_shot(room([beat(4), mute]), {0: [line(words(20))]}, names)
     assert fit.dialog[1] == []
+
+
+# -- a beat in which somebody speaks gets a line ------------------------------
+
+
+async def test_only_a_spoken_exchange_is_spoken():
+    assert is_spoken("Ruth tells Ada the violin is gone; Ada stops moving")
+    assert is_spoken("Nela shouts at Marek to stop; he does not answer")
+    assert is_spoken("Ada wants the truth", "Ada asks a single quiet question")
+    assert is_spoken("Ruth offers Ada a light greeting; Ada only nods")
+    assert is_spoken("Ruth tells Ada it is sold. Ada receives it without speaking.")
+    assert not is_spoken(None) and not is_spoken(" ")
+    assert not is_spoken("The engineer silently presents the blueprint to Hanne")
+    assert not is_spoken("He writes without looking up; his silence is damning")
+
+
+async def test_a_spoken_beat_must_have_a_line():
+    spoken = {**beat(3), "exchange": "Ruth tells Ada it is gone"}
+    look = {**beat(3), "exchange": "Ada silently hands it back"}
+    plan = talk.SceneTalk.build([room([beat(3), spoken]), room([look, spoken])], {0, 1})
+    assert plan.owed() == ["B2", "B4"]
+    g = talk.dialogue_grammar(list(plan.labels), ["Ruth"], plan.owed())
+    root = g.splitlines()[0]
+    # B1 may be silent, B2 must speak, B3 may be silent, B4 must speak.
+    assert root == (
+        'root ::= "[" ws (line0 ws "," ws){0,2} said1 (ws "," ws line1)? '
+        '(ws "," ws line2){0,2} ws "," ws said3 (ws "," ws line3)? ws "]"'
+    )
+    assert r"\x00-\x20" in g  # its words cannot start with a blank
+    for name in re.findall(r"\b(?:said|line)\d\b", root):
+        assert f"\n{name} ::= " in g
+    # The author's line is on the beat already: nothing is owed there.
+    mine = {**spoken, "dialog": [line("Mine", source="user")]}
+    assert talk.SceneTalk.build([room([mine])], {0}).owed() == []
+
+
+async def test_planned_talk_without_a_line_is_sent_back():
+    plan = talk.SceneTalk.build([room([beat(3)]), room([beat(3)])], {0, 1})
+    about = {0: "Ruth admits it to Ada", 1: ""}
+    out = talk.lint_dialogue({}, plan, planned=about)
+    assert len(out) == 1 and "shot 1" in out[0]
+    assert not talk.lint_dialogue({"B1": [line("It is gone.")]}, plan, planned=about)
+    assert not talk.lint_dialogue({}, plan, planned={0: "She nods in silence"})
+
+
+async def test_the_stage_owes_lines_unless_the_author_wishes(db, tmp_path, board):
+    sb, _, _, panels = board
+
+    class Keeps(Vlm):
+        async def generate_text(self, *, user_prompt, grammar, **kw):
+            self.grammars = [*getattr(self, "grammars", []), grammar]
+            return await super().generate_text(user_prompt=user_prompt)
+
+    vlm = Keeps([say("B1", "Anna", "Help me.")], [say("B1", "Anna", "Please.")])
+    await runner_for(db, tmp_path, vlm).compose_story(sb, stages=("dialogue",))
+    assert all("said0 ::=" in g for g in vlm.grammars)
+
+    vlm = Keeps([])
+    runner = runner_for(db, tmp_path, vlm)
+    asked = OneShot(wish="Nobody speaks here", replace_lines=False)
+    with_wish = runner._begin_run
+    runner._begin_run = lambda *a, **k: _asked(with_wish(*a, **k), asked)
+    await runner.compose_story(sb, stages=("dialogue",), panel_ids=[panels[0]])
+    assert all("said0" not in g for g in vlm.grammars)
+
+
+def _asked(run, asked):
+    run.one_shot = asked
+    return run
