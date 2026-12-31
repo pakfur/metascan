@@ -396,6 +396,17 @@ V6_BACKUP_LOCK_TIMEOUT_S = 10.0
 DROP_COLUMN_MIN_SQLITE = (3, 35, 5)
 
 
+# Storyboard fields that never reached the video prompt; v9 drops them.
+STORYBOARD_FIELDS_V9 = (
+    ("beats", "composition"),
+    ("beats", "reveals"),
+    ("beats", "movement_motivation"),
+    ("scenes", "subtitle"),
+    ("scenes", "notes"),
+    ("storyboards", "notes"),
+)
+
+
 def _can_drop_columns() -> bool:
     """True when the SQLite this process runs can drop a column safely."""
     return sqlite3.sqlite_version_info >= DROP_COLUMN_MIN_SQLITE
@@ -1449,24 +1460,16 @@ class DatabaseManager:
                                   REFERENCES storyboards(id) ON DELETE CASCADE,
                     sort_order    INTEGER NOT NULL DEFAULT 0,
                     name          TEXT NOT NULL,
-                    subtitle      TEXT,
                     setting       TEXT,
                     location      TEXT,
                     time_of_day   TEXT,
                     mood          TEXT,
                     lighting      TEXT,
-                    notes         TEXT,
                     arc_beats     TEXT NOT NULL DEFAULT '[]',
                     charge_in     INTEGER,
                     charge_out    INTEGER
                 )
                 """
-            )
-            _idempotent_add_column(
-                conn,
-                "scenes",
-                "subtitle",
-                "ALTER TABLE scenes ADD COLUMN subtitle TEXT",
             )
             _idempotent_add_column(
                 conn,
@@ -1574,21 +1577,12 @@ class DatabaseManager:
                     prompt_source TEXT,
                     selected_image_id INTEGER REFERENCES beat_images(id)
                                       ON DELETE SET NULL,
-                    composition TEXT,
                     light_quality TEXT,
                     emotional_intent TEXT,
-                    reveals     TEXT,
-                    movement_motivation TEXT,
                     created_at  TEXT NOT NULL DEFAULT (datetime('now')),
                     updated_at  TEXT NOT NULL DEFAULT (datetime('now'))
                 )
                 """
-            )
-            _idempotent_add_column(
-                conn,
-                "beats",
-                "composition",
-                "ALTER TABLE beats ADD COLUMN composition TEXT",
             )
             _idempotent_add_column(
                 conn,
@@ -1601,18 +1595,6 @@ class DatabaseManager:
                 "beats",
                 "emotional_intent",
                 "ALTER TABLE beats ADD COLUMN emotional_intent TEXT",
-            )
-            _idempotent_add_column(
-                conn,
-                "beats",
-                "reveals",
-                "ALTER TABLE beats ADD COLUMN reveals TEXT",
-            )
-            _idempotent_add_column(
-                conn,
-                "beats",
-                "movement_motivation",
-                "ALTER TABLE beats ADD COLUMN movement_motivation TEXT",
             )
             # What people want from each other when they talk here: the beats
             # stage's note to the dialogue stage. NULL = nobody speaks.
@@ -2508,12 +2490,6 @@ class DatabaseManager:
             )
             _idempotent_add_column(
                 conn,
-                "storyboards",
-                "notes",
-                "ALTER TABLE storyboards ADD COLUMN notes TEXT",
-            )
-            _idempotent_add_column(
-                conn,
                 "generation_jobs",
                 "beat_id",
                 # Deliberately no REFERENCES clause -- same rationale as
@@ -2828,7 +2804,68 @@ class DatabaseManager:
                 self._migrate_to_v7(conn)
             if user_version < 8:
                 self._migrate_to_v8(conn)
+            if user_version < 9:
+                self._migrate_to_v9(conn)
             self._tombstone_fill = _legacy_tombstone_fill(conn)
+
+    def _migrate_to_v9(self, conn: sqlite3.Connection) -> None:
+        """user_version 8 -> 9: drops the storyboard fields nothing reads any
+        more (``STORYBOARD_FIELDS_V9``), text in them included. One
+        transaction, the version re-read under the write lock.
+
+        On an SQLite that cannot drop a column safely
+        (``DROP_COLUMN_MIN_SQLITE``), or when something else in the schema
+        names one (DROP COLUMN refuses; the savepoint undoes them all), they
+        stay, unread: they are nullable, so nothing has to write them. Any
+        other failure rolls back (still version 8) and raises
+        ``MigrationError``; the next open retries."""
+        dropped = 0
+        kept: Optional[str] = None
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            if int(conn.execute("PRAGMA user_version").fetchone()[0]) >= 9:
+                conn.rollback()  # another manager migrated meanwhile
+                return
+            present = [
+                (table, column)
+                for table, column in STORYBOARD_FIELDS_V9
+                if _has_column(conn, table, column)
+            ]
+            if present and not _can_drop_columns():
+                kept = f"SQLite {sqlite3.sqlite_version} cannot drop them safely"
+            elif present:
+                conn.execute("SAVEPOINT v9_drop")
+                try:
+                    for table, column in present:
+                        conn.execute(f"ALTER TABLE {table} DROP COLUMN {column}")
+                except sqlite3.OperationalError as exc:
+                    if not conn.in_transaction:
+                        raise
+                    conn.execute("ROLLBACK TO v9_drop")
+                    kept = str(exc)
+                else:
+                    dropped = len(present)
+                conn.execute("RELEASE v9_drop")
+            conn.execute("PRAGMA user_version = 9")
+            conn.commit()
+        except Exception as exc:
+            try:
+                conn.rollback()
+            except sqlite3.Error:
+                logger.exception("Rolling back the failed v9 migration raised")
+            raise MigrationError(
+                "Metascan could not upgrade its database to version 9 (unused "
+                f"storyboard fields): {exc}. Nothing was changed and the "
+                "database is still at version 8. To retry, start Metascan "
+                "again; if it fails the same way, report this message."
+            ) from exc
+        if kept is not None:
+            logger.warning("The unused storyboard fields stay, unread: %s", kept)
+        logger.log(
+            logging.INFO if dropped else logging.DEBUG,
+            "Database upgraded to version 9 (%d unused storyboard field(s) removed)",
+            dropped,
+        )
 
     def _migrate_to_v8(self, conn: sqlite3.Connection) -> None:
         """user_version 7 -> 8: the embedding worker's ``vlm_pending.jsonl``
@@ -4317,7 +4354,6 @@ class DatabaseManager:
             "aspect_ratio",
             "style_block",
             "negative",
-            "notes",
             "target_model",
             "architecture",
             "preset_id",
@@ -4358,13 +4394,11 @@ class DatabaseManager:
             "function",
             "name",
             "sort_order",
-            "subtitle",
             "setting",
             "location",
             "time_of_day",
             "mood",
             "lighting",
-            "notes",
             "reference_path",
             "arc_beats",
             "charge_in",
@@ -4430,11 +4464,8 @@ class DatabaseManager:
             "prompt",
             "prompt_locked",
             "prompt_source",
-            "composition",
             "light_quality",
             "emotional_intent",
-            "reveals",
-            "movement_motivation",
         }
     )
 
@@ -4451,14 +4482,13 @@ class DatabaseManager:
         base_seed: int = 0,
         batch_size: int = 4,
         source_text: Optional[str] = None,
-        notes: Optional[str] = None,
     ) -> int:
         with self.lock, self._get_connection() as conn:
             cur = conn.execute(
                 "INSERT INTO storyboards (name, source_text, aspect_ratio, "
                 "style_block, negative, target_model, architecture, "
-                "preset_id, base_seed, batch_size, notes) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "preset_id, base_seed, batch_size) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     name,
                     source_text,
@@ -4470,7 +4500,6 @@ class DatabaseManager:
                     preset_id,
                     base_seed,
                     batch_size,
-                    notes,
                 ),
             )
             conn.commit()
@@ -4929,13 +4958,11 @@ class DatabaseManager:
         *,
         name: str,
         sort_order: int = 0,
-        subtitle: Optional[str] = None,
         setting: Optional[str] = None,
         location: Optional[str] = None,
         time_of_day: Optional[str] = None,
         mood: Optional[str] = None,
         lighting: Optional[str] = None,
-        notes: Optional[str] = None,
         reference_path: Optional[str] = None,
         function: Optional[str] = None,
         brief: Optional[str] = None,
@@ -4949,20 +4976,18 @@ class DatabaseManager:
         with self.lock, self._get_connection() as conn:
             cur = conn.execute(
                 "INSERT INTO scenes (storyboard_id, sort_order, name, "
-                "subtitle, setting, location, time_of_day, mood, lighting, "
-                "notes, reference_path, function, brief, template_id) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "setting, location, time_of_day, mood, lighting, "
+                "reference_path, function, brief, template_id) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     storyboard_id,
                     sort_order,
                     name,
-                    subtitle,
                     setting,
                     location,
                     time_of_day,
                     mood,
                     lighting,
-                    notes,
                     posix_reference_path,
                     function,
                     brief,
@@ -5014,7 +5039,7 @@ class DatabaseManager:
     def merge_scenes(self, scene_ids: List[int]) -> int:
         """Fold two or more ADJACENT scenes into the first (by sort_order)
         and return its id. Deterministic, no VLM: descriptors come from the
-        first scene, ``charge_out`` from the last, ``brief``/``notes`` are
+        first scene, ``charge_out`` from the last, ``brief`` is
         joined, ``arc_beats`` is the ordered union, ``template_id`` is
         cleared (the user picks again for the merged unit). The absorbed
         scenes' panels are re-parented after the survivor's own panels --
@@ -5084,12 +5109,11 @@ class DatabaseManager:
                 "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             }
             conn.execute(
-                "UPDATE scenes SET brief = ?, notes = ?, arc_beats = ?, "
+                "UPDATE scenes SET brief = ?, arc_beats = ?, "
                 "charge_out = ?, template_id = NULL, composed_from = ?, "
                 "story_from = ? WHERE id = ?",
                 (
                     _join("brief"),
-                    _join("notes"),
                     _json.dumps(arc),
                     last.get("charge_out"),
                     _json.dumps(stamp),
@@ -6282,11 +6306,10 @@ class DatabaseManager:
                     "INSERT INTO beats (panel_id, sort_order, duration_s, "
                     "action, shot_size, angle, lens, subject_ids, "
                     "camera_motion, camera_amplitude, camera_speed, "
-                    "is_cut, dialog, sound, composition, light_quality, "
-                    "emotional_intent, reveals, movement_motivation, kind, "
-                    "exchange) "
+                    "is_cut, dialog, sound, light_quality, "
+                    "emotional_intent, kind, exchange) "
                     "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "
-                    "?, ?, ?, ?, ?)",
+                    "?, ?)",
                     (
                         panel_id,
                         b.get("sort_order", i),
@@ -6302,11 +6325,8 @@ class DatabaseManager:
                         int(b.get("is_cut", 0)),
                         _json.dumps(list(b.get("dialog") or [])),
                         b.get("sound"),
-                        b.get("composition"),
                         b.get("light_quality"),
                         b.get("emotional_intent"),
-                        b.get("reveals"),
-                        b.get("movement_motivation"),
                         b.get("kind"),
                         b.get("exchange"),
                     ),
@@ -6452,7 +6472,8 @@ class DatabaseManager:
             }
 
             def _content(beat: Mapping[str, Any]) -> Dict[str, Any]:
-                return {k: v for k, v in beat.items() if k != "updated_at"}
+                # A version saved before v9 still names the dropped columns.
+                return {k: beat[k] for k in beat_columns & set(beat) - {"updated_at"}}
 
             for panel in data["panels"]:
                 pid = int(panel["id"])
@@ -6677,21 +6698,19 @@ class DatabaseManager:
             for i, sc in enumerate(scenes):
                 cur = conn.execute(
                     "INSERT INTO scenes (storyboard_id, sort_order, name, "
-                    "subtitle, setting, location, time_of_day, mood, "
-                    "lighting, notes, arc_beats, charge_in, charge_out, "
+                    "setting, location, time_of_day, mood, "
+                    "lighting, arc_beats, charge_in, charge_out, "
                     "function, brief) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         storyboard_id,
                         i,
                         sc["name"],
-                        sc.get("subtitle"),
                         sc.get("setting"),
                         sc.get("location"),
                         sc.get("time_of_day"),
                         sc.get("mood"),
                         sc.get("lighting"),
-                        sc.get("notes"),
                         _json.dumps(list(sc.get("arc_beats") or [])),
                         sc.get("charge_in"),
                         sc.get("charge_out"),

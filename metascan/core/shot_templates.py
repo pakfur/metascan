@@ -35,7 +35,6 @@ from metascan.core.storyboard_story import (
     CAMERA_AMPLITUDE_VALUES,
     CAMERA_MOTION_VALUES,
     CAMERA_SPEED_VALUES,
-    COMPOSITION_VALUES,
     SCENE_FUNCTION_VALUES,
     _COMMON_RULES,
     _loads_array,
@@ -85,7 +84,6 @@ class Camera:
     shot_size: str
     angle: str
     lens: str
-    composition: str
     camera_motion: str
     camera_amplitude: Optional[str] = None
     camera_speed: Optional[str] = None
@@ -247,9 +245,6 @@ def parse_template(data: Mapping[str, Any], *, where: str = "template") -> ShotT
                 ),
                 angle=_enum(f"{cw}.angle", cam.get("angle"), ANGLE_VALUES),
                 lens=_enum(f"{cw}.lens", cam.get("lens"), LENS_VALUES),
-                composition=_enum(
-                    f"{cw}.composition", cam.get("composition"), COMPOSITION_VALUES
-                ),
                 camera_motion=motion,
                 camera_amplitude=amplitude,
                 camera_speed=speed,
@@ -454,7 +449,6 @@ def build_role_bind_user_prompt(
     return (
         f"Story logline: {outline.get('logline') or ''}\n"
         f"Scene: {scene['name']} — {scene.get('setting') or scene.get('location') or ''}\n"
-        f"Scene notes: {scene.get('notes') or 'none'}\n"
         f"{scene_context_block(outline, scene)}"
         f"Scene function: {template.function}\n\n"
         f"Template roles:\n{roles}\n\n"
@@ -515,14 +509,11 @@ def instantiate(
                     "shot_size": cam.shot_size,
                     "angle": cam.angle,
                     "lens": cam.lens,
-                    "composition": cam.composition,
                     "camera_motion": cam.camera_motion,
                     "camera_amplitude": cam.camera_amplitude,
                     "camera_speed": cam.camera_speed,
-                    "movement_motivation": None,
                     "light_quality": None,
                     "action": "",
-                    "reveals": None,
                     "emotional_intent": None,
                     "sound": None,
                     "dialog": [],
@@ -572,7 +563,6 @@ def _camera_phrase(cam: Camera) -> str:
         cam.shot_size,
         cam.angle,
         f"{cam.lens} lens",
-        cam.composition.replace("_", " "),
     ]
     motion = cam.camera_motion.replace("_", " ")
     if cam.camera_amplitude or cam.camera_speed:
@@ -638,7 +628,6 @@ def build_fill_user_prompt(
         f"Time: {scene.get('time_of_day') or 'unspecified'}; "
         f"lighting: {scene.get('lighting') or 'unspecified'}; "
         f"mood: {scene.get('mood') or 'unspecified'}\n"
-        f"Scene notes: {scene.get('notes') or 'none'}\n"
         f"{scene_context_block(outline, scene)}"
         f"Scene function: {template.function}\n\n"
         f"Cast:\n{roles}\n"
@@ -701,7 +690,6 @@ def apply_fill(
     beats = panel["beats"]
     for sl, beat, f in zip(section.slots, beats, fill):
         beat["action"] = f["action"]
-        beat["reveals"] = f.get("reveals")
         beat["emotional_intent"] = f.get("emotional_intent")
         beat["sound"] = f.get("sound")
         if sl.dialog_slot:
@@ -755,7 +743,6 @@ def conform(
                 "shot_size": cam.shot_size,
                 "angle": cam.angle,
                 "lens": cam.lens,
-                "composition": cam.composition,
                 "camera_motion": cam.camera_motion,
                 "camera_amplitude": cam.camera_amplitude,
                 "camera_speed": cam.camera_speed,

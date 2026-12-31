@@ -111,16 +111,6 @@ CAMERA_AMPLITUDE_VALUES = ("small", "large")
 CAMERA_SPEED_VALUES = ("slow", "fast")
 ARC_BEAT_VALUES = ("setup", "rising", "turn", "climax", "resolution")
 PACING_VALUES = ("contemplative", "standard", "propulsive")
-COMPOSITION_VALUES = (
-    "thirds_left",
-    "thirds_right",
-    "centered",
-    "symmetrical",
-    "negative_space",
-    "frame_in_frame",
-    "leading_lines",
-    "deep_staging",
-)
 LIGHT_QUALITY_VALUES = (
     "hard",
     "soft",
@@ -254,7 +244,7 @@ pacingv ::= {pacing_alts}
 
 _SCENES_TEMPLATE = (
     r"""root ::= "[" ws scene (ws "," ws scene){{{scene_lo},{scene_hi}}} ws "]"
-scene ::= "{{" ws "\"name\"" ws ":" ws string ws "," ws "\"subtitle\"" ws ":" ws nullable ws "," ws "\"setting\"" ws ":" ws nullable ws "," ws "\"location\"" ws ":" ws nullable ws "," ws "\"time_of_day\"" ws ":" ws nullable ws "," ws "\"mood\"" ws ":" ws nullable ws "," ws "\"lighting\"" ws ":" ws nullable ws "," ws "\"notes\"" ws ":" ws nullable ws "," ws "\"arc_beats\"" ws ":" ws arcbeats ws "," ws "\"charge_in\"" ws ":" ws charge ws "," ws "\"charge_out\"" ws ":" ws charge ws "," ws "\"function\"" ws ":" ws scenefn ws "," ws "\"brief\"" ws ":" ws string ws "}}"
+scene ::= "{{" ws "\"name\"" ws ":" ws string ws "," ws "\"setting\"" ws ":" ws nullable ws "," ws "\"location\"" ws ":" ws nullable ws "," ws "\"time_of_day\"" ws ":" ws nullable ws "," ws "\"mood\"" ws ":" ws nullable ws "," ws "\"lighting\"" ws ":" ws nullable ws "," ws "\"arc_beats\"" ws ":" ws arcbeats ws "," ws "\"charge_in\"" ws ":" ws charge ws "," ws "\"charge_out\"" ws ":" ws charge ws "," ws "\"function\"" ws ":" ws scenefn ws "," ws "\"brief\"" ws ":" ws string ws "}}"
 arcbeats ::= "[" ws (arcbeat (ws "," ws arcbeat){{0,4}})? ws "]"
 arcbeat ::= {arcbeat_alts}
 scenefn ::= {scenefn_alts}
@@ -313,11 +303,10 @@ SHOTS_GRAMMAR = _SCALE_GRAMMARS["standard"]["shots"]
 
 _BEATS_TEMPLATE = (
     r"""root ::= "[" ws beat (ws "," ws beat){{1,5}} ws "]"
-beat ::= "{{" ws "\"duration_s\"" ws ":" ws number ws "," ws "\"action\"" ws ":" ws string ws "," ws "\"reveals\"" ws ":" ws string ws "," ws "\"emotional_intent\"" ws ":" ws string ws "," ws "\"shot_size\"" ws ":" ws shotsize ws "," ws "\"angle\"" ws ":" ws angle ws "," ws "\"lens\"" ws ":" ws lens ws "," ws "\"composition\"" ws ":" ws composition ws "," ws "\"light_quality\"" ws ":" ws lightq ws "," ws "\"subjects\"" ws ":" ws namelist ws "," ws "\"camera_motion\"" ws ":" ws motion ws "," ws "\"camera_amplitude\"" ws ":" ws amplitude ws "," ws "\"camera_speed\"" ws ":" ws speed ws "," ws "\"movement_motivation\"" ws ":" ws nullable ws "," ws "\"is_cut\"" ws ":" ws boolean ws "," ws "\"sound\"" ws ":" ws nullable ws "," ws "\"exchange\"" ws ":" ws nullable ws "}}"
+beat ::= "{{" ws "\"duration_s\"" ws ":" ws number ws "," ws "\"action\"" ws ":" ws string ws "," ws "\"reveals\"" ws ":" ws string ws "," ws "\"emotional_intent\"" ws ":" ws string ws "," ws "\"shot_size\"" ws ":" ws shotsize ws "," ws "\"angle\"" ws ":" ws angle ws "," ws "\"lens\"" ws ":" ws lens ws "," ws "\"light_quality\"" ws ":" ws lightq ws "," ws "\"subjects\"" ws ":" ws namelist ws "," ws "\"camera_motion\"" ws ":" ws motion ws "," ws "\"camera_amplitude\"" ws ":" ws amplitude ws "," ws "\"camera_speed\"" ws ":" ws speed ws "," ws "\"movement_motivation\"" ws ":" ws nullable ws "," ws "\"is_cut\"" ws ":" ws boolean ws "," ws "\"sound\"" ws ":" ws nullable ws "," ws "\"exchange\"" ws ":" ws nullable ws "}}"
 shotsize ::= {shotsize_alts}
 angle ::= {angle_alts}
 lens ::= {lens_alts}
-composition ::= {composition_alts}
 lightq ::= {lightq_alts}
 namelist ::= "[" ws (string (ws "," ws string){{0,5}})? ws "]"
 motion ::= {motion_alts}
@@ -331,7 +320,6 @@ BEATS_GRAMMAR = _BEATS_TEMPLATE.format(
     shotsize_alts=_alts(SHOT_SIZE_VALUES),
     angle_alts=_alts(ANGLE_VALUES),
     lens_alts=_alts(LENS_VALUES),
-    composition_alts=_alts(COMPOSITION_VALUES),
     lightq_alts=_alts(LIGHT_QUALITY_VALUES),
     motion_alts=_alts(CAMERA_MOTION_VALUES),
     amplitude_alts=_alts(CAMERA_AMPLITUDE_VALUES),
@@ -729,13 +717,11 @@ def validate_scenes_response(raw: str) -> List[Dict[str, Any]]:
         scenes.append(
             {
                 "name": name,
-                "subtitle": _clean(sc.get("subtitle")),
                 "setting": _clean(sc.get("setting")),
                 "location": _clean(sc.get("location")),
                 "time_of_day": _clean(sc.get("time_of_day")),
                 "mood": _clean(sc.get("mood")),
                 "lighting": _clean(sc.get("lighting")),
-                "notes": _clean(sc.get("notes")),
                 "arc_beats": [
                     b for b in (sc.get("arc_beats") or []) if b in ARC_BEAT_VALUES
                 ],
@@ -855,17 +841,14 @@ def validate_beats_response(
             "sound": _clean(b.get("sound")),
             "dialog": dialog,
             "exchange": _clean(b.get("exchange")),
-            "composition": (
-                b.get("composition")
-                if b.get("composition") in COMPOSITION_VALUES
-                else None
-            ),
             "light_quality": (
                 b.get("light_quality")
                 if b.get("light_quality") in LIGHT_QUALITY_VALUES
                 else None
             ),
             "emotional_intent": _clean(b.get("emotional_intent")),
+            # Asked for so that the model gives a reason (lint_beats reads
+            # them); not stored.
             "reveals": _clean(b.get("reveals")),
             "movement_motivation": _clean(b.get("movement_motivation")),
         }
@@ -910,7 +893,6 @@ def describe_beat_framing(beat: Mapping[str, Any]) -> str:
         beat.get("shot_size"),
         beat.get("angle"),
         beat.get("lens"),
-        beat.get("composition"),
         beat.get("light_quality"),
     ]
     present = [str(b) for b in bits if b]

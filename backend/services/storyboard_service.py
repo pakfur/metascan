@@ -409,6 +409,3 @@ class StoryboardService:
 
     async def select_beat_image(self, beat_id: int, image_id: Optional[int]) -> bool:
         return await asyncio.to_thread(self.db.select_beat_image, beat_id, image_id)
-
-    async def beat_exists(self, beat_id: int) -> bool:
-        return await asyncio.to_thread(_row_exists_sync, self.db, "beats", beat_id)

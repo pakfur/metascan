@@ -293,17 +293,6 @@ def test_patch_storyboard_null_name_is_400(client):
     assert "name" in r.json()["detail"]
 
 
-def test_storyboard_patch_notes(client, storyboard_id):
-    r = client.patch(f"/api/storyboard/{storyboard_id}", json={"notes": "n"})
-    assert r.status_code == 200
-
-
-def test_storyboard_create_persists_notes(client):
-    sid = _create_storyboard(client, notes="n")
-    tree = client.get(f"/api/storyboard/{sid}").json()
-    assert tree["notes"] == "n"
-
-
 def test_create_storyboard_defaults_base_seed_and_clamps_batch_size(client):
     r = client.post(
         "/api/storyboard",
@@ -650,51 +639,34 @@ def test_scene_crud(client):
     assert r.json() == {"status": "deleted"}
 
 
-def test_patch_scene_null_notes_clears_it(client):
-    sid = _create_storyboard(client)
-    scene_id = client.post(
-        f"/api/storyboard/{sid}/scenes", json={"name": "Scene 1", "notes": "foggy"}
-    ).json()["id"]
-
-    r = client.patch(f"/api/storyboard/scenes/{scene_id}", json={"notes": None})
-    assert r.status_code == 200
-
-    tree = client.get(f"/api/storyboard/{sid}").json()
-    assert tree["scenes"][0]["notes"] is None
-
-
-def test_scene_subtitle_and_setting_roundtrip(client):
+def test_scene_setting_roundtrip(client):
     sid = _create_storyboard(client)
     scene_id = client.post(
         f"/api/storyboard/{sid}/scenes",
         json={
             "name": "Scene 1",
-            "subtitle": "the reunion",
             "setting": "rain-slick rooftop garden at night",
         },
     ).json()["id"]
 
     tree = client.get(f"/api/storyboard/{sid}").json()
-    assert tree["scenes"][0]["subtitle"] == "the reunion"
     assert tree["scenes"][0]["setting"] == "rain-slick rooftop garden at night"
 
     r = client.patch(
         f"/api/storyboard/scenes/{scene_id}",
-        json={"subtitle": "the parting", "setting": "sun-bleached desert highway"},
+        json={"setting": "sun-bleached desert highway"},
     )
     assert r.status_code == 200
     tree = client.get(f"/api/storyboard/{sid}").json()
-    assert tree["scenes"][0]["subtitle"] == "the parting"
     assert tree["scenes"][0]["setting"] == "sun-bleached desert highway"
 
-    # Explicit nulls clear both nullable columns.
+    # An explicit null clears a nullable column.
     r = client.patch(
         f"/api/storyboard/scenes/{scene_id}",
-        json={"subtitle": None, "setting": None},
+        json={"setting": None},
     )
     assert r.status_code == 200
     tree = client.get(f"/api/storyboard/{sid}").json()
-    assert tree["scenes"][0]["subtitle"] is None
     assert tree["scenes"][0]["setting"] is None
 
 
@@ -1113,20 +1085,16 @@ def test_patch_cinematic_fields(client):
     r = client.patch(
         f"/api/storyboard/beats/{beat}",
         json={
-            "composition": "centered",
             "light_quality": "soft",
             "emotional_intent": "jaw set",
-            "reveals": "the door",
-            "movement_motivation": "she leans in",
         },
     )
     assert r.status_code == 200
     body = r.json()
-    assert body["composition"] == "centered"
-    assert body["movement_motivation"] == "she leans in"
+    assert (body["light_quality"], body["emotional_intent"]) == ("soft", "jaw set")
     # explicit null clears a nullable field
-    r = client.patch(f"/api/storyboard/beats/{beat}", json={"reveals": None})
-    assert r.status_code == 200 and r.json()["reveals"] is None
+    r = client.patch(f"/api/storyboard/beats/{beat}", json={"light_quality": None})
+    assert r.status_code == 200 and r.json()["light_quality"] is None
 
 
 def test_patch_scene_template_id_and_brief(client):

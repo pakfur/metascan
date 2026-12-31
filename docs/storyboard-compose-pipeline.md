@@ -219,7 +219,7 @@ the video-prompt compiler warns about any that are left or were typed by hand:
 One call emits the scene list. A scene is a single continuous location and
 time — moving elsewhere or skipping forward starts a new scene. Each carries a
 slate-label **name**, visual **setting** (what a camera would see), optional
-`subtitle` / `location` / `time_of_day` / `mood` / `lighting` / `notes`
+`location` / `time_of_day` / `mood` / `lighting`
 (genuinely-unknown fields stay null rather than guessed), and its dramatic
 bookkeeping: **`arc_beats`** (which outline arc stages land inside it) and
 **`charge_in` / `charge_out`** (the story's emotional value from the
@@ -317,9 +317,9 @@ and uncut beats continue the running one** with in-shot times. Per beat the mode
 
 - **`action`** — exactly one concrete visible event, plus **`reveals`** (what
   this beat shows that the previous didn't) and **`emotional_intent`** (visible
-  physical evidence, never an emotion label).
-- **Framing** — `shot_size` / `angle` / `lens` / `composition` /
-  `light_quality`, each from a fixed vocabulary or null.
+  physical evidence, never an emotion label). `reveals` and `movement_motivation` make
+  the model justify the beat and the camera move; they are checked, not stored.
+- **Framing** — `shot_size` / `angle` / `lens` / `light_quality`, each from a fixed vocabulary or null.
 - **`subjects`** — roster names visibly in frame, most important first.
 - **Camera** — `camera_motion` (20-value vocabulary) with `camera_amplitude` /
   `camera_speed` / `movement_motivation`; `is_cut` marks an internal setup

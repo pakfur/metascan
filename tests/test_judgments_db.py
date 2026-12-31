@@ -54,7 +54,7 @@ def test_lineage_columns_added(db):
 
 def test_user_version_is_the_latest(db):
     with db._get_connection() as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 8
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 9
 
 
 def test_migration_seeds_existing_favorites(tmp_path):

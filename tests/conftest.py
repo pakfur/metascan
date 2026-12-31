@@ -111,7 +111,23 @@ def _changed(before: dict, after: dict) -> list:
 
 
 @pytest.fixture(scope="session", autouse=True)
-def _guard_real_data_dir():
+def _no_library_between_tests(tmp_path_factory):
+    """What ``isolated_app_paths`` falls back to when a test ends: no library.
+
+    A daemon thread that outlives its test (the tombstone backfill) may call
+    ``get_db()`` while the isolation is being undone. It must find neither the
+    checkout's data folder nor the owner's open library, which it would create
+    or migrate."""
+    import backend.dependencies as deps
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setenv("METASCAN_HOME", str(tmp_path_factory.mktemp("no_library")))
+        mp.setattr(deps, "_library_closed", True)
+        yield
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _guard_real_data_dir(_no_library_between_tests):
     """Session-level tripwire: fail if the real DB/config/log files changed.
 
     The per-test check in ``isolated_app_paths`` names the culprit test; this

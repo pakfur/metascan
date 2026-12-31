@@ -27,8 +27,7 @@ the root CLAUDE.md still applies.
 
 - **Storyboard domain (Phase B, reorganized 2026-08-17): six tables layered
   on top of ComfyUI's `workflow_presets`/`generation_jobs`.**
-  `storyboards` (script + render settings, gained a free-form `notes TEXT`
-  in the reorg) → `storyboard_subjects` (characters, LoRA + reference
+  `storyboards` (script + render settings) → `storyboard_subjects` (characters, LoRA + reference
   image) and `scenes` (ON DELETE CASCADE from storyboards) → `panels`
   (ON DELETE CASCADE from scenes) → `beats` (ON DELETE CASCADE from
   panels) → `beat_images` (ON DELETE CASCADE from beats, FK'd to
@@ -41,9 +40,12 @@ the root CLAUDE.md still applies.
   `prompt`/`prompt_locked`/`prompt_source`, `selected_image_id`) lives on
   `beats` instead: a metascan Shot (panel) maps to one H3 generation unit,
   a cut Beat opens an H3 `[Shot n]` section and uncut Beats continue it,
-  and keyframes/prompts are a per-beat concern. `panels.negative` and `panels.notes` were dropped —
-  `storyboards.negative` is now the only negative prompt and `notes` is
-  UI-only, consumed by no pipeline stage. `storyboards.folder_id`
+  and keyframes/prompts are a per-beat concern. `storyboards.negative` is the only negative prompt. v9 dropped the fields
+  that never reached the video prompt (`STORYBOARD_FIELDS_V9`: notes, subtitle,
+  composition, reveals, movement_motivation); the beats grammar still asks for `reveals` and
+  `movement_motivation`, since `lint_beats` makes the model justify a beat and a move with
+  them, but nothing stores them. A `plan_versions` row from before v9 names the old columns:
+  `restore_plan_version` ignores them. `storyboards.folder_id`
   is `TEXT REFERENCES folders(id)` — `folders.id` is a uuid4 string, so this
   must never be declared `INTEGER` (a numeric-looking uuid would silently
   coerce and corrupt `add_folder_items` lookups); `_init_database` detects
@@ -550,14 +552,13 @@ the root CLAUDE.md still applies.
   /api/storyboard/{id}/scenes/merge`, spec
   `docs/superpowers/specs/2026-08-29-merge-scenes-design.md`) folds
   ADJACENT scenes into the first: descriptors from the first, `charge_out`
-  from the last, `brief`/`notes` joined with a blank line, `arc_beats` the
+  from the last, `brief` joined with a blank line, `arc_beats` the
   union in `ARC_BEAT_VALUES` order, `template_id` cleared, `composed_from
   = {stage: "merge", …}`. Panels are re-parented after the survivor's own
   (sort order continues; beats/images/jobs untouched) BEFORE the absorbed
   scene rows are deleted, so the scenes→panels cascade never fires;
   remaining scenes are resequenced 0..n-1. Non-adjacent or cross-storyboard
-  ids raise `ValueError` → 400. The UI (the scene editor's "Merge
-  selected", scene editor → "Merge with the next scene") calls `store.mergeScenes`,
+  ids raise `ValueError` → 400. The UI (scene editor → "Merge with the next scene") calls `store.mergeScenes`,
   which refreshes and raises the normal "Rebuild shots?" downstream prompt
   for the merged scene. It exists because the scenes stage emits
   location/time units while a shot-list template is a dramatic unit.
@@ -566,9 +567,8 @@ the root CLAUDE.md still applies.
   `metascan/core/shot_templates.py` is pure: it loads `data/templates/*.json`
   (lazily, cached; `reload_templates()` drops the cache) and validates every
   camera field against the REAL code vocabulary (`SHOT_SIZE_VALUES`,
-  `ANGLE_VALUES`, `COMPOSITION_VALUES`, `CAMERA_MOTION_VALUES`, …) at load
-  time — a template written in another vocabulary (`"EYE"`, `"THIRDS_L"`,
-  `"STATIC"`) raises `TemplateError` naming the path instead of silently
+  `ANGLE_VALUES`, `CAMERA_MOTION_VALUES`, …) at load
+  time — a template written in another vocabulary (`"EYE"`, `"STATIC"`) raises `TemplateError` naming the path instead of silently
   nulling through the beats validator. The template owns every structural
   field (`duration_s`, `kind`, `is_cut`, `cast` roles → `subject_ids`,
   `dialog_slot`, camera); the VLM fills only prose. **The user picks the
@@ -762,7 +762,7 @@ the root CLAUDE.md still applies.
   `backend/api/storyboard.py`'s five PATCH routes (storyboard, subject,
   scene, panel, beat) call `body.model_dump(exclude_unset=True)` so an explicit
   JSON `null` in the request body clears a nullable column (`preset_id`,
-  `shot_size`, `notes`, `lora_name`, …) instead of being silently dropped —
+  `shot_size`, `lora_name`, …) instead of being silently dropped —
   a field simply absent from the body is still left untouched. Each route
   runs the result through `_reject_null_for_required` first, which 400s
   (naming the field) if the caller sent `null` for a `NOT NULL` column

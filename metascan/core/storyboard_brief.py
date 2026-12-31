@@ -49,16 +49,6 @@ LENSES: Mapping[str, str] = {
     "tele": "telephoto lens",
     "macro": "macro lens",
 }
-COMPOSITIONS: Mapping[str, str] = {
-    "thirds_left": "subject on the left third",
-    "thirds_right": "subject on the right third",
-    "centered": "centered composition",
-    "symmetrical": "symmetrical composition",
-    "negative_space": "negative space composition",
-    "frame_in_frame": "frame-within-frame composition",
-    "leading_lines": "leading lines composition",
-    "deep_staging": "deep staging, layered depth",
-}
 LIGHT_QUALITIES: Mapping[str, str] = {
     "hard": "hard light",
     "soft": "soft diffused light",
@@ -118,7 +108,6 @@ def compose_brief(
         SHOT_SIZES.get(beat.get("shot_size") or ""),
         ANGLES.get(beat.get("angle") or ""),
         LENSES.get(beat.get("lens") or ""),
-        COMPOSITIONS.get(beat.get("composition") or ""),
         storyboard.get("aspect_ratio"),
     ]
     lines = [f"SHOT: {', '.join(b for b in shot_bits if b)}"]

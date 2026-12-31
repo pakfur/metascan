@@ -64,7 +64,7 @@ router = APIRouter(prefix="/api/storyboard", tags=["storyboard"])
 # Columns that are NOT NULL in the schema (see metascan/core/database_sqlite.py's
 # CREATE TABLE storyboards/storyboard_subjects/scenes/panels). PATCH now uses
 # exclude_unset=True so an explicit `null` for a nullable column (e.g.
-# `preset_id`, `shot_size`, `notes`) is a legitimate "clear this field"
+# `preset_id`, `shot_size`) is a legitimate "clear this field"
 # request -- but an explicit `null` for one of these would otherwise reach
 # sqlite3 as a raw NOT NULL constraint violation (500). Reject it as a 400
 # instead, naming the offending field(s).
@@ -198,9 +198,6 @@ _BEAT_CONTENT = frozenset(
         "sound",
         "subject_ids",
         "exchange",
-        "reveals",
-        "composition",
-        "movement_motivation",
     }
 ) | frozenset(plan._BEAT_PROMPT_FIELDS)
 
@@ -236,7 +233,6 @@ class StoryboardCreate(BaseModel):
     preset_id: Optional[int] = None
     base_seed: Optional[int] = None
     batch_size: int = 4
-    notes: Optional[str] = None
 
 
 class StoryboardPatch(BaseModel):
@@ -254,7 +250,6 @@ class StoryboardPatch(BaseModel):
     video_target: Optional[str] = None
     video_mode: Optional[str] = None
     video_preset_id: Optional[int] = None
-    notes: Optional[str] = None
     video_output_dir: Optional[str] = None
     video_name_template: Optional[str] = None
     image_name_template: Optional[str] = None
@@ -295,13 +290,11 @@ class SubjectPatch(BaseModel):
 class SceneCreate(BaseModel):
     name: str
     sort_order: int = 0
-    subtitle: Optional[str] = None
     setting: Optional[str] = None
     location: Optional[str] = None
     time_of_day: Optional[str] = None
     mood: Optional[str] = None
     lighting: Optional[str] = None
-    notes: Optional[str] = None
     reference_path: Optional[str] = None
     function: Optional[str] = None
     template_id: Optional[str] = None
@@ -311,13 +304,11 @@ class SceneCreate(BaseModel):
 class ScenePatch(BaseModel):
     name: Optional[str] = None
     sort_order: Optional[int] = None
-    subtitle: Optional[str] = None
     setting: Optional[str] = None
     location: Optional[str] = None
     time_of_day: Optional[str] = None
     mood: Optional[str] = None
     lighting: Optional[str] = None
-    notes: Optional[str] = None
     reference_path: Optional[str] = None
     arc_beats: Optional[List[str]] = None
     charge_in: Optional[int] = None
@@ -486,11 +477,8 @@ class BeatPatch(BaseModel):
     prompt: Optional[str] = None
     prompt_locked: Optional[int] = None
     prompt_source: Optional[str] = None
-    composition: Optional[str] = None
     light_quality: Optional[str] = None
     emotional_intent: Optional[str] = None
-    reveals: Optional[str] = None
-    movement_motivation: Optional[str] = None
     # selected_image_id deliberately NOT exposed: keeper selection toggles
     # media.hidden via db.select_beat_image. Use POST /beats/{id}/select.
 
@@ -529,7 +517,6 @@ async def create_storyboard(body: StoryboardCreate) -> Dict[str, int]:
         preset_id=body.preset_id,
         base_seed=base_seed,
         batch_size=batch_size,
-        notes=body.notes,
     )
     # Ready to film: MiniMax H3 from reference pictures, on a workflow that fits.
     await _service().update_storyboard(
@@ -1310,13 +1297,11 @@ async def create_scene(storyboard_id: int, body: SceneCreate) -> Dict[str, int]:
             storyboard_id,
             name=body.name,
             sort_order=body.sort_order,
-            subtitle=body.subtitle,
             setting=body.setting,
             location=body.location,
             time_of_day=body.time_of_day,
             mood=body.mood,
             lighting=body.lighting,
-            notes=body.notes,
             reference_path=body.reference_path,
             function=body.function,
             template_id=body.template_id,
@@ -1332,7 +1317,7 @@ async def create_scene(storyboard_id: int, body: SceneCreate) -> Dict[str, int]:
 @router.post("/{storyboard_id}/scenes/merge")
 async def merge_scenes(storyboard_id: int, body: MergeScenesRequest) -> Dict[str, int]:
     """Fold two or more adjacent scenes into the first (deterministic, no
-    VLM): descriptors from the first, charge_out from the last, brief/notes
+    VLM): descriptors from the first, charge_out from the last, brief
     joined, arc_beats unioned, template_id cleared, panels re-parented in
     order. 400 on fewer than two ids, non-adjacent scenes, or ids outside
     the storyboard."""

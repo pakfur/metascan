@@ -69,10 +69,8 @@ def _raw_pilot():
             "shot_size",
         ),
         (
-            lambda d: d["sections"][0]["slots"][0]["camera"].update(
-                composition="THIRDS_L"
-            ),
-            "composition",
+            lambda d: d["sections"][0]["slots"][0]["camera"].update(angle="EYE"),
+            "angle",
         ),
         (
             lambda d: d["sections"][0]["slots"][0]["camera"].update(
@@ -181,7 +179,7 @@ def test_instantiate_fill_and_conform_round_trip():
     assert [len(p["beats"]) for p in panels] == [3, 4, 3, 4, 4]
     b = panels[0]["beats"][0]
     assert b["subject_ids"] == [30, 31] and b["kind"] == "establishing"
-    assert b["shot_size"] == "WS" and b["composition"] == "deep_staging"
+    assert b["shot_size"] == "WS"
     assert b["camera_motion"] == "static" and b["camera_amplitude"] is None
     assert panels[2]["beats"][0]["camera_amplitude"] == "small"  # push-in CU
     assert panels[1]["beats"][3]["angle"] == "ots"
@@ -251,7 +249,7 @@ def test_conform_reports_every_miss():
 def test_prompts_carry_slot_specs_and_previous_sections():
     tp = _pilot()
     names = {"A": "Party Girl", "B": "Friend"}
-    scene = {"name": "Lawn", "setting": "a college lawn", "notes": None}
+    scene = {"name": "Lawn", "setting": "a college lawn"}
     subjects = [
         {"name": "Party Girl", "description": "d1"},
         {"name": "Friend", "description": "d2"},
@@ -265,7 +263,7 @@ def test_prompts_carry_slot_specs_and_previous_sections():
         in p0
     )
     assert "Slot 2 — action, 3.0s, cut; on screen: Party Girl; speaks: Party Girl" in p0
-    assert "WS, eye, wide lens, deep staging, static" in p0
+    assert "WS, eye, wide lens, static" in p0
     prev = [(tp.sections[0], _fill_for(tp.sections[0]))]
     p1 = t.build_fill_user_prompt(tp, tp.sections[1], names, scene, subjects, {}, prev)
     assert "[The pitch]" in p1 and 'Party Girl: "Line for slot 1."' in p1
@@ -383,18 +381,15 @@ def _shots_vlm():
                         {
                             "duration_s": 8,
                             "action": "b",
-                            "reveals": None,
                             "emotional_intent": None,
                             "shot_size": "WS",
                             "angle": None,
                             "lens": None,
-                            "composition": None,
                             "light_quality": None,
                             "subjects": [],
                             "camera_motion": None,
                             "camera_amplitude": None,
                             "camera_speed": None,
-                            "movement_motivation": None,
                             "is_cut": False,
                             "sound": None,
                             "dialog": [],

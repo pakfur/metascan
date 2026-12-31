@@ -14,7 +14,7 @@
 
 **New features**
 - **Generation through ComfyUI:** connect to ComfyUI to create text-to-image and image-to-video batches, with reusable workflow presets.
-- **Storyboards:** plan shots and beats, then generate them in a dedicated workspace.
+- **Storyboards:** write a few sentences, let Metascan plan the scenes and shots, film them and export the film.
 - **Upscaling through ComfyUI:** ready-made SeedVR2 and Remacri workflows, with originals kept so you can compare or revert.
 - **Taste learning:** ✓ pass / ✗ fail grades, categories and a personal score that learns what you like.
 - **Prompt-writer training:** train LoRA adapters from your grades and edits, then compare them with blind scorecards.
@@ -74,6 +74,7 @@ Detailed documentation lives in [`docs/`](docs/):
 - **[Libraries](docs/libraries.md)** — keep several media libraries, each with its own database, ratings and settings, and switch between them
 - **[Moving a Library](docs/library-transfer.md)** — export your favorites, grades, T2I / I2V settings and training data, and import them on another PC
 - **[Configuration](docs/configuration.md)** — `config.json` reference, including the `similarity`, `ui`, `models`, `comfy`, `i2v`, `t2i`, and `upscale` sections
+- **[Storyboards](docs/storyboards.md)** — from a few sentences to a finished film: the story, the shots, filming and export
 - **[Joining storyboard clips](docs/storyboard-clip-joins.md)** — carry motion and sound from one shot into the next, and join a scene into one video
 - **[Image-to-Video Workflow Setup](docs/i2v-workflow-setup.md)** — step-by-step ComfyUI build and registration for the MiniMax H3 turbo and high-quality presets
 - **[Image-to-Video cadence templates](docs/i2v-templates.md)** — the JSON découpage-template format that fixes an i2v clip's shot structure

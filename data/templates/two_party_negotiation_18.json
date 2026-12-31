@@ -14,13 +14,13 @@
       "slots": [
         {"beat_index": 0, "duration_s": 5.0, "kind": "establishing", "cast": ["A", "B"], "dialog_slot": null, "is_cut": false,
          "note": "master: geography, distance between the two, who approaches whom",
-         "camera": {"shot_size": "WS", "angle": "eye", "lens": "wide", "composition": "deep_staging", "camera_motion": "static"}},
+         "camera": {"shot_size": "WS", "angle": "eye", "lens": "wide", "camera_motion": "static"}},
         {"beat_index": 1, "duration_s": 3.0, "kind": "action", "cast": ["A"], "dialog_slot": "A", "is_cut": true,
          "note": "the ask, plainly stated",
-         "camera": {"shot_size": "MS", "angle": "eye", "lens": "normal", "composition": "thirds_left", "camera_motion": "static"}},
+         "camera": {"shot_size": "MS", "angle": "eye", "lens": "normal", "camera_motion": "static"}},
         {"beat_index": 2, "duration_s": 5.0, "kind": "action", "cast": ["B"], "dialog_slot": "B", "is_cut": true,
          "note": "the deflection: B answers a different question, or asks one back",
-         "camera": {"shot_size": "MS", "angle": "eye", "lens": "normal", "composition": "thirds_right", "camera_motion": "static"}}
+         "camera": {"shot_size": "MS", "angle": "eye", "lens": "normal", "camera_motion": "static"}}
       ]
     },
     {
@@ -29,16 +29,16 @@
       "slots": [
         {"beat_index": 3, "duration_s": 4.0, "kind": "action", "cast": ["A"], "dialog_slot": "A", "is_cut": false,
          "note": "A presses: restates the ask with a reason attached",
-         "camera": {"shot_size": "MCU", "angle": "eye", "lens": "normal", "composition": "thirds_left", "camera_motion": "static"}},
+         "camera": {"shot_size": "MCU", "angle": "eye", "lens": "normal", "camera_motion": "static"}},
         {"beat_index": 4, "duration_s": 3.0, "kind": "reaction", "cast": ["B"], "dialog_slot": null, "is_cut": true,
          "note": "B hears it; the change happens in the face, not the mouth",
-         "camera": {"shot_size": "MCU", "angle": "eye", "lens": "normal", "composition": "thirds_right", "camera_motion": "static"}},
+         "camera": {"shot_size": "MCU", "angle": "eye", "lens": "normal", "camera_motion": "static"}},
         {"beat_index": 5, "duration_s": 2.5, "kind": "reaction", "cast": ["A"], "dialog_slot": null, "is_cut": true,
          "note": "A reads the silence and realises the ask is not landing",
-         "camera": {"shot_size": "MCU", "angle": "eye", "lens": "normal", "composition": "thirds_left", "camera_motion": "static"}},
+         "camera": {"shot_size": "MCU", "angle": "eye", "lens": "normal", "camera_motion": "static"}},
         {"beat_index": 6, "duration_s": 3.0, "kind": "action", "cast": ["A", "B"], "dialog_slot": "B", "is_cut": true,
          "note": "over A's shoulder onto B: B names what it would take",
-         "camera": {"shot_size": "MCU", "angle": "ots", "lens": "normal", "composition": "thirds_right", "camera_motion": "static"}}
+         "camera": {"shot_size": "MCU", "angle": "ots", "lens": "normal", "camera_motion": "static"}}
       ]
     },
     {
@@ -47,13 +47,13 @@
       "slots": [
         {"beat_index": 7, "duration_s": 6.0, "kind": "action", "cast": ["B"], "dialog_slot": "B", "is_cut": false,
          "note": "B lays out the condition; this is the longest line in the scene",
-         "camera": {"shot_size": "CU", "angle": "eye", "lens": "normal", "composition": "thirds_right", "camera_motion": "push_in", "camera_amplitude": "small", "camera_speed": "slow"}},
+         "camera": {"shot_size": "CU", "angle": "eye", "lens": "normal", "camera_motion": "push_in", "camera_amplitude": "small", "camera_speed": "slow"}},
         {"beat_index": 8, "duration_s": 3.0, "kind": "reaction", "cast": ["A"], "dialog_slot": null, "is_cut": true,
          "note": "A takes it in; the cost registers",
-         "camera": {"shot_size": "CU", "angle": "eye", "lens": "normal", "composition": "thirds_left", "camera_motion": "static"}},
+         "camera": {"shot_size": "CU", "angle": "eye", "lens": "normal", "camera_motion": "static"}},
         {"beat_index": 9, "duration_s": 3.0, "kind": "action", "cast": ["B"], "dialog_slot": "B", "is_cut": true,
          "note": "B closes the condition: short, final, not unkind",
-         "camera": {"shot_size": "CU", "angle": "eye", "lens": "normal", "composition": "thirds_right", "camera_motion": "static"}}
+         "camera": {"shot_size": "CU", "angle": "eye", "lens": "normal", "camera_motion": "static"}}
       ]
     },
     {
@@ -62,16 +62,16 @@
       "slots": [
         {"beat_index": 10, "duration_s": 4.0, "kind": "action", "cast": ["A"], "dialog_slot": "A", "is_cut": false,
          "note": "A pushes back one last time",
-         "camera": {"shot_size": "MCU", "angle": "eye", "lens": "normal", "composition": "thirds_left", "camera_motion": "static"}},
+         "camera": {"shot_size": "MCU", "angle": "eye", "lens": "normal", "camera_motion": "static"}},
         {"beat_index": 11, "duration_s": 2.5, "kind": "reaction", "cast": ["B"], "dialog_slot": null, "is_cut": true,
          "note": "B does not move; the condition stands",
-         "camera": {"shot_size": "CU", "angle": "eye", "lens": "normal", "composition": "thirds_right", "camera_motion": "static"}},
+         "camera": {"shot_size": "CU", "angle": "eye", "lens": "normal", "camera_motion": "static"}},
         {"beat_index": 12, "duration_s": 5.0, "kind": "action", "cast": ["A", "B"], "dialog_slot": "A", "is_cut": true,
          "note": "two-shot: A concedes, out loud, in a way B can hold them to",
-         "camera": {"shot_size": "MS", "angle": "eye", "lens": "normal", "composition": "symmetrical", "camera_motion": "static"}},
+         "camera": {"shot_size": "MS", "angle": "eye", "lens": "normal", "camera_motion": "static"}},
         {"beat_index": 13, "duration_s": 3.0, "kind": "action", "cast": ["B"], "dialog_slot": "B", "is_cut": true,
          "note": "B accepts the concession with a line that fixes the terms",
-         "camera": {"shot_size": "MS", "angle": "eye", "lens": "normal", "composition": "thirds_right", "camera_motion": "static"}}
+         "camera": {"shot_size": "MS", "angle": "eye", "lens": "normal", "camera_motion": "static"}}
       ]
     },
     {
@@ -80,16 +80,16 @@
       "slots": [
         {"beat_index": 14, "duration_s": 4.0, "kind": "action", "cast": ["A"], "dialog_slot": "A", "is_cut": false,
          "note": "A, relieved, says something that shows they have misread the deal",
-         "camera": {"shot_size": "MS", "angle": "eye", "lens": "normal", "composition": "thirds_left", "camera_motion": "static"}},
+         "camera": {"shot_size": "MS", "angle": "eye", "lens": "normal", "camera_motion": "static"}},
         {"beat_index": 15, "duration_s": 1.5, "kind": "insert", "cast": ["A"], "dialog_slot": null, "is_cut": true,
          "note": "detail insert on A's hands or an object A is holding; the pattern break",
-         "camera": {"shot_size": "CU", "angle": "high", "lens": "macro", "composition": "centered", "camera_motion": "static"}},
+         "camera": {"shot_size": "CU", "angle": "high", "lens": "macro", "camera_motion": "static"}},
         {"beat_index": 16, "duration_s": 2.0, "kind": "action", "cast": ["B"], "dialog_slot": "B", "is_cut": true,
          "note": "B's short reply carries the irony the audience gets and A does not",
-         "camera": {"shot_size": "MS", "angle": "eye", "lens": "normal", "composition": "thirds_right", "camera_motion": "static"}},
+         "camera": {"shot_size": "MS", "angle": "eye", "lens": "normal", "camera_motion": "static"}},
         {"beat_index": 17, "duration_s": 4.0, "kind": "reaction", "cast": ["B"], "dialog_slot": null, "is_cut": true,
          "note": "hold on B after A looks away; the face says what the line did not",
-         "camera": {"shot_size": "CU", "angle": "eye", "lens": "normal", "composition": "thirds_right", "camera_motion": "static"}}
+         "camera": {"shot_size": "CU", "angle": "eye", "lens": "normal", "camera_motion": "static"}}
       ]
     }
   ]

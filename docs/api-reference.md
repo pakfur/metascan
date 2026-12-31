@@ -400,7 +400,7 @@ Lists storyboards (summary rows, no nested subjects/scenes/panels).
 
 ### `POST /api/storyboard`
 Body: `{name, target_model, architecture="t2i", aspect_ratio="16:9",
-style_block?, negative?, preset_id?, base_seed?, batch_size=4, notes?}`.
+style_block?, negative?, preset_id?, base_seed?, batch_size=4}`.
 Returns
 `{id: int}`.
 - `base_seed` omitted → a random `0..2**31-1` seed is assigned.
@@ -408,7 +408,6 @@ Returns
 - **400** if `bucket_dims(aspect_ratio, target_model)` rejects the aspect
   ratio (unsupported ratios: anything outside `1:1`, `4:3`, `16:9`,
   `2.39:1`, `9:16`) — validated at save time, not at generate time.
-- `notes` is free-form; no pipeline stage reads it.
 - The storyboard starts with `video_target = "minimax"`, `video_mode = "ref2va"` and the
   newest registered `ref2v` workflow that fits. Registering a `ref2v` workflow
   gives it to storyboards that have none.
@@ -460,7 +459,7 @@ All five storyboard/subject/scene/panel/beat PATCH routes use
 `model_dump(exclude_unset=True)`, not `exclude_none=True`: a field that's
 **absent** from the request body is left untouched, but a field sent as
 explicit JSON `null` clears the column (e.g. `{"preset_id": null}`,
-`{"shot_size": null}`, `{"notes": null}`). Sending explicit `null` for a
+`{"shot_size": null}`). Sending explicit `null` for a
 `NOT NULL` column (`name`, `aspect_ratio`, `target_model`, `architecture`,
 `base_seed`, `batch_size` on storyboards; `name`/`description`/`sort_order`
 on subjects; `name`/`sort_order` on scenes; `sort_order`/`action`/
@@ -617,8 +616,8 @@ Returns `{cancelled: n}`. 404 if the storyboard doesn't exist.
   row in the media library.
 - `POST /api/storyboard/{id}/scenes` · `PATCH
   /api/storyboard/scenes/{id}` · `DELETE /api/storyboard/scenes/{id}` —
-  scene CRUD (name, subtitle, setting, location, time_of_day, mood,
-  lighting, notes, sort_order, reference_path, `template_id`, `brief`;
+  scene CRUD (name, setting, location, time_of_day, mood,
+  lighting, sort_order, reference_path, `template_id`, `brief`;
   `music` on PATCH only: the scene's score, `null` = the next compile
   chooses it, `"N/A"` = none).
   `template_id` is the user's shot-list template selection (an id from
@@ -633,7 +632,7 @@ Returns `{cancelled: n}`. 404 if the storyboard doesn't exist.
 - `POST /api/storyboard/{id}/scenes/merge` — body `{scene_ids: [...]}`,
   two or more **adjacent** scenes; returns `{id}` of the surviving (first)
   scene. Deterministic, no VLM: descriptors come from the first scene,
-  `charge_out` from the last, `brief`/`notes` are joined, `arc_beats` is
+  `charge_out` from the last, `brief` is joined, `arc_beats` is
   the ordered union, `template_id` is cleared, `composed_from.stage` is
   `"merge"`, and the absorbed scenes' shots are re-parented in order (no
   beats/images/jobs touched). 400 on fewer than two ids, non-adjacent

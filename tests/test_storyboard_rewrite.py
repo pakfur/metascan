@@ -246,7 +246,6 @@ async def test_each_shot_field_marks_what_reads_it(board, field, value, beats, p
         ("mood", "bright", True, True),
         ("lighting", "noon", True, True),
         ("music", "drums", False, True),
-        ("notes", "n", False, False),
     ],
 )
 async def test_each_scene_field_marks_what_reads_it(board, field, value, beats, prompt):
@@ -811,7 +810,7 @@ def test_patching_a_step_marks_it_as_the_users(api):
     assert not set(plan.INTERNAL_FIELDS) & set(reply)
     api.patch(url, json={"duration_s": 9})
     api.patch(f"/api/storyboard/scenes/{sid}", json={"brief": "Maya stays."})
-    api.patch(f"/api/storyboard/scenes/{sid}", json={"notes": "n"})
+    api.patch(f"/api/storyboard/scenes/{sid}", json={"music": "drums"})
     assert api.edits == [{"panel_id": first}, {}, {"scene_id": sid}, {}]
 
     tree = api.get(f"/api/storyboard/{b.id}").json()

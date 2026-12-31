@@ -82,19 +82,16 @@ def test_validate_scenes_happy_and_empty():
         [
             {
                 "name": "Salvage yard",
-                "subtitle": None,
                 "setting": "twisted hulls",
                 "location": "yard",
                 "time_of_day": "dusk",
                 "mood": "tense",
                 "lighting": "amber haze",
-                "notes": None,
             },
         ]
     )
     scenes = validate_scenes_response(raw)
     assert scenes[0]["name"] == "Salvage yard"
-    assert scenes[0]["subtitle"] is None
     with pytest.raises(StoryError):
         validate_scenes_response("[]")
 
@@ -458,8 +455,6 @@ def test_pacing_table_and_shot_cap_clamp():
 
 def test_new_vocabularies_match_spec():
     assert story.PACING_VALUES == ("contemplative", "standard", "propulsive")
-    assert "negative_space" in story.COMPOSITION_VALUES
-    assert len(story.COMPOSITION_VALUES) == 8
     assert story.LIGHT_QUALITY_VALUES == (
         "hard",
         "soft",
@@ -533,14 +528,12 @@ def test_beats_visual_grammar_fields_and_static_nulling():
         "is_cut": False,
         "sound": None,
         "dialog": [],
-        "composition": "negative_space",
         "light_quality": "firelight",
         "emotional_intent": "jaw set",
         "reveals": "the empty chair",
     }
     beats, _ = story.validate_beats_response(json.dumps([beat]), {})
     b = beats[0]
-    assert b["composition"] == "negative_space"
     assert b["light_quality"] == "firelight"
     assert b["emotional_intent"] == "jaw set"
     assert b["reveals"] == "the empty chair"
@@ -548,9 +541,9 @@ def test_beats_visual_grammar_fields_and_static_nulling():
     assert b["camera_amplitude"] is None
     assert b["camera_speed"] is None
     assert b["movement_motivation"] is None
-    bad = dict(beat, composition="rule_of_odds", light_quality="neon")
+    bad = dict(beat, light_quality="neon")
     beats, _ = story.validate_beats_response(json.dumps([bad]), {})
-    assert beats[0]["composition"] is None and beats[0]["light_quality"] is None
+    assert beats[0]["light_quality"] is None
 
 
 def test_new_grammars_carry_new_fields():
@@ -563,7 +556,6 @@ def test_new_grammars_carry_new_fields():
     for token in (r"\"subtext\"", r"\"is_turn\""):
         assert token in story.SHOTS_GRAMMAR
     for token in (
-        r"\"composition\"",
         r"\"light_quality\"",
         r"\"emotional_intent\"",
         r"\"reveals\"",
@@ -713,8 +705,7 @@ def test_describe_beat_framing():
             "shot_size": "MCU",
             "angle": "low",
             "lens": None,
-            "composition": "centered",
             "light_quality": "soft",
         }
-    ) == ("MCU, low, centered, soft")
+    ) == ("MCU, low, soft")
     assert story.describe_beat_framing({}) == "unspecified framing"

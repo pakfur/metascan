@@ -2,7 +2,6 @@ import { defineStore } from 'pinia'
 import { ref, computed, watch } from 'vue'
 import type {
   Beat,
-  BeatImage,
   ComposeStage,
   Panel,
   RewriteResult,
@@ -11,7 +10,6 @@ import type {
   ShotTemplateSummary,
   StoryboardCard,
   StoryboardTree,
-  Subject,
   JobState,
   JoinMode,
 } from '../types/storyboard'
@@ -97,16 +95,7 @@ export const useStoryboardStore = defineStore('storyboard', () => {
   // job_id -> panel_id, for video-render jobs (generate-video is still
   // per-panel) and the panelJobState progress-chip overlay below.
   const jobToPanel = ref<Map<number, number>>(new Map())
-  // job_id -> beat_id, for image-generation jobs (generate is now per-beat).
-  const jobToBeat = ref<Map<number, number>>(new Map())
   const panelJobState = ref<
-    Map<number, { state: JobState; error: string | null; value?: number; max?: number }>
-  >(new Map())
-  // beat_id -> progress chip, mirroring panelJobState but for image-
-  // generation jobs (now beat-scoped). Fed the same way: rebuilt in
-  // refreshActiveJobs() from queued/running jobs, updated live by the
-  // `comfy` WS handler below.
-  const beatJobState = ref<
     Map<number, { state: JobState; error: string | null; value?: number; max?: number }>
   >(new Map())
   /** Update film, from the click until its shots are handed to ComfyUI. */
@@ -119,12 +108,6 @@ export const useStoryboardStore = defineStore('storyboard', () => {
   const filmExport = ref<{ done: number; total: number } | null>(null)
   /** Why a shot could not be filmed, until it is tried again. */
   const shotErrors = ref<Map<number, string>>(new Map())
-  const synthesis = ref<{ running: boolean; done: number; total: number; error: string | null }>({
-    running: false,
-    done: 0,
-    total: 0,
-    error: null,
-  })
   const compile = ref<{ running: boolean; done: number; total: number; error: string | null }>({
     running: false,
     done: 0,
@@ -160,14 +143,6 @@ export const useStoryboardStore = defineStore('storyboard', () => {
   const openScene = computed<Scene | null>(
     () => tree.value?.scenes.find((s) => s.id === openSceneId.value) ?? null,
   )
-
-  const subjectsById = computed<Map<number, Subject>>(() => {
-    const m = new Map<number, Subject>()
-    if (tree.value) {
-      for (const s of tree.value.subjects) m.set(s.id, s)
-    }
-    return m
-  })
 
   /** Shots are numbered through the whole storyboard, not anew in each scene. */
   const shotNumbers = computed<Map<number, number>>(() => {
@@ -218,36 +193,6 @@ export const useStoryboardStore = defineStore('storyboard', () => {
     for (const scene of tree.value.scenes) {
       const found = scene.panels.find((p) => p.id === id)
       if (found) return found
-    }
-    return null
-  }
-
-  function keeperImage(beat: Beat): BeatImage | null {
-    return beat.images.find((i) => i.id === beat.selected_image_id) ?? null
-  }
-
-  // Panel thumbnails (grid tiles, scene strip) no longer have their own
-  // image -- the generated candidates live on each beat now. Until Task 11
-  // redesigns those tiles around beats directly, this surfaces the first
-  // beat's keeper as the panel's representative image.
-  function firstBeatKeeper(panel: Panel): BeatImage | null {
-    const beat = panel.beats[0]
-    return beat ? keeperImage(beat) : null
-  }
-
-  // Panel-tile progress badge (PanelGrid): a panel's own video job (still
-  // panel-scoped) wins if present, else the first of its beats with an
-  // active image-generation job -- "surface a badge when any of its beats
-  // has an active job" from the brief, collapsed to the single overlay slot
-  // the existing tile markup has room for.
-  function panelJobBadge(
-    panel: Panel,
-  ): { state: JobState; error: string | null; value?: number; max?: number } | null {
-    const video = panelJobState.value.get(panel.id)
-    if (video) return video
-    for (const b of panel.beats) {
-      const beatState = beatJobState.value.get(b.id)
-      if (beatState) return beatState
     }
     return null
   }
@@ -375,9 +320,8 @@ export const useStoryboardStore = defineStore('storyboard', () => {
     const seq = ++loadSeq
     loading.value = true
     error.value = null
-    // A board switch always supersedes any synthesis/compile banner left
+    // A board switch always supersedes any progress banner left
     // over from whatever board was previously loaded (or mid-flight).
-    synthesis.value = { running: false, done: 0, total: 0, error: null }
     compile.value = { running: false, done: 0, total: 0, error: null }
     // Navigating to a DIFFERENT board (or there's no tree at all yet) must
     // clear the previously-rendered board's state before the fetch, not
@@ -393,9 +337,7 @@ export const useStoryboardStore = defineStore('storyboard', () => {
       selectedSceneId.value = null
       selectedPanelId.value = null
       jobToPanel.value = new Map()
-      jobToBeat.value = new Map()
       panelJobState.value = new Map()
-      beatJobState.value = new Map()
       downstream.value = []
       story.value = { running: false, stage: null, done: 0, total: 0, error: null }
       rewriteResult.value = null
@@ -713,31 +655,7 @@ export const useStoryboardStore = defineStore('storyboard', () => {
     await load(id)
   }
 
-  // ---- actions: synthesis / generation ------------------------------------------
-
-  async function synthesize(beatIds?: number[], force?: boolean): Promise<void> {
-    if (!tree.value) return
-    const body: { beat_ids?: number[]; force?: boolean } = {}
-    if (beatIds !== undefined) body.beat_ids = beatIds
-    if (force !== undefined) body.force = force
-    // Set the banner optimistically BEFORE the await: on a fast no-VLM
-    // path the runner can broadcast synthesis_complete/synthesis_error
-    // over the `storyboard` WS channel before this HTTP 202 response even
-    // resolves. If `running: true` were only set after the await, it would
-    // stomp that already-arrived terminal state -- a permanently stuck
-    // "synthesizing 0/N" chip with Re-synth disabled forever.
-    synthesis.value = { running: true, done: 0, total: 0, error: null }
-    try {
-      const res = await api.synthesizeStoryboard(tree.value.id, body)
-      // Only fill in the real total if nothing has already reported
-      // completion/failure via WS while this request was in flight.
-      if (synthesis.value.running) synthesis.value.total = res.total
-    } catch (e) {
-      synthesis.value = { running: false, done: 0, total: 0, error: errMessage(e) }
-      error.value = errMessage(e)
-    }
-  }
-
+  // ---- actions: writing ------------------------------------------------
 
   async function composeStory(body: {
     stages?: ComposeStage[]
@@ -746,7 +664,7 @@ export const useStoryboardStore = defineStore('storyboard', () => {
     confirm?: boolean
   }): Promise<void> {
     // Optimistic before await: the WS story_progress can beat the HTTP
-    // response (same race as synthesize(), storyboard.ts:365-386).
+    // response of a fast run.
     story.value = { running: true, stage: null, done: 0, total: 0, error: null }
     try {
       if (!tree.value) throw new Error('no board loaded')
@@ -909,19 +827,6 @@ export const useStoryboardStore = defineStore('storyboard', () => {
     }
   }
 
-  async function generate(beatIds?: number[], onlyFailed?: boolean): Promise<void> {
-    if (!tree.value) return
-    const body: { beat_ids?: number[]; only_failed?: boolean } = {}
-    if (beatIds !== undefined) body.beat_ids = beatIds
-    if (onlyFailed !== undefined) body.only_failed = onlyFailed
-    try {
-      await api.generateStoryboard(tree.value.id, body)
-      await refreshActiveJobs()
-    } catch (e) {
-      error.value = errMessage(e)
-    }
-  }
-
   // ---- actions: the film --------------------------------------------------
 
   /** Writes what the shots lack and films them. The events of the `storyboard`
@@ -933,7 +838,7 @@ export const useStoryboardStore = defineStore('storyboard', () => {
     if (!tree.value || panelIds.length === 0) return
     await settleDelete()
     for (const id of panelIds) shotErrors.value.delete(id)
-    // Before the await, like synthesize(): the events can come first.
+    // Before the await, like composeStory(): the events can come first.
     filmUpdate.value = { step: null, writing: [], shots: panelIds }
     try {
       await api.updateFilm(tree.value.id, { panel_ids: panelIds, ...options })
@@ -1061,49 +966,25 @@ export const useStoryboardStore = defineStore('storyboard', () => {
     }
   }
 
-  async function selectImage(beatId: number, imageId: number | null): Promise<void> {
-    try {
-      const updated = await api.selectBeatImage(beatId, imageId)
-      const beat = findBeat(beatId)
-      // images survives: not present on the patch response, so
-      // Object.assign leaves the locally-loaded array untouched.
-      if (beat) Object.assign(beat, updated)
-    } catch (e) {
-      error.value = errMessage(e)
-    }
-  }
-
-  // Rebuilds jobToPanel/jobToBeat/panelJobState from the server's
-  // queued+running job lists, filtered to panels/beats belonging to the
-  // current tree. This is what survives a page reload mid-generation --
+  // Rebuilds jobToPanel/panelJobState from the server's queued+running job
+  // lists, filtered to the shots of the current tree. This is what survives a page reload mid-generation --
   // there's no other durable client-side record of in-flight jobs.
   async function refreshActiveJobs(): Promise<void> {
     if (!tree.value) {
       jobToPanel.value = new Map()
-      jobToBeat.value = new Map()
       panelJobState.value = new Map()
-      beatJobState.value = new Map()
       return
     }
     const panelIds = new Set<number>()
-    const beatIds = new Set<number>()
     for (const scene of tree.value.scenes) {
-      for (const p of scene.panels) {
-        panelIds.add(p.id)
-        for (const b of p.beats) beatIds.add(b.id)
-      }
+      for (const p of scene.panels) panelIds.add(p.id)
     }
     const [queued, running] = await Promise.all([
       comfyApi.listJobs('queued', 1000),
       comfyApi.listJobs('running', 1000),
     ])
     const nextJobToPanel = new Map<number, number>()
-    const nextJobToBeat = new Map<number, number>()
     const nextPanelJobState = new Map<
-      number,
-      { state: JobState; error: string | null; value?: number; max?: number }
-    >()
-    const nextBeatJobState = new Map<
       number,
       { state: JobState; error: string | null; value?: number; max?: number }
     >()
@@ -1112,15 +993,9 @@ export const useStoryboardStore = defineStore('storyboard', () => {
         nextJobToPanel.set(job.id, job.panel_id)
         nextPanelJobState.set(job.panel_id, { state: job.state, error: null })
       }
-      if (job.beat_id != null && beatIds.has(job.beat_id)) {
-        nextJobToBeat.set(job.id, job.beat_id)
-        nextBeatJobState.set(job.beat_id, { state: job.state, error: null })
-      }
     }
     jobToPanel.value = nextJobToPanel
-    jobToBeat.value = nextJobToBeat
     panelJobState.value = nextPanelJobState
-    beatJobState.value = nextBeatJobState
   }
 
   // ---- actions: subject CRUD ------------------------------------------
@@ -1247,31 +1122,9 @@ export const useStoryboardStore = defineStore('storyboard', () => {
       // While tree.value is null (the attachWs()→load() window, or after
       // remove()/switching boards), there is no "current" storyboard to
       // compare against -- every event must be dropped, not passed through,
-      // or another storyboard's synthesis events would pollute state.
+      // or another storyboard's events would pollute state.
       if (!tree.value || d.storyboard_id !== tree.value.id) return
-      if (event === 'synthesis_progress') {
-        synthesis.value = {
-          running: true,
-          done: d.done as number,
-          total: d.total as number,
-          error: null,
-        }
-      } else if (event === 'synthesis_complete') {
-        synthesis.value = {
-          running: false,
-          done: synthesis.value.total,
-          total: synthesis.value.total,
-          error: null,
-        }
-        void refresh()
-      } else if (event === 'synthesis_error') {
-        synthesis.value = {
-          running: false,
-          done: synthesis.value.done,
-          total: synthesis.value.total,
-          error: String(d.error ?? 'synthesis failed'),
-        }
-      } else if (event === 'beat_images_changed' || event === 'panel_videos_changed') {
+      if (event === 'beat_images_changed' || event === 'panel_videos_changed') {
         // No per-beat/per-panel GET endpoint exists; a full tree refetch
         // (which preserves selection) is the simplest correct way to pick
         // up the new image/clip set.
@@ -1396,41 +1249,24 @@ export const useStoryboardStore = defineStore('storyboard', () => {
       const d = data as Record<string, unknown>
       const jobId = d.job_id as number
       const panelId = jobToPanel.value.get(jobId)
-      const beatId = jobToBeat.value.get(jobId)
-      if (panelId === undefined && beatId === undefined) return
+      if (panelId === undefined) return
       if (event === 'job_update') {
         const state = d.state as JobState
-        const done = state === 'done' || state === 'cancelled'
-        if (panelId !== undefined) {
-          if (state === 'failed')
-            shotErrors.value.set(panelId, String(d.error ?? 'ComfyUI could not film it.'))
-          if (done || state === 'failed') panelJobState.value.delete(panelId)
-          else panelJobState.value.set(panelId, { state, error: (d.error as string) ?? null })
-        }
-        if (beatId !== undefined) {
-          if (done) beatJobState.value.delete(beatId)
-          else beatJobState.value.set(beatId, { state, error: (d.error as string) ?? null })
-        }
+        if (state === 'failed')
+          shotErrors.value.set(panelId, String(d.error ?? 'ComfyUI could not film it.'))
+        if (state === 'done' || state === 'cancelled' || state === 'failed')
+          panelJobState.value.delete(panelId)
+        else panelJobState.value.set(panelId, { state, error: (d.error as string) ?? null })
       } else if (event === 'job_progress') {
-        if (panelId !== undefined) {
-          panelJobState.value.set(panelId, {
-            state: 'running',
-            error: null,
-            value: d.value as number,
-            max: d.max as number,
-          })
-        }
-        if (beatId !== undefined) {
-          beatJobState.value.set(beatId, {
-            state: 'running',
-            error: null,
-            value: d.value as number,
-            max: d.max as number,
-          })
-        }
+        panelJobState.value.set(panelId, {
+          state: 'running',
+          error: null,
+          value: d.value as number,
+          max: d.max as number,
+        })
       }
-      // job_outputs: ignored -- the storyboard channel's beat_images_changed
-      // event is what carries the panel-scoped refresh.
+      // job_outputs: ignored -- the storyboard channel's panel_videos_changed
+      // event carries the refresh.
     })
   }
 
@@ -1440,37 +1276,24 @@ export const useStoryboardStore = defineStore('storyboard', () => {
     tree,
     loading,
     error,
-    downstream,
     dismissDownstream,
     downstreamPromptsFor,
-    selectedSceneId,
     selectedPanelId,
     openScene,
     showScene,
-    jobToPanel,
-    jobToBeat,
-    panelJobState,
-    beatJobState,
-    synthesis,
     compile,
     story,
     templates,
     // getters
     selectedScene,
     selectedPanel,
-    subjectsById,
     panelById,
-    keeperImage,
-    firstBeatKeeper,
-    panelJobBadge,
-    findBeat,
     // actions
     listLoading,
     listError,
     selectPanel,
     loadList,
     load,
-    refresh,
     create,
     remove,
     patchStoryboardFields,
@@ -1483,8 +1306,6 @@ export const useStoryboardStore = defineStore('storyboard', () => {
     removePanel,
     removePanelVideo,
     importText,
-    synthesize,
-    generate,
     matchFraming,
     filmUpdate,
     filmExport,
@@ -1502,8 +1323,6 @@ export const useStoryboardStore = defineStore('storyboard', () => {
     shotNumbers,
     joiningSceneId,
     cancelAll,
-    selectImage,
-    refreshActiveJobs,
     addSubject,
     patchSubjectFields,
     removeSubject,

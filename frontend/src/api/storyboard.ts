@@ -57,7 +57,6 @@ export function patchStoryboard(
     video_target: string | null
     video_mode: string | null
     video_preset_id: number | null
-    notes: string | null
     video_output_dir: string | null
     video_name_template: string | null
     image_name_template: string | null
@@ -107,20 +106,6 @@ export function composeStoryboard(
 // literal path never collides with the numeric-id route.
 export function listTemplates(): Promise<ShotTemplateSummary[]> {
   return get<ShotTemplateSummary[]>('/storyboard/templates')
-}
-
-export function synthesizeStoryboard(
-  id: number,
-  body: { beat_ids?: number[]; force?: boolean } = {},
-): Promise<{ status: string; total: number }> {
-  return post<{ status: string; total: number }>(`/storyboard/${id}/synthesize`, body)
-}
-
-export function generateStoryboard(
-  id: number,
-  body: { beat_ids?: number[]; only_failed?: boolean } = {},
-): Promise<{ jobs: number[] }> {
-  return post<{ jobs: number[] }>(`/storyboard/${id}/generate`, body)
 }
 
 export interface RewriteBody {
@@ -225,13 +210,11 @@ export function createScene(
   body: {
     name: string
     sort_order?: number
-    subtitle?: string | null
     setting?: string | null
     location?: string | null
     time_of_day?: string | null
     mood?: string | null
     lighting?: string | null
-    notes?: string | null
     reference_path?: string | null
     function?: string | null
     template_id?: string | null
@@ -346,16 +329,6 @@ export function deleteBeat(beatId: number, purgeImages = false): Promise<{ statu
 // Fully removes the clip: panel_videos row, media row, file to OS trash.
 export function deletePanelVideo(videoId: number): Promise<{ status: string }> {
   return del<{ status: string }>(`/storyboard/videos/${videoId}`)
-}
-
-// Backend returns `db.get_beat`, same shape/caveat as patchBeat.
-export function selectBeatImage(
-  beatId: number,
-  imageId: number | null,
-): Promise<BeatWithoutImages> {
-  return post<BeatWithoutImages>(`/storyboard/beats/${beatId}/select`, {
-    image_id: imageId,
-  })
 }
 
 /** `panel_id`: that shot only; `again`: even if its clip is up to date;

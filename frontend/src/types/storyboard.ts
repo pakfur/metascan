@@ -160,11 +160,8 @@ export interface Beat {
   prompt_source: 'llm' | 'brief' | 'user' | null
   selected_image_id: number | null
   images: BeatImage[]
-  composition: string | null
   light_quality: string | null
   emotional_intent: string | null
-  reveals: string | null
-  movement_motivation: string | null
   created_at: string
   updated_at: string
 }
@@ -261,10 +258,9 @@ export type PanelWithoutBeats = Omit<
 
 export const VIDEO_ANCHORS = ['keeper', 'prev_last'] as const
 
-// `db.get_beat` (used by the PATCH /beats/{id} and POST /beats/{id}/select
-// routes) returns every beats-table column but never attaches `images` --
+// `db.get_beat` (used by the PATCH /beats/{id} route) returns every beats-table column but never attaches `images` --
 // that assembly only happens in `get_storyboard_tree`. Callers of
-// patchBeat/selectBeatImage must merge the images array back in from
+// patchBeat must merge the images array back in from
 // whatever they already have loaded (Object.assign only overwrites keys
 // present on the source object, so the local `images` array is left
 // untouched by that merge).
@@ -277,13 +273,11 @@ export interface Scene {
   storyboard_id: number
   sort_order: number
   name: string
-  subtitle: string | null
   setting: string | null
   location: string | null
   time_of_day: string | null
   mood: string | null
   lighting: string | null
-  notes: string | null
   reference_path: string | null
   arc_beats: string[]
   charge_in: number | null
@@ -371,7 +365,6 @@ export interface StoryboardSummary {
   video_target: string | null
   video_mode: string | null
   video_preset_id: number | null
-  notes: string | null
   video_output_dir: string | null
   video_name_template: string | null
   image_name_template: string | null
@@ -432,7 +425,6 @@ export interface ShotTemplateSummary {
   duration_s: number
 }
 
-export const VIDEO_TARGETS = ['minimax'] as const
 export const VIDEO_MODES = ['t2va', 'i2va', 'fl2va', 'ref2va'] as const
 
 // ---- comfy ----

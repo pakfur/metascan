@@ -696,7 +696,6 @@ def test_v3_schema_shapes(db):
     with db._get_connection() as conn:
         panel_cols = {r["name"] for r in conn.execute("PRAGMA table_info(panels)")}
         beat_cols = {r["name"] for r in conn.execute("PRAGMA table_info(beats)")}
-        sb_cols = {r["name"] for r in conn.execute("PRAGMA table_info(storyboards)")}
         tables = {
             r["name"]
             for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
@@ -735,7 +734,6 @@ def test_v3_schema_shapes(db):
         "selected_image_id",
     ):
         assert added in beat_cols, added
-    assert "notes" in sb_cols
     assert "beat_images" in tables
     assert "panel_images" not in tables
 
@@ -858,22 +856,14 @@ def test_cinematic_columns_roundtrip(db):
         [
             {
                 "action": "b",
-                "composition": "centered",
                 "light_quality": "soft",
                 "emotional_intent": "jaw set",
-                "reveals": "the room",
-                "movement_motivation": None,
             }
         ],
     )
     beat = db.get_beat(bids[0])
-    assert beat["composition"] == "centered"
     assert beat["light_quality"] == "soft"
     assert beat["emotional_intent"] == "jaw set"
-    assert beat["reveals"] == "the room"
-    assert beat["movement_motivation"] is None
-    db.update_beat(bids[0], movement_motivation="she pulls away")
-    assert db.get_beat(bids[0])["movement_motivation"] == "she pulls away"
 
 
 # ---- subject deletion modes -------------------------------------------------
@@ -1034,11 +1024,10 @@ def test_merge_scenes_folds_adjacent_scenes(db):
         sort_order=0,
         setting="yard",
         brief="A asks.",
-        notes="n1",
         function="negotiation",
         template_id="two_party_negotiation_18",
     )
-    b = db.create_scene(sb, name="B", sort_order=1, brief="", notes="n2")
+    b = db.create_scene(sb, name="B", sort_order=1, brief="")
     c = db.create_scene(sb, name="C", sort_order=2, brief="B refuses.")
     d = db.create_scene(sb, name="D", sort_order=3)
     db.update_scene(a, arc_beats=["setup"], charge_in=0, charge_out=-1)
@@ -1058,7 +1047,6 @@ def test_merge_scenes_folds_adjacent_scenes(db):
     s = tree["scenes"][0]
     assert s["setting"] == "yard" and s["function"] == "negotiation"
     assert s["brief"] == "A asks.\n\nB refuses."
-    assert s["notes"] == "n1\n\nn2"
     assert s["arc_beats"] == ["setup", "rising", "turn"]
     assert s["charge_in"] == 0 and s["charge_out"] == 3
     assert s["template_id"] is None
