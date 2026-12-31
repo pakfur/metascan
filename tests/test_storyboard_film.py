@@ -386,7 +386,7 @@ async def test_a_shot_being_filmed_is_left_alone(ready):
 async def test_no_workflow_stops_the_update(board):
     board.scene(1)
     todo = await board.runner.updater.plan(board.id)
-    assert "preset" in todo["problem"] and len(todo["shots"]) == 1
+    assert "no video workflow" in todo["problem"] and len(todo["shots"]) == 1
     with pytest.raises(RuntimeError):
         await board.runner.updater.update(board.id)
     assert [ev for ev, _ in finals(board)] == ["film_update_error"]

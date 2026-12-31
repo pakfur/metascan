@@ -2409,6 +2409,7 @@ class DatabaseManager:
             # were written from (NULL = none, 0 = the user keeps these beats).
             for table, column, ddl in (
                 ("storyboards", "auto_rewrite", "INTEGER NOT NULL DEFAULT 1"),
+                ("storyboards", "story_before", "TEXT"),
                 ("scenes", "plan_locked", "INTEGER NOT NULL DEFAULT 0"),
                 ("scenes", "rewrite_from", "TEXT"),
                 ("scenes", "story_from", "TEXT"),
@@ -3782,6 +3783,22 @@ class DatabaseManager:
             ).fetchone()
             return dict(row) if row else None
 
+    def give_storyboards_a_workflow(self) -> None:
+        """Storyboards without a video workflow get the newest one that fits
+        them, one made for their mode first."""
+        with self.lock, self._get_connection() as conn:
+            conn.execute(
+                "UPDATE storyboards SET video_preset_id = ("
+                "SELECT p.id FROM workflow_presets p WHERE p.kind = 'ref2v' "
+                "AND COALESCE(p.video_target, storyboards.video_target) "
+                "IS storyboards.video_target "
+                "AND COALESCE(p.video_mode, storyboards.video_mode) "
+                "IS storyboards.video_mode "
+                "ORDER BY p.video_mode IS NULL, p.id DESC LIMIT 1) "
+                "WHERE video_preset_id IS NULL AND video_target IS NOT NULL"
+            )
+            conn.commit()
+
     def list_workflow_presets(self) -> List[Dict[str, Any]]:
         """Summary rows. Omits workflow_json — the graphs are large and no
         list view needs them."""
@@ -4498,7 +4515,7 @@ class DatabaseManager:
         conn: sqlite3.Connection, storyboard_id: int
     ) -> Optional[Dict[str, Any]]:
         row = conn.execute(
-            "SELECT source_text, outline FROM storyboards WHERE id = ?",
+            "SELECT source_text, outline, story_before FROM storyboards WHERE id = ?",
             (storyboard_id,),
         ).fetchone()
         return dict(row) if row else None
@@ -4508,7 +4525,8 @@ class DatabaseManager:
     ) -> None:
         """The premise or the outline changed: each scene with shots keeps the
         story it was written from (``scenes.story_from``) until it follows the new
-        one, or the edit is taken back."""
+        one, or the edit is taken back. The board keeps the text itself
+        (``storyboards.story_before``), so that it can be."""
         import json as _json
 
         from metascan.core.storyboard_plan import parse_plan, story_of
@@ -4516,11 +4534,20 @@ class DatabaseManager:
         if not before.get("outline"):
             return  # the scenes were not written from it
         now = story_of(self._story_row(conn, storyboard_id) or {})
-        for row in conn.execute(
+        rows = conn.execute(
             "SELECT id, story_from FROM scenes WHERE storyboard_id = ? AND id IN "
             "(SELECT scene_id FROM panels)",
             (storyboard_id,),
-        ).fetchall():
+        ).fetchall()
+        kept = before.get("story_before")
+        if not kept or not any(r["story_from"] for r in rows):
+            kept = _json.dumps({k: before[k] for k in ("source_text", "outline")})
+        taken_back = not rows or story_of(_json.loads(kept)) == now
+        conn.execute(
+            "UPDATE storyboards SET story_before = ? WHERE id = ?",
+            (None if taken_back else kept, storyboard_id),
+        )
+        for row in rows:
             base = parse_plan(row["story_from"]) or story_of(before)
             conn.execute(
                 "UPDATE scenes SET story_from = ? WHERE id = ?",
@@ -4543,6 +4570,11 @@ class DatabaseManager:
             if row is None:
                 return
             now = self._story_row(conn, int(row["storyboard_id"])) or {}
+            # Going back would leave this scene behind instead.
+            conn.execute(
+                "UPDATE storyboards SET story_before = NULL WHERE id = ?",
+                (row["storyboard_id"],),
+            )
             if story_of(now) != dict(story):
                 conn.execute(
                     "UPDATE scenes SET story_from = ? WHERE id = ?",

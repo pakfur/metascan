@@ -181,7 +181,7 @@ def test_compile_400_when_target_not_minimax(client):
     scene_id = _make_scene(client, sid)
     _make_panel(client, scene_id)
 
-    # video_target defaults to NULL -- never set.
+    client.db.update_storyboard(sid, video_target=None)
     r = client.post(f"/api/storyboard/{sid}/compile", json={})
     assert r.status_code == 400
     assert "minimax" in r.json()["detail"]

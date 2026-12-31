@@ -48,7 +48,7 @@ the root CLAUDE.md still applies.
   `negative`/`style_block`). `PresetRegistrationDialog.vue` registers
   `ref2v` only. This was strictly a frontend pass: the backend endpoints
   (`/synthesize`, `generate()`, `/beats/{id}/select`), the store actions,
-  and the DB columns all remain — `CreateStoryboardDialog.vue` silently
+  and the DB columns all remain — `StoryboardLanding.vue` silently
   sends a default `target_model` because the column is NOT NULL, and the
   `DeleteImagesDialog.vue` purge/keep flows are kept because legacy
   boards still hold generated images the delete cascades must handle.
@@ -96,8 +96,16 @@ the root CLAUDE.md still applies.
   sends `dialogue` too. `rewrite_complete` fills `rewriteResult`, shown by
   `StoryMessage.vue` (what was rewritten or kept, Undo, the scenes after, "Rewrite them too"). Undo uses the
   scene's `plan_version` from the last tree. `updateFilm` sends `confirm: true` only for
-  a prompt of the user's own that they agreed to film. Premise / story-scale edits do NOT
-  prompt: rebuilding the outline is whole-board destructive and lives in Compose.
+  a prompt of the user's own that they agreed to film. A premise or arc edit sets
+  `scene.story_changed`; `StoryPage.vue` offers Undo (`story_undo`) or `FollowStoryDialog.vue`,
+  where an unticked scene is left as it is (`leaveScenes`) and loses the mark.
+- **The Story page** (`StoryPage.vue`, `?view=story`): premise, title, length, aspect ratio, look,
+  arc, `CastCard`s. Without a `view` in the address a board with scenes opens on the film, one
+  without on its story; the page sets `view=story` when it starts writing, or the first scene
+  would switch it. A run it started ends in the film; a stopped one (`story.stage` null) stays.
+  `write()` awaits the premise's PATCH, since the run reads it from the database. Rebuild asks
+  with the server's own sentence (`askFirst`). `AdvancedDialog.vue` saves each field on change
+  and shows its own errors: the page's bar is under it.
 - **The editor under the film** is `SceneEditor` while `store.openScene` is set, else
   `ShotEditor` with a `BeatRow` per beat. Every edit saves on leaving the field; there is
   no Save button. All seven camera settings (`utils/camera.ts`) stay visible on every beat;

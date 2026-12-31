@@ -162,8 +162,8 @@ function clock(seconds: number): string {
             :scene="store.selectedScene"
           />
           <p v-else-if="!store.tree?.scenes.length" class="hint">
-            No scenes yet. Use <b>Compose</b> to write the story from a premise, or
-            <b>Import text</b> in the ⋯ menu to start from a script.
+            No scenes yet. Go to <b>Story</b> to have them written, or add them by hand in the
+            list.
           </p>
           <p v-else class="hint">Select a shot or a scene.</p>
         </main>

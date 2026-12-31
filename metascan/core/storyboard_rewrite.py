@@ -385,6 +385,18 @@ class StoryRewriter:
             )
         return out
 
+    async def leave_scenes(self, storyboard_id: int, scene_ids: Sequence[int]) -> None:
+        """The user keeps these scenes as they are: they count as following the
+        story as it is now."""
+        await self.follow_plan(storyboard_id, scene_ids)  # they are on this board
+        tree = await asyncio.to_thread(self._db.get_storyboard_tree, storyboard_id)
+        if tree is None:
+            return
+        for scene_id in scene_ids:
+            await asyncio.to_thread(
+                self._db.set_story_followed, scene_id, plan.story_of(tree)
+            )
+
     # ---- the run ------------------------------------------------------------------
 
     @staticmethod

@@ -2,10 +2,9 @@
 import { onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useStoryboardStore } from '../../stores/storyboard'
-import type { StoryboardCard } from '../../types/storyboard'
+import { TARGET_MODELS, type StoryboardCard } from '../../types/storyboard'
 import { thumbnailUrl } from '../../api/client'
 import { timeAgo } from '../../utils/timeAgo'
-import CreateStoryboardDialog from './CreateStoryboardDialog.vue'
 import PresetRegistrationDialog from './PresetRegistrationDialog.vue'
 import DeleteImagesDialog from './DeleteImagesDialog.vue'
 
@@ -13,24 +12,43 @@ const store = useStoryboardStore()
 const route = useRoute()
 const router = useRouter()
 
-const showCreate = ref(false)
 const showPresets = ref(false)
 // store.remove() rethrows on failure (see storyboard.ts) so callers can
 // react locally -- deleteError is what surfaces that here, next to the
 // list, mirroring PresetRegistrationDialog's onDelete/deleteError pattern.
 const deleteError = ref<string | null>(null)
+const createError = ref<string | null>(null)
 
 onMounted(() => {
   void store.loadList()
 })
+
+const creating = ref(false)
+async function create(): Promise<void> {
+  if (creating.value) return
+  creating.value = true
+  createError.value = null
+  try {
+    const id = await store.create({
+      name: 'Untitled',
+      target_model: TARGET_MODELS[0],
+      aspect_ratio: '16:9',
+    })
+    await router.replace({ query: {} })
+    await router.push({ name: 'storyboard', params: { id } })
+  } catch (e) {
+    createError.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    creating.value = false
+  }
+}
 
 // "New storyboard…" in the top bar's board switcher.
 watch(
   () => route.query.new,
   (asked) => {
     if (!asked) return
-    showCreate.value = true
-    void router.replace({ query: {} })
+    void create()
   },
   { immediate: true },
 )
@@ -63,19 +81,6 @@ async function confirmDelete(purgeImages: boolean) {
   }
 }
 
-function onCreated(id: number) {
-  showCreate.value = false
-  router.push({ name: 'storyboard', params: { id } })
-}
-
-// CreateStoryboardDialog's "none yet" hint asks the landing page to open
-// preset registration -- dialogs never nest each other, so it bubbles the
-// request up here and closes itself first.
-function onOpenPresetsFromCreate() {
-  showCreate.value = false
-  showPresets.value = true
-}
-
 </script>
 
 <template>
@@ -83,9 +88,9 @@ function onOpenPresetsFromCreate() {
     <div class="header-row">
       <h2>Storyboards</h2>
       <div class="header-actions">
-        <Button label="New storyboard" icon="pi pi-plus" @click="showCreate = true" />
+        <Button label="New storyboard" icon="pi pi-plus" :disabled="creating" @click="create" />
         <Button
-          label="Workflow presets…"
+          label="Video workflows…"
           severity="secondary"
           outlined
           @click="showPresets = true"
@@ -94,11 +99,12 @@ function onOpenPresetsFromCreate() {
     </div>
 
     <p v-if="store.listError" class="error">{{ store.listError }}</p>
+    <p v-if="createError" class="error">{{ createError }}</p>
     <p v-if="deleteError" class="error">{{ deleteError }}</p>
 
     <div v-if="store.listLoading && store.list.length === 0" class="muted">Loading…</div>
     <div v-else-if="store.list.length === 0 && !store.listError" class="empty-state">
-      No storyboards yet. Create one and paste your scene text.
+      No storyboards yet. A new one starts from a few sentences about your story.
     </div>
     <ul v-else class="cards">
       <li v-for="b in store.list" :key="b.id" class="card">
@@ -128,18 +134,13 @@ function onOpenPresetsFromCreate() {
       </li>
     </ul>
 
-    <CreateStoryboardDialog
-      v-if="showCreate"
-      @close="showCreate = false"
-      @created="onCreated"
-      @open-presets="onOpenPresetsFromCreate"
-    />
     <PresetRegistrationDialog v-if="showPresets" @close="showPresets = false" />
 
     <DeleteImagesDialog
       v-if="deleteTarget"
       :title="`Delete storyboard &quot;${deleteTarget.name}&quot;?`"
-      message="Its scenes, panels, and library folder are removed. What should happen to the generated images?"
+      message="Its scenes, shots and library folder are removed. What should happen to its clips and pictures?"
+      noun="file"
       @purge="confirmDelete(true)"
       @keep="confirmDelete(false)"
       @cancel="deleteTarget = null"

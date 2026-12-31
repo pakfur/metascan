@@ -14,6 +14,7 @@ those, only translate exceptions into HTTP responses.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import random
 from pathlib import Path
@@ -427,6 +428,10 @@ class FollowStoryRequest(BaseModel):
     scene_ids: Optional[List[int]] = None
 
 
+class LeaveScenesRequest(BaseModel):
+    scene_ids: List[int]
+
+
 class ClipOwnerRequest(BaseModel):
     file_path: str
 
@@ -526,6 +531,11 @@ async def create_storyboard(body: StoryboardCreate) -> Dict[str, int]:
         batch_size=batch_size,
         notes=body.notes,
     )
+    # Ready to film: MiniMax H3 from reference pictures, on a workflow that fits.
+    await _service().update_storyboard(
+        storyboard_id, video_target="minimax", video_mode="ref2va"
+    )
+    await asyncio.to_thread(_service().db.give_storyboards_a_workflow)
     return {"id": storyboard_id}
 
 
@@ -1017,6 +1027,35 @@ async def follow_story(storyboard_id: int, body: FollowStoryRequest) -> Dict[str
             storyboard_id, units, include_rendered=True, follow_story=True
         ),
     )
+
+
+@router.post("/{storyboard_id}/leave-scenes")
+async def leave_scenes(storyboard_id: int, body: LeaveScenesRequest) -> Dict[str, str]:
+    """The user keeps these scenes as they are although the story changed."""
+    runner = _require_runner()
+    if await _service().get_storyboard(storyboard_id) is None:
+        raise HTTPException(status_code=404, detail=f"No storyboard {storyboard_id}")
+    try:
+        await runner.rewriter.leave_scenes(storyboard_id, body.scene_ids)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"status": "updated"}
+
+
+@router.post("/{storyboard_id}/undo-story")
+async def undo_story(storyboard_id: int) -> Dict[str, str]:
+    """Take back the edits of the premise and the outline that no scene follows
+    yet."""
+    svc = _service()
+    board = await svc.get_storyboard(storyboard_id)
+    if board is None:
+        raise HTTPException(status_code=404, detail=f"No storyboard {storyboard_id}")
+    if not board.get("story_before"):
+        raise HTTPException(status_code=409, detail="There is no change to undo.")
+    await svc.before_edit("storyboards", storyboard_id)
+    await svc.update_storyboard(storyboard_id, **json.loads(board["story_before"]))
+    _edited(storyboard_id)
+    return {"status": "updated"}
 
 
 @router.post("/{storyboard_id}/order")

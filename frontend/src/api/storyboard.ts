@@ -61,6 +61,8 @@ export function patchStoryboard(
     video_output_dir: string | null
     video_name_template: string | null
     image_name_template: string | null
+    geiru_drop: 0 | 1
+    auto_rewrite: 0 | 1
   }>,
 ): Promise<{ status: string }> {
   return patch<{ status: string }>(`/storyboard/${id}`, body)
@@ -401,6 +403,16 @@ export function fetchFollowStory(id: number): Promise<{ scenes: FollowStoryScene
 /** Ends like a rewrite (`rewrite_complete` / `rewrite_error`). */
 export function followStory(id: number, sceneIds?: number[]): Promise<{ status: string }> {
   return post<{ status: string }>(`/storyboard/${id}/follow-story`, { scene_ids: sceneIds })
+}
+
+/** These scenes stay as they are, although the story changed. */
+export function leaveScenes(id: number, sceneIds: number[]): Promise<{ status: string }> {
+  return post<{ status: string }>(`/storyboard/${id}/leave-scenes`, { scene_ids: sceneIds })
+}
+
+/** Takes the change to the premise or the outline back (`story_undo`). */
+export function undoStory(id: number): Promise<{ status: string }> {
+  return post<{ status: string }>(`/storyboard/${id}/undo-story`)
 }
 
 export function fetchClipOwner(filePath: string): Promise<{ owner: ClipOwner | null }> {

@@ -8,6 +8,7 @@ can still show what is configured.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from typing import Any, Dict, List, Optional
@@ -176,6 +177,8 @@ async def create_preset(body: PresetRequest) -> Dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if body.kind == "ref2v":
+        await asyncio.to_thread(get_db().give_storyboards_a_workflow)
     return {
         "id": int(preset_id),
         "warnings": [f["message"] for f in report.to_dict()["findings"]],

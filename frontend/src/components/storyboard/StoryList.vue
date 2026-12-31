@@ -17,7 +17,7 @@ const place = (s: Scene) => [s.location, s.time_of_day?.toLowerCase()].filter(Bo
 
 function sceneNote(s: Scene): { mark: string; text: string } | null {
   if (s.template_problems.length) return { mark: '!', text: s.template_problems.join('\n') }
-  if (s.outline_stale) return { mark: '↻', text: 'The story changed since this scene was written' }
+  if (s.story_changed) return { mark: '↻', text: 'The story changed since this scene was written' }
   if (s.rewrite_due)
     return { mark: '↻', text: 'You changed this scene; its shots do not follow yet (⋯)' }
   return null

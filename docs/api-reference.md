@@ -70,7 +70,7 @@ Without the env var the API is unauthenticated — fine for localhost, but set a
 | POST | `/api/storyboard/{id}/compose` | Staged VLM compose: outline → scenes → shots → beats → dialogue (background, progress via WS) |
 | POST | `/api/storyboard/{id}/synthesize` | Compose per-beat prompts (background, progress via WS) |
 | POST | `/api/storyboard/{id}/generate` | Submit beats (still keyframes) to ComfyUI |
-| POST | `/api/storyboard/{id}/cancel` | Cancel queued/running jobs for a storyboard |
+| POST | `/api/storyboard/{id}/cancel` | Stop writing, queued and running jobs, and an export of a storyboard |
 | POST/PATCH/DELETE | `/api/storyboard/{id}/subjects`, `/api/storyboard/subjects/{id}` | Subject CRUD |
 | POST/PATCH/DELETE | `/api/storyboard/{id}/scenes`, `/api/storyboard/scenes/{id}` | Scene CRUD |
 | POST/PATCH/DELETE | `/api/storyboard/scenes/{id}/panels`, `/api/storyboard/panels/{id}` | Panel (shot) CRUD |
@@ -408,7 +408,10 @@ Returns
 - **400** if `bucket_dims(aspect_ratio, target_model)` rejects the aspect
   ratio (unsupported ratios: anything outside `1:1`, `4:3`, `16:9`,
   `2.39:1`, `9:16`) — validated at save time, not at generate time.
-- `notes` is free-form and UI-only — no pipeline stage reads it.
+- `notes` is free-form; no pipeline stage reads it.
+- The storyboard starts with `video_target = "minimax"`, `video_mode = "ref2va"` and the
+  newest registered `ref2v` workflow that fits. Registering a `ref2v` workflow
+  gives it to storyboards that have none.
 
 ### `GET /api/storyboard/templates`
 Lists shot-list templates loaded from `data/templates/*.json`
@@ -490,6 +493,18 @@ existing structure. Returns the fresh tree (same shape as `GET
   `panel_id`/`beat_id`).
 - **422** if the VLM's output doesn't validate against the parse schema.
 - **503** if no VLM client is available to parse with.
+
+### Following a changed story
+A scene whose shots were written from an older premise or outline has `story_changed` in the
+tree; `story_undo` says that the edit can still be taken back.
+- `GET /api/storyboard/{id}/follow-story`: `{scenes: [{scene_id, name, template, shots, filmed,
+  kept}]}`, what following it would do. **400** without an outline.
+- `POST /api/storyboard/{id}/follow-story` (202), body `{scene_ids?}`: rewrites those scenes, or
+  all of them. Ends with `rewrite_complete` or `rewrite_error`.
+- `POST /api/storyboard/{id}/leave-scenes`, body `{scene_ids}`: they stay as they are and lose
+  the mark.
+- `POST /api/storyboard/{id}/undo-story`: puts the premise and outline back. **409** when there
+  is nothing to undo.
 
 ### `POST /api/storyboard/{id}/compose` (status: 202)
 Body: `{stages?: string[], scene_ids?: int[], panel_ids?: int[], confirm:

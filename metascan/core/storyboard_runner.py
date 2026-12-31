@@ -225,6 +225,25 @@ class _Run:
         self.one_shot: Optional[OneShot] = None
 
 
+def _replaces_everything(scenes: Sequence[Dict[str, Any]]) -> str:
+    """What writing all scenes again costs, for the user to agree to."""
+    shots = [p for s in scenes for p in s["panels"]]
+    clips = sum(len(p.get("videos") or []) for p in shots)
+    pictures = sum(
+        len(b.get("images") or []) for p in shots for b in p.get("beats") or []
+    )
+
+    def count(n: int, noun: str) -> str:
+        return f"{n} {noun}{'' if n == 1 else 's'}"
+
+    gone = [count(n, x) for n, x in ((clips, "clip"), (pictures, "picture")) if n]
+    text = (
+        f"This deletes {count(len(scenes), 'scene')} and "
+        f"{count(len(shots), 'shot')}, also text you wrote, and writes new ones."
+    )
+    return f"{text} {' and '.join(gone)} will move to the trash." if gone else text
+
+
 class StoryboardRunner:
     """Orchestrates the storyboard lifecycle: parse -> synthesize -> generate.
 
@@ -483,10 +502,7 @@ class StoryboardRunner:
         if tree is None:
             raise StoryboardError(f"no storyboard with id {storyboard_id}")
         if tree["scenes"] and not confirm:
-            raise ConfirmRequiredError(
-                "This replaces all scenes and shots. Their clips and pictures "
-                "move to the trash."
-            )
+            raise ConfirmRequiredError(_replaces_everything(tree["scenes"]))
 
         model_id = self._pick_vlm_model(vlm)
         await vlm.ensure_started(model_id)
@@ -585,16 +601,13 @@ class StoryboardRunner:
                 raise exc
         if confirm:
             return
+        if "scenes" in stages and tree["scenes"]:
+            exc = ConfirmRequiredError(_replaces_everything(tree["scenes"]))
+            exc._compose_stage = "scenes"  # type: ignore[attr-defined]
+            raise exc
         if "outline" in stages and tree.get("outline"):
             exc = ConfirmRequiredError("This replaces the outline of the story.")
             exc._compose_stage = "outline"  # type: ignore[attr-defined]
-            raise exc
-        if "scenes" in stages and tree["scenes"]:
-            exc = ConfirmRequiredError(
-                "This replaces all scenes and shots. Their clips and pictures "
-                "move to the trash."
-            )
-            exc._compose_stage = "scenes"  # type: ignore[attr-defined]
             raise exc
         if "shots" in stages:
             targets = [
@@ -2500,7 +2513,8 @@ class StoryboardRunner:
         video_preset_id = tree.get("video_preset_id")
         if video_preset_id is None:
             raise StoryboardError(
-                f"storyboard {storyboard_id} has no video workflow preset"
+                "This storyboard has no video workflow. Choose one in "
+                "Advanced settings, or register one on the Storyboards page."
             )
         preset = await asyncio.to_thread(self.db.get_workflow_preset, video_preset_id)
         if preset is None:
@@ -2523,7 +2537,7 @@ class StoryboardRunner:
                 raise StoryboardError(
                     f"preset {video_preset_id} is tagged {column}="
                     f"{tagged!r} but the storyboard uses {expected!r}; pick "
-                    "a matching preset in Settings"
+                    "a matching preset in Advanced settings"
                 )
         return resolve_bindings(json.loads(preset["workflow_json"]), "ref2v")
 
@@ -3735,6 +3749,8 @@ class StoryboardRunner:
     # ---- cancel ----------------------------------------------------------
 
     async def cancel(self, storyboard_id: int) -> int:
+        """Stop everything on this storyboard: writing, chains, clips, export."""
+        self.cancel_runs(storyboard_id)
         self.updater.cancel(storyboard_id)
         self.exporter.cancel(storyboard_id)
         for chain in self._chains:

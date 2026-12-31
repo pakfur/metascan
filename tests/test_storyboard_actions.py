@@ -8,6 +8,7 @@ import pytest
 
 from metascan.core import clip_joins as joins
 from metascan.core import storyboard_dialogue as talk
+from metascan.core import storyboard_story as story
 from metascan.core import storyboard_export, storyboard_plan as plan
 from metascan.core.storyboard_runner import RunCancelled, StoryboardError
 from metascan.core.storyboard_story import BEATS_GRAMMAR
@@ -639,3 +640,121 @@ def test_routes(client):  # noqa: F811
             {"include_rendered": True, "follow_story": True},
         ),
     ]
+
+
+# -- The Story page -----------------------------------------------------------------
+
+
+async def test_a_story_edit_can_be_undone_until_a_scene_follows(board):  # noqa: F811
+    s1, _ = board.scene(shots=1)
+    s2, _ = board.scene(shots=1)
+    edit = board.db.update_storyboard
+
+    def undo():
+        return plan.annotate_plan(board.tree())["story_undo"]
+
+    was = board.tree()
+    assert not undo()
+    edit(board.id, source_text="Second.")
+    edit(board.id, outline=json.dumps({**OUTLINE, "tone": "grim"}))
+    assert undo()
+    kept = json.loads(board.tree()["story_before"])
+    assert kept == {k: was[k] for k in ("source_text", "outline")}
+    edit(board.id, **kept)
+    assert not undo() and changed(board) == [False, False]
+
+    # One scene is left as it is: the mark goes, and so does the way back.
+    edit(board.id, source_text="Third.")
+    await board.runner.rewriter.leave_scenes(board.id, [s1])
+    assert changed(board) == [False, True] and not undo()
+    assert board.vlm.stages == []
+    # The next edit starts anew.
+    edit(board.id, source_text="Fourth.")
+    assert json.loads(board.tree()["story_before"])["source_text"] == "Third."
+    with pytest.raises(ValueError):
+        await board.runner.rewriter.leave_scenes(board.id, [s2, 999])
+    assert changed(board) == [True, True]
+
+
+async def test_rebuilding_says_everything_it_deletes(board):  # noqa: F811
+    from metascan.core.storyboard_runner import ConfirmRequiredError
+
+    _, (a, _b) = board.scene(shots=2)
+    board.take(a)
+    with pytest.raises(ConfirmRequiredError) as e:
+        await board.runner.check_compose_gates(
+            board.id, story.STAGES, None, None, False
+        )
+    assert "1 scene and 2 shots" in str(e.value)
+    assert "1 clip will move to the trash" in str(e.value)
+
+
+def test_a_new_storyboard_gets_a_workflow(client):  # noqa: F811
+    def new():
+        body = {"name": "Untitled", "target_model": "sd"}
+        sid = client.post("/api/storyboard", json=body).json()["id"]
+        return client.db.get_storyboard(sid)
+
+    first = new()
+    assert (first["video_target"], first["video_mode"]) == ("minimax", "ref2va")
+    assert first["video_preset_id"] is None
+
+    def preset(kind, mode=None):
+        name = f"{kind} {mode}"
+        return client.db.create_workflow_preset(name, kind, "{}", "{}", None, mode)
+
+    tagged = preset("ref2v", "ref2va")
+    preset("ref2v")
+    preset("ref2v", "t2va")
+    preset("t2i")
+    assert new()["video_preset_id"] == tagged
+    assert client.db.get_storyboard(first["id"])["video_preset_id"] == tagged
+
+
+def test_undo_story_and_leave_scenes_routes(client):  # noqa: F811
+    body = {"name": "B", "target_model": "sd"}
+    sid = client.post("/api/storyboard", json=body).json()["id"]
+    url = f"/api/storyboard/{sid}"
+    client.db.update_storyboard(sid, source_text="One.", outline=json.dumps(OUTLINE))
+    scene = client.post(f"{url}/scenes", json={"name": "S"}).json()["id"]
+    client.post(f"/api/storyboard/scenes/{scene}/panels", json={"action": "x"})
+    assert client.post(f"{url}/undo-story").status_code == 409
+    client.patch(url, json={"source_text": "Two."})
+    tree = client.get(url).json()
+    assert tree["story_undo"] and "story_before" not in tree
+    assert client.post(f"{url}/undo-story").status_code == 200
+    tree = client.get(url).json()
+    assert tree["source_text"] == "One." and not tree["story_undo"]
+    client.patch(url, json={"source_text": "Two."})
+    leave = f"{url}/leave-scenes"
+    assert client.post(leave, json={"scene_ids": [999]}).status_code == 400
+    assert client.post(leave, json={"scene_ids": [scene]}).status_code == 200
+    assert not client.get(url).json()["scenes"][0]["story_changed"]
+    assert client.post("/api/storyboard/9999/undo-story").status_code == 404
+
+
+async def test_stop_ends_the_writing(board):  # noqa: F811
+    s1, _ = board.scene(shots=1)
+    s2, (kept,) = board.scene(shots=1)
+    board.db.update_storyboard(board.id, source_text="Second.")
+    runner = board.runner
+    tasks = []
+
+    def stop():
+        tasks.append(asyncio.ensure_future(runner.cancel(board.id)))
+
+    board.vlm.during = stop
+    real = board.vlm.generate_text
+
+    async def slow(**kw):
+        out = await real(**kw)
+        await asyncio.gather(*tasks)
+        return out
+
+    board.vlm.generate_text = slow
+    with pytest.raises(RunCancelled):
+        await runner.rewriter.rewrite(
+            board.id, [(s1, None), (s2, None)], include_rendered=True, follow_story=True
+        )
+    assert board.actions([kept]) == ["Maya step 0"]
+    assert last(board, "rewrite_error")["error"] == "cancelled"

@@ -3,7 +3,7 @@ import { ref } from 'vue'
 import { useStoryboardStore } from '../../stores/storyboard'
 import { ApiError } from '../../api/client'
 
-const emit = defineEmits<{ close: [] }>()
+const emit = defineEmits<{ close: []; imported: [] }>()
 const store = useStoryboardStore()
 
 const text = ref('')
@@ -19,14 +19,15 @@ async function doImport(confirm: boolean): Promise<void> {
   confirmRequired.value = false
   try {
     await store.importText(text.value, confirm)
+    emit('imported')
     emit('close')
   } catch (e) {
     if (e instanceof ApiError && e.status === 409) {
       confirmRequired.value = true
       confirmMessage.value =
-        'This storyboard already has scenes. Re-parsing replaces all scenes, panels and hand-edited prompts, and deletes their generated images and clips (moved to the OS trash).'
+        (e.detail as { message?: string } | null)?.message ?? 'This replaces all scenes and shots.'
     } else if (e instanceof ApiError && e.status === 422) {
-      errorMsg.value = `The model couldn't parse this text: ${e.message}`
+      errorMsg.value = `The model could not make scenes from this text: ${e.message}`
     } else if (e instanceof ApiError && e.status === 503) {
       errorMsg.value = e.message
     } else {
@@ -46,29 +47,30 @@ function close(): void {
 <template>
   <div class="dialog-overlay" @click.self="close">
     <div class="dialog-card">
-      <h3>Import text</h3>
+      <h3>Import a script</h3>
       <p class="hint">
-        Paste your scene text — subjects, locations, one or two sentences per shot.
+        Paste the script: who is in it, where it plays, and one or two sentences per shot. It
+        becomes this storyboard's scenes and shots.
       </p>
 
       <textarea
         v-model="text"
         rows="14"
         class="import-textarea"
-        placeholder="Paste scene text here…"
+        placeholder="Paste the script here…"
         :disabled="busy"
       />
 
       <p v-if="confirmRequired" class="warn">{{ confirmMessage }}</p>
       <p v-else-if="errorMsg" class="error">{{ errorMsg }}</p>
       <p v-if="busy" class="busy-line">
-        <span class="pi pi-spin pi-spinner" /> Parsing… this can take a minute.
+        <span class="pi pi-spin pi-spinner" /> Reading the script. This can take a minute.
       </p>
 
       <div class="dialog-actions">
         <template v-if="confirmRequired">
           <button class="btn-danger" :disabled="busy" @click="doImport(true)">
-            Replace structure
+            Replace the scenes
           </button>
           <button class="btn-secondary" :disabled="busy" @click="confirmRequired = false">
             Cancel

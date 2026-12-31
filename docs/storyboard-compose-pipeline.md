@@ -4,7 +4,7 @@
 
 How a one-paragraph premise becomes a fully specified tree of scenes, shots,
 beats and dialogue. This documents the **compose** path only — everything that happens between
-pressing **Compose** and having a storyboard tree ready for video-prompt
+pressing **Write the story** and having a storyboard tree ready for video-prompt
 compilation. Downstream stages (H3 compile, video generation) are covered at the
 end only as far as their inputs connect.
 
@@ -18,7 +18,7 @@ end only as far as their inputs connect.
 | Dialogue: grammar, checks, fitting lines to seconds (pure) | `metascan/core/storyboard_dialogue.py` |
 | Shot-duration cap per video dialect | `metascan/core/video_targets.py` — `shot_cap()` |
 | HTTP entry point | `POST /api/storyboard/{id}/compose` (`backend/api/storyboard.py`) |
-| UI entry point | `OutlineDialog.vue` (the Compose dialog) |
+| UI entry point | `StoryPage.vue` (the Story page) |
 
 ## Pipeline at a glance
 
@@ -61,12 +61,12 @@ one scene, or just the beats of three panels, without touching the rest.
 
 | Element | Description |
 |---|---|
-| `stages` | Subset of `outline` / `scenes` / `shots` / `beats` / `dialogue`. The Compose dialog's checkboxes; always run in canonical order regardless of request order. |
+| `stages` | Subset of `outline` / `scenes` / `shots` / `beats` / `dialogue`. Write the story and Rebuild the story send all five; the scene editor sends the last three for one scene. Always run in canonical order regardless of request order. |
 | `scene_ids` | Optional filter for the **shots**, **beats** and **dialogue** stages — only these scenes. `null` = all scenes. |
 | `panel_ids` | Optional filter for the **beats** and **dialogue** stages — only these shots. `null` = all shots. |
 | `confirm` | The destructive-recompose acknowledgment. Doubles as the **purge** flag: a confirmed recompose deletes the destroyed subtree's generated media (files go to the OS trash), instead of releasing it into the library. |
-| `storyboards.source_text` | The premise. The Compose dialog PATCHes any edit to it before composing. |
-| `storyboards.story_scale` | `short` / `standard` / `extended`. Editable in the Compose dialog (commit-on-change PATCH), the create dialog, and Settings. |
+| `storyboards.source_text` | The premise. Edited on the Story page, which saves it before writing. |
+| `storyboards.story_scale` | `short` / `standard` / `extended`. Edited on the Story page; takes effect when the story is written or rebuilt. |
 
 **What happens.** The route calls `check_compose_gates` synchronously *before*
 creating the 202 fire-and-forget task, so gate failures are real HTTP errors,

@@ -26,7 +26,7 @@ const why = computed(() => {
     case 'out_of_date':
       return p.film.reason ?? 'This take was made from an older version of the shot.'
     default:
-      if (!canFilm.value) return 'Choose a video workflow in the settings to film it.'
+      if (!canFilm.value) return 'Choose a video workflow in Advanced settings (⋯) to film it.'
       return p.beats.length || p.action.trim() ? 'The script is ready.' : 'It has no text yet.'
   }
 })

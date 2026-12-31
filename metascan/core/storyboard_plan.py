@@ -447,6 +447,9 @@ def annotate_plan(tree: Dict[str, Any]) -> Dict[str, Any]:
         scene["rewrite_due"] = bool(scene.get("rewrite_from")) and any(is_open)
         scene.pop("rewrite_from", None)
         scene["story_changed"] = scene.pop("story_from", None) is not None
+    tree["story_undo"] = bool(tree.pop("story_before", None)) and any(
+        s["story_changed"] for s in tree["scenes"]
+    )
     for scene in tree["scenes"]:
         for panel in scene["panels"]:
             for key in INTERNAL_FIELDS:

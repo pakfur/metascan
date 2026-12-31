@@ -178,9 +178,15 @@ the root CLAUDE.md still applies.
   requires scenes' `arc_beats` to cover the outline arc exactly, so a
   long middle expresses itself as more scenes). `PATCH
   /api/storyboard/{id}` validates against `STORY_SCALES` (400); the UI
-  exposes it in the create dialog (rides the create-then-PATCH follow-up),
-  Settings, and the Compose dialog (commit-on-change PATCH, so changing
-  it there and rebuilding stages regenerates at the new length).
+  exposes it on the Story page only; it takes effect with Write or Rebuild the story.
+- **A story edit can be undone until a scene follows it.** `_mark_story_edit` keeps the
+  premise and outline as they were in `storyboards.story_before` (API: `story_undo`, never the
+  text); `POST /{id}/undo-story` writes them back. `set_story_followed` (a scene was rewritten,
+  or left as it is through `POST /{id}/leave-scenes`) clears it.
+- **A new storyboard can film at once**: the create route sets `minimax` / `ref2va` and
+  `db.give_storyboards_a_workflow()` picks the newest fitting `ref2v` preset. Registering one
+  runs it again for boards without a workflow; deleting one does not.
+- **`runner.cancel` stops writing too** (`cancel_runs`), not only ComfyUI jobs and chains.
 - **The dialogue stage owns the words; the beats stage only marks where people
   talk** (`beats.exchange`). `metascan/core/storyboard_dialogue.py` is pure;
   `StoryboardRunner._dialogue_stage` makes one call per scene, in story order and
@@ -311,8 +317,8 @@ the root CLAUDE.md still applies.
   deterministic sections (`subject_definitions`, `summary`,
   `retention_analysis`), builds the machine-readable scaffold, assembles
   the six-section document, and runs an expectation-driven lint over it.
-  **`storyboard_subjects.sheet_ref`** (INTEGER 0/1, checkbox in the
-  settings dialog's subject row) marks the first reference picture as a
+  **`storyboard_subjects.sheet_ref`** (INTEGER 0/1, checkbox on the
+  Story page's cast card) marks the first reference picture as a
   three-view character sheet: `render_subject_definitions` emits the
   sheet boilerplate ("…the person shown in `<Picture N>`, a three-view
   character reference sheet (full front, full back, facial close-up) of
@@ -550,7 +556,7 @@ the root CLAUDE.md still applies.
   (sort order continues; beats/images/jobs untouched) BEFORE the absorbed
   scene rows are deleted, so the scenes→panels cascade never fires;
   remaining scenes are resequenced 0..n-1. Non-adjacent or cross-storyboard
-  ids raise `ValueError` → 400. The UI (Compose dialog checkboxes + "Merge
+  ids raise `ValueError` → 400. The UI (the scene editor's "Merge
   selected", scene editor → "Merge with the next scene") calls `store.mergeScenes`,
   which refreshes and raises the normal "Rebuild shots?" downstream prompt
   for the merged scene. It exists because the scenes stage emits
@@ -638,7 +644,7 @@ the root CLAUDE.md still applies.
   bare `DELETE FROM storyboard_subjects` — dangling ids survived in beat
   JSON, and the beat editor's cast toggles re-PATCHed them. `GET
   /api/storyboard/subjects/{id}/references` (`{beat_ids, image_count}`)
-  is what `StoryboardSettingsDialog` consults to decide between a plain
+  is what `CastCard.vue` consults to decide between a plain
   confirm and `DeleteSubjectDialog.vue`'s three-way choice; `DELETE
   /subjects/{id}?mode=` 400s on an unknown mode. **The outline compose
   stage dedupes VLM-emitted subjects against the WHOLE roster, not the
@@ -769,6 +775,6 @@ the root CLAUDE.md still applies.
   `subject_ids`/`prompt_locked` moved from the panel list to the beat list
   in the shot/beat reorg) — otherwise that would reach
   SQLite as a raw NOT NULL constraint violation (500). Frontend callers
-  that want to send an explicit clear (e.g. `StoryboardSettingsDialog`'s
+  that want to send an explicit clear (e.g. `AdvancedDialog`'s
   preset picker sending `preset_id: null` for "None") must diff against
   `null` as a real change, not skip it as falsy.

@@ -13,6 +13,12 @@
     </div>
     <div v-else class="sb-root">
       <header class="sb-header">
+        <div v-if="store.tree" class="sb-switch" role="group" aria-label="View">
+          <button type="button" :aria-pressed="view === 'story'" @click="show('story')">
+            Story
+          </button>
+          <button type="button" :aria-pressed="view === 'film'" @click="show('film')">Film</button>
+        </div>
         <span v-if="store.tree" class="sb-sum" data-testid="film-sum">{{ summary }}</span>
         <span v-if="store.story.running" class="sb-chip">
           {{ store.story.stage === 'replan' ? 'Rewriting' : 'Writing the story' }}
@@ -51,13 +57,6 @@
             {{ updateLabel }}
           </button>
           <Button
-            label="Compose"
-            icon="pi pi-sparkles"
-            text
-            :disabled="!store.tree"
-            @click="composeOpen = true"
-          />
-          <Button
             icon="pi pi-ellipsis-h"
             text
             rounded
@@ -65,15 +64,6 @@
             title="More actions"
             :disabled="!store.tree"
             @click="overflowMenu?.toggle($event)"
-          />
-          <Button
-            icon="pi pi-cog"
-            text
-            rounded
-            aria-label="Storyboard settings"
-            title="Storyboard settings"
-            :disabled="!store.tree"
-            @click="settingsOpen = true"
           />
           <Menu ref="overflowMenu" :model="overflowItems" :popup="true" />
         </div>
@@ -87,15 +77,29 @@
         <button type="button" class="sb-btn" aria-label="Close" @click="e.clear">×</button>
       </div>
 
-      <FilmView v-if="store.tree" />
+      <StoryPage
+        v-if="store.tree && view === 'story'"
+        :key="store.tree.id"
+        @writing="show('story')"
+        @written="show('film')"
+        @import-script="importOpen = true"
+      />
+      <FilmView v-else-if="store.tree" />
       <div v-else-if="store.loading" class="sb-loading">Loading…</div>
     </div>
 
     <UpdateFilmDialog v-if="updateOpen" @close="updateOpen = false" />
-    <ImportTextDialog v-if="importOpen" @close="importOpen = false" />
-    <OutlineDialog v-if="composeOpen" :open="composeOpen" @close="composeOpen = false" />
-    <StoryboardSettingsDialog v-if="settingsOpen" @close="settingsOpen = false" />
-
+    <ImportTextDialog v-if="importOpen" @close="importOpen = false" @imported="show('film')" />
+    <AdvancedDialog v-if="advancedOpen && store.tree" @close="advancedOpen = false" />
+    <DeleteImagesDialog
+      v-if="deleteOpen && store.tree"
+      :title="`Delete storyboard &quot;${store.tree.name}&quot;?`"
+      message="Its scenes, shots and library folder are removed. What should happen to its clips and pictures?"
+      noun="file"
+      @purge="remove(true)"
+      @keep="remove(false)"
+      @cancel="deleteOpen = false"
+    />
   </div>
 </template>
 
@@ -111,8 +115,9 @@ import StoryboardLanding from '../components/storyboard/StoryboardLanding.vue'
 import FilmView from '../components/storyboard/FilmView.vue'
 import UpdateFilmDialog from '../components/storyboard/UpdateFilmDialog.vue'
 import ImportTextDialog from '../components/storyboard/ImportTextDialog.vue'
-import OutlineDialog from '../components/storyboard/OutlineDialog.vue'
-import StoryboardSettingsDialog from '../components/storyboard/StoryboardSettingsDialog.vue'
+import AdvancedDialog from '../components/storyboard/AdvancedDialog.vue'
+import DeleteImagesDialog from '../components/storyboard/DeleteImagesDialog.vue'
+import StoryPage from '../components/storyboard/StoryPage.vue'
 
 const props = defineProps<{ id?: number }>()
 const { isMobile } = useViewport()
@@ -124,8 +129,33 @@ let unmounted = false
 onBeforeUnmount(() => (unmounted = true))
 const importOpen = ref(false)
 const updateOpen = ref(false)
-const composeOpen = ref(false)
-const settingsOpen = ref(false)
+const advancedOpen = ref(false)
+const deleteOpen = ref(false)
+
+// ---- story or film ---------------------------------------------------------
+type View = 'story' | 'film'
+/** The address names the view once the user picked one; until then a storyboard
+ * without scenes opens on its story. */
+const view = computed<View>(() => {
+  const asked = route.query.view
+  if (asked === 'story' || asked === 'film') return asked
+  return store.tree?.scenes.length ? 'film' : 'story'
+})
+function show(next: View): void {
+  if (!unmounted) void router.replace({ query: { ...route.query, view: next } })
+}
+
+async function remove(purge: boolean): Promise<void> {
+  deleteOpen.value = false
+  const id = store.tree?.id
+  if (id === undefined) return
+  try {
+    await store.remove(id, purge)
+    void router.push('/storyboard')
+  } catch {
+    // The store shows why.
+  }
+}
 
 // ---- errors that do not belong to one shot --------------------------------
 const errors = computed(() => {
@@ -149,10 +179,19 @@ const overflowMenu = ref<InstanceType<typeof Menu> | null>(null)
 
 const overflowItems = computed<MenuItem[]>(() => [
   {
-    label: 'Import text',
+    label: 'Import a script…',
     icon: 'pi pi-file-import',
-    disabled: !store.tree,
     command: () => (importOpen.value = true),
+  },
+  {
+    label: 'Advanced settings…',
+    icon: 'pi pi-cog',
+    command: () => (advancedOpen.value = true),
+  },
+  {
+    label: 'Delete storyboard…',
+    icon: 'pi pi-trash',
+    command: () => (deleteOpen.value = true),
   },
 ])
 
@@ -260,6 +299,30 @@ watch(shotInUrl, (shot) => {
   padding: 6px 20px;
   border-bottom: 1px solid var(--surface-border);
   flex-shrink: 0;
+}
+
+.sb-switch {
+  display: flex;
+  flex-shrink: 0;
+  overflow: hidden;
+  border: 1px solid var(--surface-border);
+  border-radius: 7px;
+}
+
+.sb-switch button {
+  padding: 5px 14px;
+  border: 0;
+  background: none;
+  color: var(--text-color-secondary);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.sb-switch button[aria-pressed='true'] {
+  background: var(--surface-hover);
+  color: var(--text-color);
 }
 
 .sb-chip {

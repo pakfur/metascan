@@ -381,6 +381,8 @@ export interface StoryboardSummary {
 
 export interface StoryboardTree extends StoryboardSummary {
   source_text: string | null
+  /** The change to the premise or the outline can still be taken back. */
+  story_undo: boolean
   style_block: string | null
   negative: string | null
   outline: string | null
@@ -406,9 +408,16 @@ export const PACINGS = ['contemplative', 'standard', 'propulsive'] as const
 // + token budgets per compose run).
 export const STORY_SCALES = ['short', 'standard', 'extended'] as const
 export const STORY_SCALE_LABELS: Record<string, string> = {
-  short: 'Short — tight arc, 1–4 shots per scene',
-  standard: 'Standard — 2–4 shots per scene',
-  extended: 'Extended — long middle, up to 12 shots per scene',
+  short: 'Short: up to 4 scenes',
+  standard: 'Standard: 2 to 8 scenes',
+  extended: 'Long: up to 12 scenes with many shots',
+}
+
+/** `storyboards.outline`, as far as the UI reads it. */
+export interface Outline {
+  logline?: string
+  tone?: string
+  arc?: { beat: string; summary: string }[]
 }
 
 // ---- H3 video prompt compiler ----

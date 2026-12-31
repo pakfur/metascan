@@ -397,6 +397,7 @@ export const useStoryboardStore = defineStore('storyboard', () => {
       panelJobState.value = new Map()
       beatJobState.value = new Map()
       downstream.value = []
+      story.value = { running: false, stage: null, done: 0, total: 0, error: null }
       rewriteResult.value = null
       filmUpdate.value = null
       shotErrors.value = new Map()
@@ -703,20 +704,13 @@ export const useStoryboardStore = defineStore('storyboard', () => {
     }
   }
 
-  // Replaces the tree wholesale and resets selection. Deliberately rethrows
-  // (ApiError in particular) so the import dialog can catch the 409
-  // confirm_required response and re-call with confirm=true.
+  // Replaces the tree wholesale and resets selection. Throws: the import dialog
+  // shows what went wrong, or asks (409 confirm_required).
   async function importText(text: string, confirm: boolean): Promise<void> {
     if (!tree.value) return
     const id = tree.value.id
-    try {
-      const t = await api.parseStoryboard(id, text, confirm)
-      tree.value = t
-      selectDefaults(t)
-    } catch (e) {
-      error.value = errMessage(e)
-      throw e
-    }
+    await api.parseStoryboard(id, text, confirm)
+    await load(id)
   }
 
   // ---- actions: synthesis / generation ------------------------------------------
@@ -819,6 +813,40 @@ export const useStoryboardStore = defineStore('storyboard', () => {
     } catch (e) {
       error.value = errMessage(e)
     }
+  }
+
+  /** Rewrite these scenes for the story as it is now; those in `leave` stay as
+   * they are. */
+  async function followStory(sceneIds: number[], leave: number[]): Promise<boolean> {
+    if (!tree.value) return false
+    const { id, scenes } = tree.value
+    if (sceneIds.length)
+      story.value = { running: true, stage: 'replan', done: 0, total: 0, error: null }
+    rewriteResult.value = null
+    try {
+      if (sceneIds.length) await api.followStory(id, sceneIds)
+      if (leave.length) await api.leaveScenes(id, leave)
+      // A template owns its scene's shots: only building them again changes them.
+      for (const s of scenes)
+        if (leave.includes(s.id) && s.template_id)
+          noteDownstream('scene', ['template_id'], { panelId: null, sceneId: s.id })
+      await refresh()
+      return true
+    } catch (e) {
+      story.value.running = false
+      error.value = errMessage(e)
+      return false
+    }
+  }
+
+  async function undoStory(): Promise<void> {
+    if (!tree.value) return
+    try {
+      await api.undoStory(tree.value.id)
+    } catch (e) {
+      error.value = errMessage(e)
+    }
+    await refresh()
   }
 
   /** The user's text on this shot may be rewritten again. */
@@ -1319,7 +1347,9 @@ export const useStoryboardStore = defineStore('storyboard', () => {
         void refresh()
       } else if (event === 'story_error') {
         story.value.running = false
-        story.value.error = String(d.error ?? 'compose failed')
+        if (d.error === 'cancelled') story.value.stage = null
+        else story.value.error = String(d.error ?? 'unknown error')
+        void refresh()
       } else if (event === 'rewrite_complete') {
         story.value.running = false
         const res = d as unknown as RewriteResult
@@ -1330,7 +1360,8 @@ export const useStoryboardStore = defineStore('storyboard', () => {
         void refresh()
       } else if (event === 'rewrite_error') {
         story.value.running = false
-        story.value.error = String(d.error ?? 'rewrite failed')
+        if (d.error === 'cancelled') story.value.stage = null
+        else story.value.error = String(d.error ?? 'unknown error')
         void refresh()
       } else if (event === 'compile_progress') {
         compile.value = {
@@ -1352,7 +1383,7 @@ export const useStoryboardStore = defineStore('storyboard', () => {
           running: false,
           done: compile.value.done,
           total: compile.value.total,
-          error: String(d.error ?? 'compile failed'),
+          error: d.error === 'cancelled' ? null : String(d.error ?? 'unknown error'),
         }
         // Panels compiled before the run-level failure already wrote their
         // video_prompt/warnings server-side -- refetch so they surface now
@@ -1480,6 +1511,9 @@ export const useStoryboardStore = defineStore('storyboard', () => {
     rewriteForward,
     rewriteShot,
     rebuildShots,
+    followStory,
+    undoStory,
+    askFirst,
     handBack,
     undoRewrite,
     rewriteResult,

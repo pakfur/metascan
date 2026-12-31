@@ -51,7 +51,7 @@ A take rendered before you switched to this preset has no saved ending, so a sho
 
 ## Geiru drop
 
-H3's last frames are often weak. With this on (Settings, on by default), the next clip starts 0.7 seconds before the previous clip's end and makes that part again. The joined video leaves the weak part out. A clip opened on its own still has those extra 0.7 seconds at its end, so use **Join takes into one video** rather than placing the clips side by side in an editor.
+H3's last frames are often weak. With this on (**Advanced settings** in the ⋯ menu, on by default), the next clip starts 0.7 seconds before the previous clip's end and makes that part again. The joined video leaves the weak part out. A clip opened on its own still has those extra 0.7 seconds at its end, so use **Join takes into one video** rather than placing the clips side by side in an editor.
 
 A take rendered before the next shot was set to continue has no extra part to give up. The next clip then starts from its very last frames, and nothing is cut from it. Render the earlier shot again as well if you want the weak ending hidden.
 
