@@ -1,6 +1,11 @@
+<script lang="ts">
+// Where the grid was when it was last taken down (a visit to a storyboard).
+let lastPlace: { path: string; offset: number } | null = null
+</script>
+
 <script setup lang="ts">
 import { GPU_BUSY_TEXT, isGpuBusyTraining } from '../../utils/gpuBusy'
-import { ref, computed, onMounted, onUnmounted, watch, nextTick } from 'vue'
+import { ref, computed, onMounted, onBeforeUnmount, onUnmounted, watch, nextTick } from 'vue'
 import type { Media } from '../../types/media'
 import { useMediaStore } from '../../stores/media'
 import { useSettingsStore } from '../../stores/settings'
@@ -138,10 +143,27 @@ onMounted(() => {
     resizeObserver = new ResizeObserver(updateSize)
     resizeObserver.observe(container.value)
   }
+  const back = lastPlace
+  if (back) {
+    // The spacer gets its real height once the columns are known.
+    void nextTick(() => {
+      const idx = displayList.value.findIndex((m) => m.file_path === back.path)
+      if (idx >= 0) scrollTo(rowTopOf(idx) + back.offset)
+    })
+  }
   document.addEventListener('click', closeContextMenu)
   window.addEventListener('keydown', onGridKeyDown)
   window.addEventListener('mousemove', onDragSelectMove)
   window.addEventListener('mouseup', endDragSelect)
+})
+
+onBeforeUnmount(() => {
+  const idx = topIndex()
+  const top = displayList.value[idx]
+  lastPlace =
+    scrollTop.value > 0 && top
+      ? { path: top.file_path, offset: scrollTop.value - rowTopOf(idx) }
+      : null
 })
 
 onUnmounted(() => {
@@ -415,13 +437,55 @@ function scrollSelectedIntoView() {
 
 defineExpose({ scrollSelectedIntoView })
 
-// Reset scroll on list change
-watch(() => displayList.value.length, () => {
-  nextTick(() => {
-    if (container.value) container.value.scrollTop = 0
-    scrollTop.value = 0
-  })
-})
+function rowTopOf(idx: number): number {
+  return padding + Math.floor(idx / columns.value) * cellSize.value
+}
+
+// The first item of the topmost row in view.
+function topIndex(): number {
+  const row = Math.floor((scrollTop.value - padding) / cellSize.value)
+  return Math.max(0, row) * columns.value
+}
+
+function scrollTo(top: number) {
+  if (!container.value) return
+  container.value.scrollTop = Math.max(0, top)
+  scrollTop.value = container.value.scrollTop
+}
+
+// Another view (folder, filter, search, sort) starts at the top. The same view
+// with other items (an import, a delete, a grade) keeps the item at the top of
+// the window where it is.
+watch(
+  [
+    displayList,
+    () => JSON.stringify(foldersStore.scope),
+    () => mediaStore.filteredPaths,
+    () => searchStore.scores,
+    () => searchStore.tagPaths,
+    () => mediaStore.favoritesOnly,
+    () => mediaStore.showHidden,
+    () => mediaStore.sortOrder,
+  ],
+  ([list, ...view], [before, ...viewBefore]) => {
+    if (view.some((v, i) => v !== viewBefore[i])) {
+      scrollTo(0)
+      return
+    }
+    if (list === before || scrollTop.value === 0) return
+    const first = topIndex()
+    const offset = scrollTop.value - rowTopOf(first)
+    const indexOf = new Map(list.map((m, i) => [m.file_path, i]))
+    // The item itself may be gone: then the next one that is still here.
+    for (const m of before.slice(first)) {
+      const idx = indexOf.get(m.file_path)
+      if (idx === undefined) continue
+      scrollTo(rowTopOf(idx) + offset)
+      return
+    }
+  },
+  { flush: 'post' },
+)
 
 function onSelect(media: Media) {
   mediaStore.selectMedia(media)

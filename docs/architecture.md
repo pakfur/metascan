@@ -85,13 +85,13 @@ DB access is synchronous; async wrappers in `backend/services/` bridge to FastAP
 ```
 frontend/src/
   api/          # Fetch wrapper with auth, typed API functions
-  router/       # index.ts — hash-history vue-router: `/` (LibraryView), `/storyboard/:id?` (StoryboardView)
+  router/       # index.ts — hash-history vue-router: `/` (LibraryView), `/storyboard/:id?` (StoryboardView, the shot in `?shot=`)
   views/        # LibraryView (desktop/mobile grid shell), StoryboardView (desktop-only authoring canvas)
   stores/       # Pinia stores (media, filters, folders, settings, scan,
                 #   search, upscale, models, storyboard)
   composables/  # useWebSocket (multiplexed), useKeyboard, useFoldersUi, useToast
   components/
-    layout/     # ContentSearchBar (header action row), ViewMenubar, ThreePanel, ScopeBreadcrumb, ToastHost
+    layout/     # AppTopBar (every desktop page), ContentSearchBar (the library's buttons in it), ViewMenubar, ThreePanel, ScopeBreadcrumb, ToastHost
     filters/    # FilterPanel, SearchSection (content/tag search + threshold slider),
                 #   FilterSection, FoldersSection, FolderRow, FolderKebabMenu
     thumbnails/ # ThumbnailGrid (virtual scroll), ThumbnailCard

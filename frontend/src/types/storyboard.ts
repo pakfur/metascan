@@ -346,6 +346,16 @@ export interface Subject {
 
 export const SUBJECT_TYPES = ['character', 'location', 'prop'] as const
 
+/** A storyboard in the list (`GET /storyboard`). */
+export interface StoryboardCard extends StoryboardSummary {
+  shots: number
+  filmed: number
+  out_of_date: number
+  /** The first filmed shot's clip. */
+  cover: string | null
+  edited_at: string
+}
+
 export interface StoryboardSummary {
   id: number
   name: string

@@ -9,13 +9,10 @@
     </div>
     <div v-else-if="notFound" class="storyboard-shell">
       <p>Storyboard not found.</p>
-      <RouterLink to="/">Back to library</RouterLink>
+      <RouterLink to="/storyboard">All storyboards</RouterLink>
     </div>
     <div v-else class="sb-root">
       <header class="sb-header">
-        <ActivityPill />
-        <RouterLink to="/" class="sb-back">← Library</RouterLink>
-        <h2>{{ store.tree?.name }}</h2>
         <span
           v-if="videoLabel"
           class="sb-chip sb-chip--video"
@@ -128,14 +125,13 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
-import { RouterLink } from 'vue-router'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
 import Menu from 'primevue/menu'
 import type { MenuItem } from 'primevue/menuitem'
 import { useViewport } from '../composables/useViewport'
 import { useStoryboardStore } from '../stores/storyboard'
 import { copyToClipboard } from '../utils/clipboard'
-import ActivityPill from '../components/background/ActivityPill.vue'
 import ModalShell from '../components/storyboard/ModalShell.vue'
 import StoryboardLanding from '../components/storyboard/StoryboardLanding.vue'
 import RewriteBanner from '../components/storyboard/RewriteBanner.vue'
@@ -148,6 +144,11 @@ import StoryboardSettingsDialog from '../components/storyboard/StoryboardSetting
 const props = defineProps<{ id?: number }>()
 const { isMobile } = useViewport()
 const store = useStoryboardStore()
+const route = useRoute()
+const router = useRouter()
+const shotInUrl = computed(() => Number(route.query.shot) || null)
+let unmounted = false
+onBeforeUnmount(() => (unmounted = true))
 const importOpen = ref(false)
 const composeOpen = ref(false)
 const settingsOpen = ref(false)
@@ -245,12 +246,27 @@ async function onGenerateVideo(): Promise<void> {
 // boards), so there's no separate onMounted call that could double-load.
 watch(
   () => props.id,
-  (newId) => {
+  async (newId) => {
     if (newId === undefined || !Number.isFinite(newId)) return
-    void store.load(newId)
+    await store.load(newId, shotInUrl.value)
+    showShotInUrl()
   },
   { immediate: true },
 )
+
+// The address names the shot, so a reload or a link comes back to it. Picking
+// shots replaces the entry: Back leaves the storyboard.
+function showShotInUrl(): void {
+  if (unmounted || store.tree === null || store.tree.id !== props.id) return
+  const shot = store.selectedPanelId
+  if (shot === shotInUrl.value) return
+  void router.replace({ query: { ...route.query, shot: shot ?? undefined } })
+}
+watch(() => store.selectedPanelId, showShotInUrl)
+watch(shotInUrl, (shot) => {
+  if (shot === null || store.tree?.id !== props.id) return
+  if (!store.selectPanel(shot)) showShotInUrl()
+})
 </script>
 
 <style scoped>
@@ -273,31 +289,9 @@ watch(
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 10px 20px;
+  padding: 6px 20px;
   border-bottom: 1px solid var(--surface-border);
   flex-shrink: 0;
-}
-
-.sb-back {
-  color: var(--text-color-secondary);
-  font-size: 13px;
-  text-decoration: none;
-  flex-shrink: 0;
-}
-
-.sb-back:hover {
-  color: var(--text-color);
-}
-
-.sb-header h2 {
-  margin: 0;
-  font-size: 16px;
-  color: var(--text-color);
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .sb-chip {
@@ -380,6 +374,7 @@ watch(
   display: flex;
   align-items: center;
   gap: 6px;
+  margin-left: auto;
   flex-shrink: 0;
 }
 

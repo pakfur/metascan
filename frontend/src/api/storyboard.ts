@@ -9,12 +9,12 @@ import type {
   PanelWithoutBeats,
   Playback,
   ShotTemplateSummary,
-  StoryboardSummary,
+  StoryboardCard,
   StoryboardTree,
 } from '../types/storyboard'
 
-export function listStoryboards(): Promise<StoryboardSummary[]> {
-  return get<StoryboardSummary[]>('/storyboard')
+export function listStoryboards(): Promise<StoryboardCard[]> {
+  return get<StoryboardCard[]>('/storyboard')
 }
 
 export function createStoryboard(body: {

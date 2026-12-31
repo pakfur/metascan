@@ -332,6 +332,7 @@ export const useMediaStore = defineStore('media', () => {
     allMedia,
     displayedMedia,
     scopedMedia,
+    filteredPaths,
     selectedMedia,
     selectedPaths,
     selectMode,

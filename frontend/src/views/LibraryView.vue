@@ -7,7 +7,6 @@ import { useFoldersStore } from '../stores/folders'
 import { useSettingsStore } from '../stores/settings'
 import { useScanStore } from '../stores/scan'
 import { useSearchStore } from '../stores/search'
-import { useTrainingStore } from '../stores/training'
 import { useKeyboard } from '../composables/useKeyboard'
 import { useDebounceFn } from '@vueuse/core'
 import { useWebSocket } from '../composables/useWebSocket'
@@ -27,7 +26,6 @@ import PromptPlayground from '../components/dialogs/PromptPlayground.vue'
 import I2VDialog from '../components/dialogs/I2VDialog.vue'
 import T2IDialog from '../components/dialogs/T2IDialog.vue'
 import ConfigDialog from '../components/dialogs/ConfigDialog.vue'
-import WriterTrainingDialog from '../components/dialogs/WriterTrainingDialog.vue'
 import ScopeBreadcrumb from '../components/layout/ScopeBreadcrumb.vue'
 import NewFolderDialog from '../components/dialogs/NewFolderDialog.vue'
 import SmartFolderEditor from '../components/dialogs/SmartFolderEditor.vue'
@@ -38,7 +36,6 @@ import MobileShell from '../components/mobile/MobileShell.vue'
 import MobileMediaViewer from '../components/mobile/MobileMediaViewer.vue'
 
 const mediaStore = useMediaStore()
-const trainingStore = useTrainingStore()
 const filterStore = useFilterStore()
 const foldersStore = useFoldersStore()
 const settingsStore = useSettingsStore()
@@ -64,9 +61,11 @@ const configOpen = ref(false)
 const t2iOpen = ref(false)
 
 onMounted(async () => {
+  // Coming back from a storyboard: the list is still here, so refresh it
+  // without the overlay. ThumbnailGrid restores the place.
   await Promise.all([
     settingsStore.loadConfig(),
-    mediaStore.loadAllMedia(),
+    mediaStore.loadAllMedia({ silent: mediaStore.allMedia.length > 0 }),
     filterStore.loadFilterData(),
     foldersStore.loadFolders(),
     foldersStore.loadTagPaths(),
@@ -304,10 +303,6 @@ watch(isMobile, () => {
       v-if="configOpen"
       @close="configOpen = false"
     />
-
-    <!-- Writer training window: non-modal (no overlay); opened from the
-         Training tab or the header chip; closing it never stops a run. -->
-    <WriterTrainingDialog v-if="trainingStore.windowOpen" />
 
     <!-- Folder dialogs — overlays that can be opened from anywhere via
          useFoldersUi. -->

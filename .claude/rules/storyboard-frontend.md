@@ -54,6 +54,14 @@ the root CLAUDE.md still applies.
   sends a default `target_model` because the column is NOT NULL, and the
   `DeleteImagesDialog.vue` purge/keep flows are kept because legacy
   boards still hold generated images the delete cascades must handle.
+- **The address names the shot** (`/storyboard/3?shot=12`, a panel id). `StoryboardView`
+  keeps it and `store.selectedPanelId` in step with `router.replace`, so Back leaves the
+  storyboard instead of stepping through shots. `load(id, shot)` picks that shot, else the
+  last one seen on this board (`localStorage`), else the first; a dead id is corrected.
+  Link to a shot with that query; never set the selection from outside.
+- **The list** (`GET /api/storyboard`, `film.board_card`) carries `shots`, `filmed`,
+  `out_of_date`, `cover` and `edited_at`, newest edit first. It has its own `listLoading`
+  / `listError`: the board switcher loads it while a board is open.
 - **Shots are numbered through the whole board** (`store.shotNumbers`, on the server
   `clip_joins.shot_numbers`), never per scene, and a user never sees a panel id. The
   numbers in the writer's prompts stay per scene: that is all the model sees.

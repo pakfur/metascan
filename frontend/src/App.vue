@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import { defineAsyncComponent } from 'vue'
+import AppTopBar from './components/layout/AppTopBar.vue'
+import { useViewport } from './composables/useViewport'
 import ToastHost from './components/layout/ToastHost.vue'
 import { onWsConnect, useWebSocket } from './composables/useWebSocket'
 import { useFoldersStore } from './stores/folders'
@@ -11,6 +14,13 @@ import { useLibrariesStore } from './stores/libraries'
 import type { CategoriesWsEvent } from './types/websocket'
 import type { TasteWsEvent } from './types/taste'
 
+// Non-modal, opened from the Training tab or the top bar's chip, so it floats
+// over every page. Closing it never stops a run.
+const WriterTrainingDialog = defineAsyncComponent(
+  () => import('./components/dialogs/WriterTrainingDialog.vue'),
+)
+
+const { isMobile } = useViewport()
 const foldersStore = useFoldersStore()
 const t2iStore = useT2iStore()
 const categoriesStore = useCategoriesStore()
@@ -118,6 +128,23 @@ useWebSocket('t2i', (event) => {
 </script>
 
 <template>
-  <router-view />
+  <div class="app-frame">
+    <AppTopBar v-if="!isMobile" />
+    <div class="app-page"><router-view /></div>
+  </div>
+  <WriterTrainingDialog v-if="trainingStore.windowOpen" />
   <ToastHost />
 </template>
+
+<style scoped>
+.app-frame {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.app-page {
+  flex: 1;
+  min-height: 0;
+}
+</style>

@@ -135,7 +135,7 @@ See [Hardware Detection](hardware-detection.md) for the full probe / tier / gate
 - Cross-tab sync over WebSocket: creating, renaming, or moving items broadcasts to every connected browser
 
 ## Storyboards
-Desktop-only authoring canvas at `/storyboard/:id?` (nav button in the header action row), for scripting and generating multi-panel AI image sequences via a driven ComfyUI backend.
+Desktop-only authoring canvas at `/storyboard/:id?` (the **Storyboards** tab in the top bar; a clip's details and the viewer have **Open in storyboard**, and going back returns to the same place in the library), for scripting and generating multi-panel AI image sequences via a driven ComfyUI backend.
 - Create a storyboard with a name, aspect ratio, target model, and shared style block / negative prompt applied to every shot
 - Import a plain-text script and have it parsed into scenes and panels (shots), or build the scene/panel tree by hand
 - **Story engine** — from a premise, AI-build the outline, scenes, shots, beats, and dialogue in sequence; re-roll any single level, and every generated field is editable afterward

@@ -8,7 +8,7 @@ import type {
   RewriteResult,
   Scene,
   ShotTemplateSummary,
-  StoryboardSummary,
+  StoryboardCard,
   StoryboardTree,
   Subject,
   JobState,
@@ -26,9 +26,21 @@ function errMessage(e: unknown): string {
   return errorText(e)
 }
 
+const LAST_SHOTS_KEY = 'metascan.storyboard.lastShots.v1'
+
+function readLastShots(): Record<number, number> {
+  try {
+    return JSON.parse(localStorage.getItem(LAST_SHOTS_KEY) ?? '') ?? {}
+  } catch {
+    return {}
+  }
+}
+
 export const useStoryboardStore = defineStore('storyboard', () => {
   // ---- state ----------------------------------------------------------
-  const list = ref<StoryboardSummary[]>([])
+  const list = ref<StoryboardCard[]>([])
+  const listLoading = ref(false)
+  const listError = ref<string | null>(null)
   const tree = ref<StoryboardTree | null>(null)
   const loading = ref(false)
   const error = ref<string | null>(null)
@@ -218,10 +230,32 @@ export const useStoryboardStore = defineStore('storyboard', () => {
     return null
   }
 
+  /** Select a shot of this storyboard; false when it has none with that id. */
+  function selectPanel(id: number | null | undefined): boolean {
+    const scene = tree.value?.scenes.find((s) => s.panels.some((p) => p.id === id))
+    if (!scene || id == null) return false
+    selectedSceneId.value = scene.id
+    selectedPanelId.value = id
+    return true
+  }
+
+  // Storyboard id -> the shot last looked at, kept per browser.
+  const lastShots = readLastShots()
+  watch(selectedPanelId, (id) => {
+    if (id == null || !tree.value) return
+    lastShots[tree.value.id] = id
+    try {
+      localStorage.setItem(LAST_SHOTS_KEY, JSON.stringify(lastShots))
+    } catch {
+      // Not remembered after a reload; the address still names the shot.
+    }
+  })
+
   // Pick a default scene/panel selection for a freshly (re)loaded tree —
   // used by load() on first entry. refresh() has its own, selection-
   // preserving version of this logic (see below).
-  function selectDefaults(t: StoryboardTree): void {
+  function selectDefaults(t: StoryboardTree, wanted?: number | null): void {
+    if (selectPanel(wanted) || selectPanel(lastShots[t.id])) return
     const firstScene = t.scenes[0] ?? null
     selectedSceneId.value = firstScene ? firstScene.id : null
     selectedPanelId.value = firstScene && firstScene.panels[0] ? firstScene.panels[0].id : null
@@ -257,14 +291,14 @@ export const useStoryboardStore = defineStore('storyboard', () => {
   let loadCallSeq = 0
 
   async function loadList(): Promise<void> {
-    loading.value = true
-    error.value = null
+    listLoading.value = true
+    listError.value = null
     try {
       list.value = await api.listStoryboards()
     } catch (e) {
-      error.value = errMessage(e)
+      listError.value = errMessage(e)
     } finally {
-      loading.value = false
+      listLoading.value = false
     }
   }
 
@@ -273,7 +307,7 @@ export const useStoryboardStore = defineStore('storyboard', () => {
   // A load() call is a navigation: it always wins over any in-flight
   // refresh() of whatever board was previously current (see currentBoardId
   // / loadSeq / loadCallSeq comments above).
-  async function load(id: number): Promise<void> {
+  async function load(id: number, wantedShot?: number | null): Promise<void> {
     currentBoardId = id
     const callSeq = ++loadCallSeq
     const seq = ++loadSeq
@@ -307,7 +341,7 @@ export const useStoryboardStore = defineStore('storyboard', () => {
       const t = await api.fetchStoryboard(id)
       if (seq !== loadSeq) return
       tree.value = t
-      selectDefaults(t)
+      selectDefaults(t, wantedShot)
       await refreshActiveJobs()
     } catch (e) {
       if (seq !== loadSeq) return
@@ -1082,6 +1116,9 @@ export const useStoryboardStore = defineStore('storyboard', () => {
     panelJobBadge,
     findBeat,
     // actions
+    listLoading,
+    listError,
+    selectPanel,
     loadList,
     load,
     refresh,

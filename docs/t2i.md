@@ -2,7 +2,7 @@
 
 # Text to Image
 
-The **Text to Image** dialog turns a caption into a prompt and renders it through a ComfyUI workflow. Open it with the sparkles icon at the top right of the main screen, next to **Storyboards** (desktop only).
+The **Text to Image** dialog turns a caption into a prompt and renders it through a ComfyUI workflow. Open it with the sparkles icon at the top right of the library (desktop only).
 
 A caption comes from one of two places:
 

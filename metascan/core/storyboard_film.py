@@ -185,6 +185,23 @@ def film_states(tree: Mapping[str, Any]) -> Dict[int, ShotFilm]:
     return out
 
 
+def board_card(tree: Mapping[str, Any]) -> Dict[str, Any]:
+    """What the list of storyboards shows of a board. ``cover``: the first filmed
+    shot's clip."""
+    films = film_states(tree)
+    panels = [panel for scene in tree["scenes"] for panel in scene["panels"]]
+    takes = [take for take in map(joins.chosen_take, panels) if take]
+    beats = [beat for panel in panels for beat in panel["beats"]]
+    rows = [tree, *tree["subjects"], *tree["scenes"], *panels, *beats]
+    return {
+        "shots": len(panels),
+        "filmed": len(takes),
+        "out_of_date": sum(film.state == OUT_OF_DATE for film in films.values()),
+        "cover": takes[0]["file_path"] if takes else None,
+        "edited_at": max(row.get("updated_at") or "" for row in rows),
+    }
+
+
 def keep_take(
     tree: Mapping[str, Any], panel_id: int
 ) -> Optional[Tuple[int, Dict[str, Any]]]:

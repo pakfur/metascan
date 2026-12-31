@@ -1,9 +1,15 @@
-<script setup lang="ts">
-import { ref, onMounted, onUnmounted } from 'vue'
+<script lang="ts">
+import { ref } from 'vue'
 
-const container = ref<HTMLElement | null>(null)
+// Shared, so the widths survive a visit to another page.
 const leftWidth = ref(250)
 const rightWidth = ref(350)
+</script>
+
+<script setup lang="ts">
+import { onMounted, onUnmounted } from 'vue'
+
+const container = ref<HTMLElement | null>(null)
 const dragging = ref<'left' | 'right' | null>(null)
 const startX = ref(0)
 const startWidth = ref(0)

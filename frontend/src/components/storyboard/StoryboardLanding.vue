@@ -1,12 +1,16 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { onMounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { useStoryboardStore } from '../../stores/storyboard'
+import type { StoryboardCard } from '../../types/storyboard'
+import { thumbnailUrl } from '../../api/client'
+import { timeAgo } from '../../utils/timeAgo'
 import CreateStoryboardDialog from './CreateStoryboardDialog.vue'
 import PresetRegistrationDialog from './PresetRegistrationDialog.vue'
 import DeleteImagesDialog from './DeleteImagesDialog.vue'
 
 const store = useStoryboardStore()
+const route = useRoute()
 const router = useRouter()
 
 const showCreate = ref(false)
@@ -20,8 +24,21 @@ onMounted(() => {
   void store.loadList()
 })
 
-function open(id: number) {
-  router.push({ name: 'storyboard', params: { id } })
+// "New storyboard…" in the top bar's board switcher.
+watch(
+  () => route.query.new,
+  (asked) => {
+    if (!asked) return
+    showCreate.value = true
+    void router.replace({ query: {} })
+  },
+  { immediate: true },
+)
+
+function progress(b: StoryboardCard): string {
+  if (b.shots === 0) return 'No shots yet'
+  const filmed = `${b.filmed} of ${b.shots} shots filmed`
+  return b.out_of_date > 0 ? `${filmed}, ${b.out_of_date} out of date` : filmed
 }
 
 // The landing list only has summaries (no tree), so the generated-image
@@ -59,11 +76,6 @@ function onOpenPresetsFromCreate() {
   showPresets.value = true
 }
 
-function formatDate(raw: string): string {
-  const d = new Date(raw)
-  if (Number.isNaN(d.getTime())) return raw
-  return d.toLocaleString()
-}
 </script>
 
 <template>
@@ -81,27 +93,40 @@ function formatDate(raw: string): string {
       </div>
     </div>
 
-    <p v-if="store.error" class="error">{{ store.error }}</p>
+    <p v-if="store.listError" class="error">{{ store.listError }}</p>
     <p v-if="deleteError" class="error">{{ deleteError }}</p>
 
-    <div v-if="store.loading" class="muted">Loading…</div>
-    <div v-else-if="store.list.length === 0" class="empty-state">
-      No storyboards yet — create one and paste your scene text.
+    <div v-if="store.listLoading && store.list.length === 0" class="muted">Loading…</div>
+    <div v-else-if="store.list.length === 0 && !store.listError" class="empty-state">
+      No storyboards yet. Create one and paste your scene text.
     </div>
-    <div v-else class="board-list">
-      <div v-for="b in store.list" :key="b.id" class="board-row">
-        <div class="board-info">
-          <div class="board-name">{{ b.name }}</div>
-          <div class="board-meta">
-            {{ b.aspect_ratio }} &middot; updated {{ formatDate(b.updated_at) }}
+    <ul v-else class="cards">
+      <li v-for="b in store.list" :key="b.id" class="card">
+        <RouterLink :to="{ name: 'storyboard', params: { id: b.id } }" class="card-link">
+          <div class="cover">
+            <img v-if="b.cover" :src="thumbnailUrl(b.cover)" alt="" loading="lazy" />
+            <i v-else class="pi pi-video" aria-hidden="true" />
           </div>
-        </div>
-        <div class="board-actions">
-          <button class="btn btn-secondary" @click="open(b.id)">Open</button>
-          <button class="btn btn-danger" @click="onDelete(b.id, b.name)">Delete</button>
-        </div>
-      </div>
-    </div>
+          <div class="card-text">
+            <div class="board-name">{{ b.name }}</div>
+            <div class="bar" aria-hidden="true">
+              <i :style="{ width: `${b.shots ? (b.filmed / b.shots) * 100 : 0}%` }" />
+            </div>
+            <div class="board-meta">{{ progress(b) }}</div>
+            <div class="board-meta">Edited {{ timeAgo(b.edited_at) }}</div>
+          </div>
+        </RouterLink>
+        <button
+          type="button"
+          class="delete"
+          title="Delete storyboard"
+          :aria-label="`Delete storyboard ${b.name}`"
+          @click="onDelete(b.id, b.name)"
+        >
+          <i class="pi pi-trash" />
+        </button>
+      </li>
+    </ul>
 
     <CreateStoryboardDialog
       v-if="showCreate"
@@ -124,7 +149,7 @@ function formatDate(raw: string): string {
 
 <style scoped>
 .storyboard-landing {
-  max-width: 720px;
+  max-width: 1040px;
   margin: 0 auto;
   padding: 32px 20px 60px;
 }
@@ -162,69 +187,102 @@ function formatDate(raw: string): string {
   border-radius: 10px;
 }
 
-.board-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
+.cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 16px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
 }
 
-.board-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 12px 16px;
+.card {
+  position: relative;
+  overflow: hidden;
   border: 1px solid var(--surface-border);
-  border-radius: 8px;
+  border-radius: 10px;
   background: var(--surface-card);
 }
 
+.card:hover,
+.card:focus-within {
+  border-color: var(--primary-color);
+}
+
+.card-link {
+  display: block;
+  color: inherit;
+  text-decoration: none;
+}
+
+.cover {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  aspect-ratio: 16 / 9;
+  background: var(--surface-hover);
+  color: var(--text-color-secondary);
+}
+
+.cover .pi {
+  font-size: 28px;
+  opacity: 0.5;
+}
+
+.cover img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.card-text {
+  padding: 12px 14px;
+}
+
 .board-name {
+  overflow: hidden;
+  color: var(--text-color);
   font-size: 14px;
   font-weight: 600;
-  color: var(--text-color);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.board-meta {
-  font-size: 12px;
-  color: var(--text-color-secondary);
-  margin-top: 2px;
-}
-
-.board-actions {
-  display: flex;
-  gap: 8px;
-  flex-shrink: 0;
-}
-
-.btn {
-  padding: 6px 14px;
-  border-radius: 6px;
-  font-size: 13px;
-  font-weight: 600;
-  cursor: pointer;
-  border: 1px solid transparent;
-  font-family: inherit;
-}
-
-.btn-secondary {
-  background: var(--surface-ground);
-  border-color: var(--surface-border);
-  color: var(--text-color);
-}
-
-.btn-secondary:hover {
+.bar {
+  height: 4px;
+  margin: 10px 0 7px;
+  overflow: hidden;
+  border-radius: 2px;
   background: var(--surface-hover);
 }
 
-.btn-danger {
-  background: none;
-  border-color: var(--surface-border);
-  color: var(--danger-color, #e53e3e);
+.bar i {
+  display: block;
+  height: 100%;
+  background: var(--primary-color);
 }
 
-.btn-danger:hover {
-  background: color-mix(in srgb, var(--danger-color, #e53e3e) 12%, transparent);
+.board-meta {
+  margin-top: 2px;
+  color: var(--text-color-secondary);
+  font-size: 12px;
+}
+
+.delete {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  padding: 6px 8px;
+  border: none;
+  border-radius: 6px;
+  background: none;
+  color: var(--text-color-secondary);
+  cursor: pointer;
+}
+
+.delete:hover {
+  color: var(--danger-color, #e53e3e);
+  background: var(--surface-hover);
 }
 
 .error {

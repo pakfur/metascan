@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import { useRouter } from 'vue-router'
 import { useMediaStore } from '../../stores/media'
 import { useFoldersStore } from '../../stores/folders'
 import { useToast } from '../../composables/useToast'
 import MetadataField from './MetadataField.vue'
+import OpenInStoryboard from '../layout/OpenInStoryboard.vue'
 import CameraSection from './CameraSection.vue'
 import LocationSection from './LocationSection.vue'
 import SavedPromptsSection from './SavedPromptsSection.vue'
@@ -41,6 +43,7 @@ function tagSourceTitle(src: string): string {
 const mediaStore = useMediaStore()
 const foldersStore = useFoldersStore()
 const toast = useToast()
+const router = useRouter()
 const media = computed(() => mediaStore.selectedMedia)
 
 const memberFolders = computed<AnyFolder[]>(() => {
@@ -83,6 +86,8 @@ async function copyAll() {
           Copy All
         </button>
       </div>
+
+      <OpenInStoryboard :media="media" @open="router.push($event)" />
 
       <!-- In Folders -->
       <details v-if="memberFolders.length" class="meta-section" open>

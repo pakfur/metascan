@@ -66,7 +66,17 @@ class StoryboardService:
     # ---- storyboards ----------------------------------------------------
 
     async def list_storyboards(self) -> List[Dict[str, Any]]:
-        return await asyncio.to_thread(self.db.list_storyboards)
+        """Every storyboard with its card, the last edited first."""
+
+        def _run() -> List[Dict[str, Any]]:
+            boards = []
+            for row in self.db.list_storyboards():
+                tree = self.db.get_storyboard_tree(row["id"])
+                if tree is not None:
+                    boards.append({**row, **film.board_card(tree)})
+            return sorted(boards, key=lambda b: (b["edited_at"], b["id"]), reverse=True)
+
+        return await asyncio.to_thread(_run)
 
     async def create_storyboard(self, **fields: Any) -> int:
         return await asyncio.to_thread(self.db.create_storyboard, **fields)

@@ -500,6 +500,39 @@ async def test_shots_that_still_fit_follow_as_they_are(board):  # noqa: F811
     assert board.vlm.stages == ["replan"]
 
 
+# -- The list -----------------------------------------------------------------------
+
+
+def test_the_list_shows_what_is_filmed(client):  # noqa: F811
+    def board(name):
+        body = {"name": name, "target_model": "sd"}
+        return client.post("/api/storyboard", json=body).json()["id"]
+
+    first, second = board("Lamp"), board("Empty")
+    url = f"/api/storyboard/{first}"
+    scene = client.post(f"{url}/scenes", json={"name": "S"}).json()["id"]
+    panels = f"/api/storyboard/scenes/{scene}/panels"
+    _, b, c = (client.post(panels, json={"action": "x"}).json()["id"] for _ in range(3))
+    for pid in (b, c):
+        client.db.save_media(_media(f"/clips/{pid}.mp4"))
+        client.db.create_panel_video(pid, file_path=f"/clips/{pid}.mp4")
+    with client.db._get_connection() as conn:
+        conn.execute("UPDATE storyboards SET updated_at = '2020-01-01 00:00:00'")
+        conn.execute(
+            "UPDATE panels SET updated_at = '2030-01-01 00:00:00' WHERE id = ?", (c,)
+        )
+        conn.commit()
+    cards = client.get("/api/storyboard").json()
+    # The last edited first, whatever was edited on it.
+    assert [card["id"] for card in cards] == [first, second]
+    lamp, empty = cards
+    assert (lamp["shots"], lamp["filmed"], lamp["out_of_date"]) == (3, 2, 2)
+    assert lamp["edited_at"] == "2030-01-01 00:00:00"
+    clips = client.get(url).json()["scenes"][0]["panels"][1]["videos"]
+    assert lamp["cover"] == clips[0]["file_path"]
+    assert (empty["shots"], empty["filmed"], empty["cover"]) == (0, 0, None)
+
+
 # -- Routes -----------------------------------------------------------------------
 
 

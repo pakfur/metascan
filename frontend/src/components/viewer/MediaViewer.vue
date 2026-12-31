@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
+import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue'
+import { useRouter, type RouteLocationRaw } from 'vue-router'
 import Galleria from 'primevue/galleria'
 import type { Media } from '../../types/media'
 import { useMediaStore } from '../../stores/media'
@@ -9,6 +10,7 @@ import { thumbnailUrl } from '../../api/client'
 import { fileName } from '../../utils/path'
 import ImageViewer from './ImageViewer.vue'
 import VideoPlayer from './VideoPlayer.vue'
+import OpenInStoryboard from '../layout/OpenInStoryboard.vue'
 import LazyThumb from './LazyThumb.vue'
 import RatingRail from './RatingRail.vue'
 import CategoryPicker from './CategoryPicker.vue'
@@ -96,6 +98,16 @@ function toggleDetails(): void {
   } catch {
     // Not remembered; the panel still toggles.
   }
+}
+
+const router = useRouter()
+
+// Close first: the library then brings this item into view, and that is the
+// place it comes back to.
+async function leaveFor(to: RouteLocationRaw): Promise<void> {
+  emit('close')
+  await nextTick()
+  void router.push(to)
 }
 
 const mediaStore = useMediaStore()
@@ -753,6 +765,7 @@ function formatSize(bytes: number): string {
         </div>
 
         <div class="header-right">
+          <OpenInStoryboard compact :media="current" @open="leaveFor" />
           <button class="icon-btn" @click="showHelp = !showHelp" title="Shortcuts (H)">?</button>
           <button
             v-if="allowDestructive"
