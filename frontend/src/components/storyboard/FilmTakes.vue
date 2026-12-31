@@ -12,6 +12,11 @@ const store = useStoryboardStore()
 const panel = computed(() => store.selectedPanel)
 const number = computed(() => store.shotNumbers.get(panel.value?.id ?? -1) ?? 0)
 const status = computed(() => store.shotStatus.get(panel.value?.id ?? -1) ?? null)
+const heading = computed(() => {
+  const text = status.value?.text ?? ''
+  if (status.value?.state !== 'busy') return text.toLowerCase()
+  return text.startsWith('Filming') ? 'filming' : 'not filming yet'
+})
 const failed = computed(() => store.shotErrors.get(panel.value?.id ?? -1) ?? null)
 const canFilm = computed(() => !!store.tree?.video_target && !!store.tree?.video_preset_id)
 
@@ -123,7 +128,7 @@ const media = computed(
         <div>
           <b>
             Shot {{ number }}:
-            {{ status.state === 'busy' ? 'filming' : status.text.toLowerCase() }}
+            {{ heading }}
           </b>
           <div class="muted">{{ why }}</div>
           <div v-if="note" class="note">

@@ -969,7 +969,9 @@ export const useStoryboardStore = defineStore('storyboard', () => {
   // Rebuilds jobToPanel/panelJobState from the server's queued+running job
   // lists, filtered to the shots of the current tree. This is what survives a page reload mid-generation --
   // there's no other durable client-side record of in-flight jobs.
+  let jobsSeq = 0
   async function refreshActiveJobs(): Promise<void> {
+    const seq = ++jobsSeq
     if (!tree.value) {
       jobToPanel.value = new Map()
       panelJobState.value = new Map()
@@ -979,10 +981,11 @@ export const useStoryboardStore = defineStore('storyboard', () => {
     for (const scene of tree.value.scenes) {
       for (const p of scene.panels) panelIds.add(p.id)
     }
-    const [queued, running] = await Promise.all([
-      comfyApi.listJobs('queued', 1000),
-      comfyApi.listJobs('running', 1000),
-    ])
+    // One after the other: a job that starts in between is then in both lists.
+    // Asked at once, it can be in neither, and its progress would be ignored.
+    const queued = await comfyApi.listJobs('queued', 1000)
+    const running = await comfyApi.listJobs('running', 1000)
+    if (seq !== jobsSeq) return // a later call knows more
     const nextJobToPanel = new Map<number, number>()
     const nextPanelJobState = new Map<
       number,
@@ -1175,8 +1178,10 @@ export const useStoryboardStore = defineStore('storyboard', () => {
       } else if (event === 'video_chain_progress') {
         tree.value.video_waiting = (d.waiting as number[]) ?? []
         if (d.error) error.value = String(d.error)
-        // The next clip was just submitted: show its job.
+        // The next clip was just submitted: show its job. A refresh still on its
+        // way may bring the old waiting list back, so ask for the tree again too.
         void refreshActiveJobs()
+        void refresh()
       } else if (event === 'story_progress') {
         story.value = {
           running: true,
