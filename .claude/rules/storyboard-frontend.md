@@ -45,6 +45,9 @@ the root CLAUDE.md still applies.
   a dialog over the timeline (`covered()`). Space on a button presses it, except inside `data-space-plays`.
   *State:* `store.shotStatus` (`busy` or the server's `film.state`) is the only source of the
   dots, stripes and counts; `shotErrors` (this tab only) holds why a render failed.
+  `filming` marks the one shot being generated (steady blue; other busy shots blink): two of
+  our jobs can be `running`, since ComfyUI holds two and works on one (`filmingJob`). A done
+  job's shot stays `filming` until its clip is in the tree (`saving`), or it would flash its old state.
   *Order:* drag and Alt + up / down both end in `store.setOrder`, which shows the new order at
   once: the list puts the focus back on the next tick. *Delete:* a shot with no files goes
   through `deleteWithUndo`: the server is told when the Undo message closes, so every action

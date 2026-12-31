@@ -96,7 +96,7 @@ export const useStoryboardStore = defineStore('storyboard', () => {
   // per-panel) and the panelJobState progress-chip overlay below.
   const jobToPanel = ref<Map<number, number>>(new Map())
   const panelJobState = ref<
-    Map<number, { state: JobState; error: string | null; value?: number; max?: number }>
+    Map<number, { job: number; state: JobState; error: string | null; value?: number; max?: number }>
   >(new Map())
   /** Update film, from the click until its shots are handed to ComfyUI. */
   const filmUpdate = ref<{
@@ -154,21 +154,42 @@ export const useStoryboardStore = defineStore('storyboard', () => {
   interface ShotStatus {
     state: 'busy' | ShotFilm['state']
     text: string
+    /** Being generated right now, not waiting or being written. */
+    filming: boolean
     /** 0 to 1 while ComfyUI reports it. */
     progress: number | null
   }
+  // A finished job's clip takes a moment to reach the library: panel id -> how
+  // many clips the shot had. It stays "filming" until there is another number.
+  const saving = ref<Map<number, number>>(new Map())
+  function savingClip(panelId: number): void {
+    saving.value.set(panelId, panelById(panelId)?.videos.length ?? 0)
+    // A clip that could not be read never arrives.
+    setTimeout(() => saving.value.delete(panelId), 30_000)
+  }
+
+  /** ComfyUI holds two of our jobs but works on one: the one that reports
+   *  progress, or else the oldest. */
+  const filmingJob = computed<number | null>(() => {
+    const running = [...panelJobState.value.values()].filter((j) => j.state === 'running')
+    const moving = running.filter((j) => j.max)
+    const ids = (moving.length ? moving : running).map((j) => j.job)
+    return ids.length ? Math.min(...ids) : null
+  })
+
   const shotStatus = computed<Map<number, ShotStatus>>(() => {
     const out = new Map<number, ShotStatus>()
     const waiting = new Set(tree.value?.video_waiting ?? [])
     const update = filmUpdate.value
     for (const p of (tree.value?.scenes ?? []).flatMap((s) => s.panels)) {
       const job = panelJobState.value.get(p.id)
-      const busy = (text: string, progress: number | null = null) =>
-        out.set(p.id, { state: 'busy', text, progress })
-      if (job?.state === 'running') {
+      const busy = (text: string, filming = false, progress: number | null = null) =>
+        out.set(p.id, { state: 'busy', text, filming, progress })
+      if (saving.value.has(p.id)) busy('Saving the clip', true, 1)
+      else if (job && job.job === filmingJob.value) {
         const part = job.max ? (job.value ?? 0) / job.max : null
-        busy(part === null ? 'Filming' : `Filming, ${Math.round(part * 100)}%`, part)
-      } else if (job?.state === 'queued') busy('Waiting for its turn')
+        busy(part === null ? 'Filming' : `Filming, ${Math.round(part * 100)}%`, true, part)
+      } else if (job) busy('Waiting for its turn')
       else if (waiting.has(p.id))
         busy(`Waiting for shot ${(shotNumbers.value.get(p.id) ?? 1) - 1}`)
       else if (update?.shots.includes(p.id)) {
@@ -182,7 +203,7 @@ export const useStoryboardStore = defineStore('storyboard', () => {
           out_of_date: 'Out of date',
           up_to_date: 'Up to date',
         }[p.film.state]
-        out.set(p.id, { state: p.film.state, text, progress: null })
+        out.set(p.id, { state: p.film.state, text, filming: false, progress: null })
       }
     }
     return out
@@ -302,6 +323,8 @@ export const useStoryboardStore = defineStore('storyboard', () => {
   function showTree(t: StoryboardTree): void {
     for (const scene of t.scenes) scene.panels = scene.panels.filter((p) => !deleting.has(p.id))
     tree.value = t
+    for (const [id, clips] of saving.value)
+      if (panelById(id)?.videos.length !== clips) saving.value.delete(id)
     // Its beat was written again: there is nothing left to ask.
     downstream.value = downstream.value.filter((d) => d.beatId === undefined || findBeat(d.beatId))
     filmExport.value = t.film_export
@@ -989,12 +1012,18 @@ export const useStoryboardStore = defineStore('storyboard', () => {
     const nextJobToPanel = new Map<number, number>()
     const nextPanelJobState = new Map<
       number,
-      { state: JobState; error: string | null; value?: number; max?: number }
+      { job: number; state: JobState; error: string | null; value?: number; max?: number }
     >()
     for (const job of [...queued, ...running]) {
       if (job.panel_id != null && panelIds.has(job.panel_id)) {
         nextJobToPanel.set(job.id, job.panel_id)
-        nextPanelJobState.set(job.panel_id, { state: job.state, error: null })
+        const known = panelJobState.value.get(job.panel_id)
+        nextPanelJobState.set(job.panel_id, {
+          ...(known?.job === job.id && job.state === 'running' ? known : {}), // its progress
+          job: job.id,
+          state: job.state,
+          error: null,
+        })
       }
     }
     jobToPanel.value = nextJobToPanel
@@ -1259,11 +1288,13 @@ export const useStoryboardStore = defineStore('storyboard', () => {
         const state = d.state as JobState
         if (state === 'failed')
           shotErrors.value.set(panelId, String(d.error ?? 'ComfyUI could not film it.'))
+        if (state === 'done') savingClip(panelId)
         if (state === 'done' || state === 'cancelled' || state === 'failed')
           panelJobState.value.delete(panelId)
-        else panelJobState.value.set(panelId, { state, error: (d.error as string) ?? null })
+        else panelJobState.value.set(panelId, { job: jobId, state, error: (d.error as string) ?? null })
       } else if (event === 'job_progress') {
         panelJobState.value.set(panelId, {
+          job: jobId,
           state: 'running',
           error: null,
           value: d.value as number,

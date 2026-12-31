@@ -283,7 +283,10 @@ function openMenu(scene: Scene, e: Event): void {
           @keydown="onShotKey($event, p, scene)"
         >
           <span class="number">{{ store.shotNumbers.get(p.id) }}</span>
-          <StateDot :state="store.shotStatus.get(p.id)?.state ?? 'not_filmed'" />
+          <StateDot
+            :state="store.shotStatus.get(p.id)?.state ?? 'not_filmed'"
+            :filming="store.shotStatus.get(p.id)?.filming"
+          />
           <span class="text">{{ p.action || 'New shot' }}</span>
           <span class="sr">{{ store.shotStatus.get(p.id)?.text }}</span>
         </div>

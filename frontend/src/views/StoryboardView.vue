@@ -199,16 +199,18 @@ const overflowItems = computed<MenuItem[]>(() => [
 const states = computed(() =>
   (store.tree?.scenes ?? [])
     .flatMap((s) => s.panels)
-    .map((p) => ({ state: store.shotStatus.get(p.id)?.state, taken: p.videos.length > 0 })),
+    .map((p) => ({ ...store.shotStatus.get(p.id), taken: p.videos.length > 0 })),
 )
 const inState = (state: string) => states.value.filter((s) => s.state === state).length
 const todo = computed(() => inState('not_filmed') + inState('out_of_date'))
 const summary = computed(() => {
+  const filming = states.value.filter((s) => s.filming).length
   const parts: [number, string][] = [
     [inState('up_to_date'), 'up to date'],
     [inState('out_of_date'), 'out of date'],
     [inState('not_filmed'), 'not filmed'],
-    [inState('busy'), 'filming'],
+    [filming, 'filming'],
+    [inState('busy') - filming, 'waiting'],
   ]
   return parts.flatMap(([n, text]) => (n ? `${n} ${text}` : [])).join(', ')
 })

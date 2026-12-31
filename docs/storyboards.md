@@ -25,7 +25,8 @@ You need a language model (**Config → Models**), a running ComfyUI, and a regi
 | Hollow | Not filmed yet |
 | Green | The clip matches the story |
 | Orange | Something changed since the clip was made; the text beside the takes says what |
-| Blue, blinking | Being written or filmed |
+| Blue, steady | Being filmed now; it turns green when the clip is in |
+| Blue, blinking | Waiting to be filmed, or being written |
 
 Metascan never films by itself, and it keeps every take. For an orange shot, click **New take** to film it again or **Keep this clip anyway** to accept it.
 

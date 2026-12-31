@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import type { ShotFilm } from '../../types/storyboard'
 
-defineProps<{ state: 'busy' | ShotFilm['state'] }>()
+defineProps<{ state: 'busy' | ShotFilm['state']; filming?: boolean }>()
 </script>
 
 <template>
-  <span class="dot" :class="state" aria-hidden="true" />
+  <span class="dot" :class="[state, { filming }]" aria-hidden="true" />
 </template>
 
 <style scoped>
@@ -32,6 +32,11 @@ defineProps<{ state: 'busy' | ShotFilm['state'] }>()
   border-color: var(--primary-color);
   background: var(--primary-color);
   animation: pulse 0.8s infinite alternate;
+}
+
+/* Only what waits or is being written blinks. */
+.filming {
+  animation: none;
 }
 
 @keyframes pulse {

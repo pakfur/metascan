@@ -15,7 +15,7 @@ const status = computed(() => store.shotStatus.get(panel.value?.id ?? -1) ?? nul
 const heading = computed(() => {
   const text = status.value?.text ?? ''
   if (status.value?.state !== 'busy') return text.toLowerCase()
-  return text.startsWith('Filming') ? 'filming' : 'not filming yet'
+  return status.value.filming ? 'filming' : 'not filming yet'
 })
 const failed = computed(() => store.shotErrors.get(panel.value?.id ?? -1) ?? null)
 const canFilm = computed(() => !!store.tree?.video_target && !!store.tree?.video_preset_id)
@@ -124,7 +124,7 @@ const media = computed(
     <p v-if="!panel || !status" class="muted">Select a shot to see its takes.</p>
     <template v-else>
       <div class="state">
-        <StateDot :state="status.state" />
+        <StateDot :state="status.state" :filming="status.filming" />
         <div>
           <b>
             Shot {{ number }}:
