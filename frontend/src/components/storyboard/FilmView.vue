@@ -1,16 +1,26 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useFilmStore } from '../../stores/film'
+import { useStoryboardStore } from '../../stores/storyboard'
 import FilmMonitor from './FilmMonitor.vue'
 import FilmTakes from './FilmTakes.vue'
 import FilmTimeline from './FilmTimeline.vue'
-import ShotDocument from './ShotDocument.vue'
+import SceneEditor from './SceneEditor.vue'
+import ShotEditor from './ShotEditor.vue'
 import StoryList from './StoryList.vue'
+import StoryMessage from './StoryMessage.vue'
 
 const film = useFilmStore()
+const store = useStoryboardStore()
 const root = ref<HTMLElement | null>(null)
 const right = ref<HTMLElement | null>(null)
 const track = ref<InstanceType<typeof FilmTimeline> | null>(null)
+
+const editor = ref<HTMLElement | null>(null)
+watch(
+  () => [store.selectedPanelId, store.openScene?.id],
+  () => editor.value?.scrollTo({ top: 0 }),
+)
 
 // ---- the divider: how high the film is above the editor -------------------
 const HEIGHT_KEY = 'metascan.storyboard.filmHeight.v1'
@@ -138,7 +148,27 @@ function clock(seconds: number): string {
         @pointercancel="onUp"
         @keydown="onDividerKey"
       />
-      <ShotDocument />
+      <div class="below">
+        <main ref="editor" class="editor">
+          <SceneEditor
+            v-if="store.openScene"
+            :key="`scene-${store.openScene.id}`"
+            :scene="store.openScene"
+          />
+          <ShotEditor
+            v-else-if="store.selectedPanel && store.selectedScene"
+            :key="`shot-${store.selectedPanel.id}`"
+            :panel="store.selectedPanel"
+            :scene="store.selectedScene"
+          />
+          <p v-else-if="!store.tree?.scenes.length" class="hint">
+            No scenes yet. Use <b>Compose</b> to write the story from a premise, or
+            <b>Import text</b> in the ⋯ menu to start from a script.
+          </p>
+          <p v-else class="hint">Select a shot or a scene.</p>
+        </main>
+        <StoryMessage v-if="store.rewriteResult" :result="store.rewriteResult" />
+      </div>
     </div>
   </div>
 </template>
@@ -219,6 +249,24 @@ function clock(seconds: number): string {
 
 .grow {
   flex: 1;
+}
+
+.below {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+
+.editor {
+  height: 100%;
+  padding: 14px 18px 70px;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+}
+
+.hint {
+  color: var(--text-color-secondary);
+  font-size: 13px;
 }
 
 .divider {

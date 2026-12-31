@@ -652,6 +652,9 @@ Returns `{cancelled: n}`. 404 if the storyboard doesn't exist.
   video-prompt block instead. Since the shot/beat reorg, panels carry
   **no** framing/subject/still-prompt/keeper fields — those all moved to
   beats.
+- `POST /api/storyboard/panels/{id}/hand-back` — the shot's text, beats and
+  lines are Metascan's again, so a story change may rewrite them. Clears
+  `own_text`, which `GET /api/storyboard/{id}` sets on each panel.
 - `POST /api/storyboard/panels/{id}/match-framing` — gives a continued shot's
   opening beats the shot size, angle and lens the shot before it ends on.
   Returns `{beats: n}` (how many changed). 400 when the shot does not continue

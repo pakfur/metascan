@@ -30,11 +30,9 @@ the root CLAUDE.md still applies.
   layer must join that watcher's list.
 - **Vite proxy** forwards `/api/*` and `/ws` to the backend during development. The EPIPE error handler silences broken pipe from cancelled browser requests.
 - **Detail editors with local commit-on-change copies must resync on id +
-  updated_at, not id alone.** `ShotHeader.vue` (the shot header — action,
-  subtext) and `BeatCard.vue` (framing, subject picker, camera/dialog/
-  sound — the per-beat editing surface since the shot/beat reorg moved
-  those fields off panels) each keep a local
-  editable ref
+  updated_at, not id alone.** The storyboard editors get
+  this from `composables/useDraft.ts` (`TextField.vue` wraps it for text): use
+  it for a new field. Other editors keep a local editable ref
   per text/select field (bound `:value` + `@change`, not `v-model`) so an
   in-flight edit survives the store's optimistic `Object.assign`. Resyncing
   only when the selected panel's/beat's *id* changes misses every

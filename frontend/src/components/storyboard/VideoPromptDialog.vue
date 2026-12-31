@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
+import { useDraft } from '../../composables/useDraft'
 import { useStoryboardStore } from '../../stores/storyboard'
 import { VIDEO_ANCHORS, type Panel } from '../../types/storyboard'
 import { copyToClipboard } from '../../utils/clipboard'
@@ -9,179 +10,130 @@ const props = defineProps<{ panel: Panel; number: number }>()
 const emit = defineEmits<{ (e: 'close'): void }>()
 const store = useStoryboardStore()
 
-const VIDEO_TARGET_LABELS: Record<string, string> = { minimax: 'MiniMax H3' }
-const chipLabel = computed(() => {
-  const name = VIDEO_TARGET_LABELS[store.tree?.video_target ?? ''] ?? store.tree?.video_target
-  return store.tree?.video_mode ? `${name} · ${store.tree.video_mode}` : (name ?? '')
+const { text, commit } = useDraft(
+  () => props.panel.video_prompt,
+  (t) => void store.patchPanelFields(props.panel.id, { video_prompt: t }),
+  true,
+)
+const own = computed(() => props.panel.video_prompt_locked === 1)
+const note = computed(() => {
+  if (own.value)
+    return props.panel.prompt_stale || props.panel.join.stale
+      ? 'You wrote this prompt for an older version of the shot. It does not follow the beats.'
+      : 'You wrote this prompt. It does not follow the beats.'
+  if (!props.panel.video_prompt) return 'Metascan writes it from the beats before it films the shot.'
+  return 'Written from the beats and kept in step with them. If you edit it here, it stops following them.'
 })
 
-const words = computed(() =>
-  props.panel.video_prompt ? props.panel.video_prompt.trim().split(/\s+/).length : 0,
-)
-const sourceLabel = computed(() =>
-  props.panel.video_prompt_source === 'user'
-    ? 'user edited'
-    : (props.panel.video_prompt_source ?? 'not compiled'),
-)
-
-// Anchor select only matters when the video mode consumes a first-frame
-// anchor (same gate as the old PanelSidePanel).
-const anchorRelevant = computed(
-  () => store.tree?.video_mode === 'i2va' || store.tree?.video_mode === 'fl2va',
-)
-const ANCHOR_LABELS: Record<string, string> = {
-  keeper: 'First frame from keeper',
-  prev_last: 'Continue from previous shot',
-}
-function onAnchorChange(e: Event): void {
-  const val = (e.target as HTMLSelectElement).value
-  void store.patchPanelFields(props.panel.id, { video_anchor: val || null })
-}
-
-function unlock(): void {
-  void store.patchPanelFields(props.panel.id, { video_prompt_locked: 0 })
+// A first frame, for the video modes that take one.
+const anchored = computed(() => ['i2va', 'fl2va'].includes(store.tree?.video_mode ?? ''))
+const ANCHORS: Record<string, string> = {
+  keeper: 'The chosen picture',
+  prev_last: 'The end of the shot before',
 }
 
 const copied = ref(false)
 async function copy(): Promise<void> {
-  if (!props.panel.video_prompt) return
-  await copyToClipboard(props.panel.video_prompt)
+  await copyToClipboard(text.value)
   copied.value = true
   setTimeout(() => (copied.value = false), 1500)
 }
-
-function compile(): void {
-  void store.compileVideo([props.panel.id])
-}
-
 </script>
 
 <template>
-  <ModalShell @close="emit('close')">
-    <div class="vpd-head">
-      <h3>Video prompt — shot {{ number }}</h3>
-      <span class="vpd-chip">{{ chipLabel }}</span>
-      <select
-        v-if="anchorRelevant"
-        class="vpd-anchor"
-        title="First-frame anchor for this shot's video"
-        :value="panel.video_anchor ?? ''"
-        @change="onAnchorChange"
-      >
-        <option value="">None</option>
-        <option v-for="a in VIDEO_ANCHORS" :key="a" :value="a">{{ ANCHOR_LABELS[a] }}</option>
-      </select>
-      <span class="vpd-hint vpd-meta">
-        {{ sourceLabel }}<template v-if="words"> · {{ words }} words</template>
-      </span>
-      <button v-if="panel.video_prompt_locked === 1" type="button" class="vpd-link" @click="unlock">
-        🔒 Unlock
-      </button>
-    </div>
-    <ul v-if="panel.video_prompt_warnings.length" class="vpd-warnings">
+  <ModalShell width="760px" @close="emit('close')">
+    <h3>Video prompt, shot {{ number }}</h3>
+    <p>{{ note }}</p>
+    <p v-if="panel.join.first_action && !own">
+      To follow on from the end of shot {{ number - 1 }}, it starts with:
+      {{ panel.join.first_action }}
+    </p>
+    <ul v-if="panel.video_prompt_warnings.length">
       <li v-for="(w, i) in panel.video_prompt_warnings" :key="i">{{ w }}</li>
     </ul>
-    <pre v-if="panel.video_prompt" class="vpd-body">{{ panel.video_prompt }}</pre>
-    <p v-else class="vpd-hint vpd-empty">
-      No video prompt compiled yet — Compile builds it from this shot's beats.
-    </p>
-    <p class="vpd-hint vpd-note">
-      Compiled from the beats below. Edit a beat's framing, cast or dialog and recompile —
-      hand-editing this text locks it against the next compile pass.
-    </p>
+    <label v-if="anchored">
+      Starts from
+      <select
+        :value="panel.video_anchor ?? ''"
+        @change="
+          store.patchPanelFields(panel.id, {
+            video_anchor: ($event.target as HTMLSelectElement).value || null,
+          })
+        "
+      >
+        <option value="">Nothing</option>
+        <option v-for="a in VIDEO_ANCHORS" :key="a" :value="a">{{ ANCHORS[a] }}</option>
+      </select>
+    </label>
+    <textarea
+      v-if="panel.video_prompt || own"
+      v-model="text"
+      rows="16"
+      spellcheck="false"
+      aria-label="Video prompt"
+      @change="commit"
+    />
     <template #actions>
-      <button type="button" class="msh-btn msh-btn--primary" :disabled="store.compile.running" @click="compile">Compile</button>
-      <button type="button" class="msh-btn" :disabled="!panel.video_prompt" @click="copy">{{ copied ? 'Copied' : 'Copy' }}</button>
-      <button type="button" class="msh-btn" :disabled="!panel.video_prompt" @click="(store.filmShot(panel.id), emit('close'))">Film this shot</button>
-      <button type="button" class="msh-btn" @click="emit('close')">Close</button>
+      <button type="button" class="msh-btn msh-btn--primary" @click="emit('close')">Close</button>
+      <button
+        v-if="own"
+        type="button"
+        class="msh-btn"
+        title="Replace it with one written from the beats"
+        @click="store.patchPanelFields(panel.id, { video_prompt_locked: 0 })"
+      >
+        Follow the beats again
+      </button>
+      <button type="button" class="msh-btn" :disabled="!text" @click="copy">
+        {{ copied ? 'Copied' : 'Copy' }}
+      </button>
     </template>
   </ModalShell>
 </template>
 
 <style scoped>
-.vpd-head {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin-bottom: 10px;
-}
-
-.vpd-head h3 {
-  margin: 0;
+h3 {
+  margin: 0 0 8px;
   font-size: 18px;
-  font-weight: 600;
 }
 
-.vpd-chip {
-  font-size: 12px;
-  padding: 4px 10px;
-  border-radius: 999px;
-  color: var(--primary-color);
-  background: color-mix(in srgb, var(--primary-color) 12%, transparent);
-}
-
-.vpd-meta {
-  margin-left: auto;
-  font-variant-numeric: tabular-nums;
-}
-
-.vpd-hint {
-  font-size: 11px;
-  color: var(--text-color-secondary);
-}
-
-.vpd-link {
-  background: none;
-  border: none;
-  padding: 0;
-  color: var(--primary-color);
-  text-decoration: underline;
-  font-size: 11px;
-  cursor: pointer;
-}
-
-.vpd-warnings {
-  list-style: disc;
-  padding: 8px 10px 8px 26px;
+p,
+label {
   margin: 0 0 10px;
+  color: var(--text-color-secondary);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+ul {
+  margin: 0 0 10px;
+  padding: 8px 10px 8px 26px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--warn) 14%, transparent);
   color: var(--warn);
   font-size: 12px;
   line-height: 1.5;
-  background: color-mix(in srgb, var(--warn) 14%, transparent);
-  border-radius: 6px;
 }
 
-.vpd-body {
-  margin: 0;
-  padding: 14px;
+textarea {
+  display: block;
+  width: 100%;
+  padding: 10px;
   border: 1px solid var(--surface-border);
   border-radius: 6px;
   background: var(--surface-ground);
-  font-family: var(--font-mono);
-  font-size: 13px;
+  color: var(--text-color);
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 12px;
   line-height: 1.6;
-  white-space: pre-wrap;
-  word-break: break-word;
-  overflow-y: auto;
-  max-height: 52vh;
+  resize: vertical;
 }
 
-.vpd-empty {
-  font-size: 13px;
-  padding: 24px 0;
-  text-align: center;
-}
-
-.vpd-note {
-  margin-top: 10px;
-}
-
-.vpd-anchor {
+select {
   padding: 5px 8px;
   border: 1px solid var(--surface-border);
   border-radius: 6px;
   background: var(--surface-ground);
   color: var(--text-color);
-  font-size: 12px;
 }
 </style>

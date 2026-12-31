@@ -31,6 +31,55 @@ const why = computed(() => {
   }
 })
 
+// What else to know about the shot's text, and the one thing to do about it.
+const note = computed<{ text: string; label?: string; run?: () => void; later?: () => void } | null>(
+  () => {
+    const p = panel.value
+    if (!p || status.value?.state === 'busy' || store.story.running) return null
+    const { join } = p
+    const before = number.value - 1
+    const talk = store.downstreamPromptsFor('dialogue', p.id)[0]
+    if (talk)
+      return {
+        text: 'You changed what they want when they talk. The lines are still the old ones.',
+        label: 'Rewrite the dialogue',
+        run: () => void store.rewriteShot(p.id, { only: 'dialogue' }),
+        later: () => store.dismissDownstream(talk.key),
+      }
+    if (p.rewrite_due)
+      return {
+        text: 'The shots after this one do not follow your change yet.',
+        label: 'Rewrite them',
+        run: () => void store.rewriteForward({ panel_id: p.id }),
+      }
+    if (join.continues && join.new_framing && !join.new_place && p.beats.length)
+      return {
+        text:
+          join.previous_framing && join.framing && join.previous_framing !== join.framing
+            ? `Shot ${before} ends on a ${join.previous_framing} and this one opens on a ${join.framing}, so it starts with a cut.`
+            : 'This shot continues the one before it, but opens with a cut.',
+        label: 'Open on the same framing',
+        run: () => void store.matchFraming(p.id),
+      }
+    if (p.beats_stale)
+      return {
+        text:
+          join.continues && !join.new_place
+            ? `The beats do not carry on from how shot ${before} ends.`
+            : 'The beats were written for an older version of the story.',
+        label: 'Rewrite the beats',
+        run: () => void store.rewriteShot(p.id, { only: 'shot' }),
+      }
+    if (join.conflict)
+      return { text: `Shot ${before}'s take ends differently from what this shot needs: ${join.conflict}` }
+    if (join.rebeat)
+      return {
+        text: `Filming first writes the beats again from how shot ${before}'s take really ends. Edit a beat to keep them.`,
+      }
+    return null
+  },
+)
+
 function tooltip(v: PanelVideo): string {
   const parts = [`Use take ${v.variant_index + 1}`]
   if (v.continued_from_video_id !== null) parts.push('continues the shot before it')
@@ -77,6 +126,11 @@ const media = computed(
             {{ status.state === 'busy' ? 'filming' : status.text.toLowerCase() }}
           </b>
           <div class="muted">{{ why }}</div>
+          <div v-if="note" class="note">
+            {{ note.text }}
+            <button v-if="note.run" type="button" @click="note.run">{{ note.label }}</button>
+            <button v-if="note.later" type="button" @click="note.later">Not now</button>
+          </div>
           <div v-if="failed" class="failed">Not filmed: {{ failed }}</div>
         </div>
       </div>
@@ -170,6 +224,24 @@ const media = computed(
   display: flex;
   gap: 8px;
   line-height: 1.4;
+}
+
+.note {
+  margin-top: 4px;
+}
+
+.note button {
+  margin-right: 10px;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--primary-color);
+  font: inherit;
+  cursor: pointer;
+}
+
+.note button:hover {
+  text-decoration: underline;
 }
 
 .failed {

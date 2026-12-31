@@ -484,9 +484,8 @@ class StoryboardRunner:
             raise StoryboardError(f"no storyboard with id {storyboard_id}")
         if tree["scenes"] and not confirm:
             raise ConfirmRequiredError(
-                "storyboard already has scenes; re-parsing destroys panel "
-                "identity and moves generated media to the trash — pass "
-                "confirm=true"
+                "This replaces all scenes and shots. Their clips and pictures "
+                "move to the trash."
             )
 
         model_id = self._pick_vlm_model(vlm)
@@ -587,16 +586,13 @@ class StoryboardRunner:
         if confirm:
             return
         if "outline" in stages and tree.get("outline"):
-            exc = ConfirmRequiredError(
-                "storyboard already has an outline — pass confirm=true"
-            )
+            exc = ConfirmRequiredError("This replaces the outline of the story.")
             exc._compose_stage = "outline"  # type: ignore[attr-defined]
             raise exc
         if "scenes" in stages and tree["scenes"]:
             exc = ConfirmRequiredError(
-                "storyboard already has scenes; rebuilding destroys panel "
-                "identity and moves generated media to the trash — pass "
-                "confirm=true"
+                "This replaces all scenes and shots. Their clips and pictures "
+                "move to the trash."
             )
             exc._compose_stage = "scenes"  # type: ignore[attr-defined]
             raise exc
@@ -606,8 +602,8 @@ class StoryboardRunner:
             ]
             if any(s["panels"] for s in targets):
                 exc = ConfirmRequiredError(
-                    "target scenes already have shots; rebuilding moves their "
-                    "generated media to the trash — pass confirm=true"
+                    "This replaces all shots there. Their clips and pictures "
+                    "move to the trash."
                 )
                 exc._compose_stage = "shots"  # type: ignore[attr-defined]
                 raise exc
@@ -628,9 +624,8 @@ class StoryboardRunner:
             )
             if dirty:
                 exc = ConfirmRequiredError(
-                    "target shots have beats with generated images, locked "
-                    "prompts or dialogue you wrote; recomposing deletes them "
-                    "(images move to the trash) — pass confirm=true"
+                    "This replaces beats that have pictures, prompts or lines "
+                    "you wrote. The pictures move to the trash."
                 )
                 exc._compose_stage = "beats"  # type: ignore[attr-defined]
                 raise exc
@@ -1087,7 +1082,7 @@ class StoryboardRunner:
 
         def _template_done(scene: Dict[str, Any]) -> bool:
             """A template-built scene already has its beats -- the shots
-            stage wrote them. An explicit panel_ids (the "Re-beat shot"
+            stage wrote them. An explicit panel_ids (the "Rewrite"
             button) always overrides."""
             return bool(scene.get("template_id")) and all(
                 p.get("beats") for p in scene["panels"]
@@ -2684,7 +2679,7 @@ class StoryboardRunner:
         for scene, panel in targets:
             pid = panel["id"]
             if not (panel.get("video_prompt") or "").strip():
-                issues.append((pid, "no compiled video_prompt — run Compile first"))
+                issues.append((pid, "it has no video prompt yet"))
 
             if pid in already_waiting:
                 issues.append((pid, "it is already waiting for the shot before it"))

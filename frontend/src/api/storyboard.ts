@@ -114,14 +114,6 @@ export function synthesizeStoryboard(
   return post<{ status: string; total: number }>(`/storyboard/${id}/synthesize`, body)
 }
 
-// Runner-backed. 400 when the storyboard's video_target isn't 'minimax'.
-export function compileStoryboard(
-  id: number,
-  body: { panel_ids?: number[]; force?: boolean } = {},
-): Promise<{ status: string; total: number }> {
-  return post<{ status: string; total: number }>(`/storyboard/${id}/compile`, body)
-}
-
 export function generateStoryboard(
   id: number,
   body: { beat_ids?: number[]; only_failed?: boolean } = {},
@@ -416,6 +408,10 @@ export function fetchClipOwner(filePath: string): Promise<{ owner: ClipOwner | n
 }
 
 /** The shot's clip counts as up to date until the next edit. */
+export function handBack(panelId: number): Promise<{ status: string }> {
+  return post<{ status: string }>(`/storyboard/panels/${panelId}/hand-back`, {})
+}
+
 export function keepTake(panelId: number): Promise<{ status: string }> {
   return post<{ status: string }>(`/storyboard/panels/${panelId}/keep-take`, {})
 }

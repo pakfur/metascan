@@ -1486,6 +1486,17 @@ async def keep_take(panel_id: int) -> Dict[str, str]:
     return {"status": "kept"}
 
 
+@router.post("/panels/{panel_id}/hand-back")
+async def hand_back(panel_id: int) -> Dict[str, str]:
+    """The user's text on this shot may be rewritten again."""
+    storyboard_id = await _service().before_edit("panels", panel_id)
+    if storyboard_id is None:
+        raise HTTPException(status_code=404, detail=f"No panel {panel_id}")
+    await _service().hand_back(panel_id)
+    _edited(storyboard_id)
+    return {"status": "handed back"}
+
+
 @router.post("/panels/{panel_id}/match-framing")
 async def match_framing(panel_id: int) -> Dict[str, int]:
     """Give a continued shot's opening beats the framing the shot before it ends

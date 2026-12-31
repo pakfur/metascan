@@ -169,10 +169,6 @@ export interface Beat {
   updated_at: string
 }
 
-export const COMPOSITIONS = [
-  'thirds_left', 'thirds_right', 'centered', 'symmetrical',
-  'negative_space', 'frame_in_frame', 'leading_lines', 'deep_staging',
-] as const
 export const LIGHT_QUALITIES = [
   'hard', 'soft', 'dappled', 'practical', 'window', 'firelight', 'ambient',
 ] as const
@@ -247,6 +243,8 @@ export interface Panel {
   // Worked out by the server on every tree load (core/storyboard_plan.py).
   beats_stale: boolean
   prompt_stale: boolean
+  /** Its text, beats or lines are the user's: a rewrite of the story keeps them. */
+  own_text: boolean
   /** This shot was edited and later shots do not follow it yet. */
   rewrite_due: boolean
 }
@@ -427,8 +425,6 @@ export interface ShotTemplateSummary {
 
 export const VIDEO_TARGETS = ['minimax'] as const
 export const VIDEO_MODES = ['t2va', 'i2va', 'fl2va', 'ref2va'] as const
-export const VIDEO_TARGET_CAPS: Record<string, number> = { minimax: 15 }
-export const DEFAULT_SHOT_CAP = 15
 
 // ---- comfy ----
 

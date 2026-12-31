@@ -113,11 +113,9 @@ the root CLAUDE.md still applies.
   broadcast `folder_deleted` on the `folders` WS channel. The frontend
   prompts via `DeleteImagesDialog.vue` (purge / keep-in-library / cancel)
   on every beat, panel, scene, and storyboard delete that affects
-  generated images. The gated beats-recompose confirm is a separate,
-  purpose-built inline banner in `ShotHeader.vue` (its own
-  `confirmPending` ref, Continue/Cancel buttons) — not
-  `DeleteImagesDialog.vue` — that re-posts the compose call with
-  `confirm=true` on Continue.
+  generated images. A gated recompose asks with the server's own sentence
+  (`store.askFirst`), so a `ConfirmRequiredError` is written for the user: what is
+  replaced and what goes to the trash, never a parameter name.
   **No data migration for the reorg** — dev data is disposable by
   decision (spec §2.4): `user_version = 3` drops and recreates
   `panels`/`beats`/`panel_images→beat_images` inside `_init_database`
@@ -386,10 +384,7 @@ the root CLAUDE.md still applies.
   400s synchronously when `video_target != "minimax"`, before creating the
   202 fire-and-forget task. `metascan/core/video_targets.py::shot_cap` is
   the single coupling between story composition and the video dialect — the
-  shots-composition stage reads it for per-shot duration guidance and the
-  frontend's `PacingStrip.vue` mirrors the same constant
-  (`VIDEO_TARGET_CAPS`/`DEFAULT_SHOT_CAP` in `types/storyboard.ts`) to warn
-  when a shot's beats exceed the target's clip cap. The two MiniMax H3
+  shots-composition stage reads it for per-shot duration guidance. The two MiniMax H3
   prompt-format guides are vendored verbatim at
   `data/prompt_guides/minimax-h3/` and are the format authority every
   renderer in `h3_compiler.py` follows.
@@ -531,7 +526,7 @@ the root CLAUDE.md still applies.
   when it rewrites the previous shot in the same run (`opening_of(planned=True)`).
   *Beats from the take:* `panels.beats_take` is the take whose reading the beats
   were written from (set by the beats stage only when it used one; NULL = the plan;
-  `plan.KEEP_BEATS` = 0 = the user keeps them: Match framing only, an undone
+  `plan.KEEP_BEATS` = 0 = the user keeps them: Match the framing only, an undone
   rewrite). When `plan.rebeat_due`, `_submit_next` runs beats and dialogue again
   (`_rebeat_from_take`, a `careful` compose run under the run guard, ComfyUI idle)
   before the bridge and the compile. Never re-beat on ticking Continue: there is
@@ -556,7 +551,7 @@ the root CLAUDE.md still applies.
   scene rows are deleted, so the scenes→panels cascade never fires;
   remaining scenes are resequenced 0..n-1. Non-adjacent or cross-storyboard
   ids raise `ValueError` → 400. The UI (Compose dialog checkboxes + "Merge
-  selected", story list ⋯ → "Merge with next scene") calls `store.mergeScenes`,
+  selected", scene editor → "Merge with the next scene") calls `store.mergeScenes`,
   which refreshes and raises the normal "Rebuild shots?" downstream prompt
   for the merged scene. It exists because the scenes stage emits
   location/time units while a shot-list template is a dramatic unit.
@@ -590,7 +585,7 @@ the root CLAUDE.md still applies.
   …]` — `_run_stage` returns `(count, warnings, extra)` and `_compose_locked`
   spreads `extra` into the event. The **beats stage skips template-built
   scenes** (a `template_id` plus beats on every panel) unless the caller
-  passes an explicit `panel_ids` — the "Re-beat shot" button always wins.
+  passes an explicit `panel_ids` — "Rewrite…" on the shot always wins.
   `check_compose_gates` with `"shots"` (and **not** `"scenes"` — a full
   "Compose all" recreates every scene row with `template_id` NULL, so the
   selections would be discarded anyway) runs `templates.validate_assignment`
@@ -641,7 +636,7 @@ the root CLAUDE.md still applies.
   left beat-less (`_release_panels`) and any scene left shot-less;
   `purge` is `content` with the media trashed. Never restore the old
   bare `DELETE FROM storyboard_subjects` — dangling ids survived in beat
-  JSON, and `BeatCard`'s cast toggles re-PATCHed them. `GET
+  JSON, and the beat editor's cast toggles re-PATCHed them. `GET
   /api/storyboard/subjects/{id}/references` (`{beat_ids, image_count}`)
   is what `StoryboardSettingsDialog` consults to decide between a plain
   confirm and `DeleteSubjectDialog.vue`'s three-way choice; `DELETE
@@ -689,7 +684,7 @@ the root CLAUDE.md still applies.
   artifact only), so presets registered before a new optional `MS_*`
   title existed pick it up without re-registration. `GET /api/comfy/loras`
   proxies ComfyUI's `/object_info/LoraLoader` for the frontend picker
-  (`LoraListEditor.vue`, mounted once in `ShotHeader.vue` for the shot's
+  (`LoraListEditor.vue`, opened from `ShotEditor.vue`'s ⋯ for the shot's
   video loras — `image_loras` remain in the schema and PATCH API but have
   no UI editor since the video-only UX pass); it returns `[]`
   when ComfyUI is unreachable and the picker degrades to free text.

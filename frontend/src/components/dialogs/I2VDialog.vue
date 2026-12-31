@@ -1045,7 +1045,7 @@ async function onToggleFavorite(v: I2vVideo) {
   }
 }
 
-// Synthesized Media list for the read-only viewer (ShotHeader precedent), built
+// Synthesized Media list for the read-only viewer (FilmTakes.vue does the same), built
 // from the clips of the list the viewer was opened from: each clip's own
 // library row by path when it is there, else the source image's row spread.
 // The clip's own ★ and grade always win over either: the viewer's rail shows
@@ -1473,7 +1473,7 @@ const viewerMedia = computed<Media[]>(() => {
 
 /* .dialog-overlay is scoped per dialog (see ConfigDialog.vue) — rules
    copied from there to match the sibling dialogs' overlay/card idiom.
-   Strip CSS adapts ShotHeader.vue's .sh-takes-row / .sh-tile (fixed
+   A strip of tiles (fixed
    176x99 tiles, overflow-x auto, hover overlays). */
 .dialog-overlay {
   position: fixed;

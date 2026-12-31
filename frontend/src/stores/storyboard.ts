@@ -16,6 +16,7 @@ import type {
   JoinMode,
 } from '../types/storyboard'
 import * as api from '../api/storyboard'
+import { ApiError } from '../api/client'
 import { downstreamFor, type DownstreamKind } from '../utils/storyboardDeps'
 import * as comfyApi from '../api/comfy'
 import { onWsConnect, useWebSocket } from '../composables/useWebSocket'
@@ -58,6 +59,7 @@ export const useStoryboardStore = defineStore('storyboard', () => {
     kind: DownstreamKind
     panelId: number | null
     sceneId: number
+    beatId?: number
     fields: string[]
   }
   const downstream = ref<DownstreamPrompt[]>([])
@@ -65,7 +67,7 @@ export const useStoryboardStore = defineStore('storyboard', () => {
   function noteDownstream(
     entity: 'scene' | 'beat',
     changedFields: string[],
-    target: { panelId: number | null; sceneId: number },
+    target: { panelId: number | null; sceneId: number; beatId?: number },
   ): void {
     const scene = tree.value?.scenes.find((sc) => sc.id === target.sceneId)
     for (const kind of downstreamFor(entity, changedFields, !!scene?.template_id)) {
@@ -90,7 +92,8 @@ export const useStoryboardStore = defineStore('storyboard', () => {
   }
   const selectedSceneId = ref<number | null>(null)
   const selectedPanelId = ref<number | null>(null)
-  const selectedBeatId = ref<number | null>(null)
+  /** The scene shown in the editor instead of the selected shot. */
+  const openSceneId = ref<number | null>(null)
   // job_id -> panel_id, for video-render jobs (generate-video is still
   // per-panel) and the panelJobState progress-chip overlay below.
   const jobToPanel = ref<Map<number, number>>(new Map())
@@ -135,7 +138,7 @@ export const useStoryboardStore = defineStore('storyboard', () => {
     total: number
     error: string | null
   }>({ running: false, stage: null, done: 0, total: 0, error: null })
-  // The last rewrite's outcome, until dismissed (RewriteBanner).
+  // The last rewrite's outcome, until dismissed (StoryMessage).
   const rewriteResult = ref<RewriteResult | null>(null)
   // Lazily-loaded, session-cached list of shot templates (GET
   // /storyboard/templates) -- see loadTemplates().
@@ -154,16 +157,9 @@ export const useStoryboardStore = defineStore('storyboard', () => {
     return scene.panels.find((p) => p.id === selectedPanelId.value) ?? null
   })
 
-  const selectedBeat = computed<Beat | null>(() => {
-    const panel = selectedPanel.value
-    if (!panel || selectedBeatId.value == null) return null
-    return panel.beats.find((b) => b.id === selectedBeatId.value) ?? null
-  })
-
-  // The selected beat is always one of the selected shot's.
-  watch(selectedPanelId, (id) => {
-    selectedBeatId.value = (id != null && panelById(id)?.beats[0]?.id) || null
-  })
+  const openScene = computed<Scene | null>(
+    () => tree.value?.scenes.find((s) => s.id === openSceneId.value) ?? null,
+  )
 
   const subjectsById = computed<Map<number, Subject>>(() => {
     const m = new Map<number, Subject>()
@@ -268,12 +264,27 @@ export const useStoryboardStore = defineStore('storyboard', () => {
   }
 
   /** Select a shot of this storyboard; false when it has none with that id. */
-  function selectPanel(id: number | null | undefined): boolean {
+  function showPanel(id: number | null | undefined): boolean {
     const scene = tree.value?.scenes.find((s) => s.panels.some((p) => p.id === id))
     if (!scene || id == null) return false
     selectedSceneId.value = scene.id
     selectedPanelId.value = id
     return true
+  }
+  function selectPanel(id: number | null | undefined): boolean {
+    if (!showPanel(id)) return false
+    openSceneId.value = null
+    return true
+  }
+  /** Open a scene in the editor. The film goes to its first shot. */
+  function showScene(id: number): void {
+    const scene = tree.value?.scenes.find((s) => s.id === id)
+    if (!scene) return
+    if (selectedSceneId.value !== id || !showPanel(selectedPanelId.value)) {
+      selectedSceneId.value = id
+      selectedPanelId.value = scene.panels[0]?.id ?? null
+    }
+    openSceneId.value = id
   }
 
   // Storyboard id -> the shot last looked at, kept per browser.
@@ -346,6 +357,8 @@ export const useStoryboardStore = defineStore('storyboard', () => {
   function showTree(t: StoryboardTree): void {
     for (const scene of t.scenes) scene.panels = scene.panels.filter((p) => !deleting.has(p.id))
     tree.value = t
+    // Its beat was written again: there is nothing left to ask.
+    downstream.value = downstream.value.filter((d) => d.beatId === undefined || findBeat(d.beatId))
     filmExport.value = t.film_export
     if (!t.film_updating) filmUpdate.value = null
     else filmUpdate.value ??= { step: null, writing: [], shots: [] }
@@ -428,7 +441,7 @@ export const useStoryboardStore = defineStore('storyboard', () => {
       if (seq !== loadSeq) return
       showTree(t)
       // The shot may be in another scene now.
-      if (selectPanel(selectedPanelId.value)) return
+      if (showPanel(selectedPanelId.value)) return
       const scene = selectedSceneId.value != null
         ? t.scenes.find((s) => s.id === selectedSceneId.value)
         : undefined
@@ -561,11 +574,16 @@ export const useStoryboardStore = defineStore('storyboard', () => {
     }
   }
 
-  async function addScene(fields: Parameters<typeof api.createScene>[1]): Promise<void> {
+  async function addScene(): Promise<void> {
     if (!tree.value) return
+    await settleDelete()
     try {
-      await api.createScene(tree.value.id, fields)
+      const { id } = await api.createScene(tree.value.id, {
+        name: 'New scene',
+        sort_order: Math.max(-1, ...tree.value.scenes.map((s) => s.sort_order)) + 1,
+      })
       await refresh()
+      showScene(id)
     } catch (e) {
       error.value = errMessage(e)
     }
@@ -726,25 +744,6 @@ export const useStoryboardStore = defineStore('storyboard', () => {
     }
   }
 
-  async function compileVideo(panelIds?: number[], force?: boolean): Promise<void> {
-    if (!tree.value) return
-    const body: { panel_ids?: number[]; force?: boolean } = {}
-    if (panelIds !== undefined) body.panel_ids = panelIds
-    if (force !== undefined) body.force = force
-    // Set the banner optimistically BEFORE the await -- same race as
-    // synthesize() (compile_progress/compile_complete can beat the HTTP 202
-    // response back over the WS channel).
-    compile.value = { running: true, done: 0, total: 0, error: null }
-    try {
-      const res = await api.compileStoryboard(tree.value.id, body)
-      // Only fill in the real total if nothing has already reported
-      // completion/failure via WS while this request was in flight.
-      if (compile.value.running) compile.value.total = res.total
-    } catch (e) {
-      compile.value = { running: false, done: 0, total: 0, error: errMessage(e) }
-      error.value = errMessage(e)
-    }
-  }
 
   async function composeStory(body: {
     stages?: ComposeStage[]
@@ -773,6 +772,63 @@ export const useStoryboardStore = defineStore('storyboard', () => {
       story.value.running = false
       throw e
     }
+  }
+
+  /** Run a step that replaces work: the server says what it would cost (409), and
+   * the user decides. */
+  async function askFirst(run: (confirm: boolean) => Promise<unknown>): Promise<void> {
+    try {
+      await run(false)
+    } catch (e) {
+      const cost = e instanceof ApiError && e.status === 409 ? (e.detail as {
+        code?: string
+        message?: string
+      }) : null
+      if (cost?.code !== 'confirm_required') throw e
+      if (window.confirm(`${cost.message ?? 'This replaces what is there.'} Go on?`)) await run(true)
+      else story.value.running = false
+    }
+  }
+
+  /** Write one shot's beats and lines, or only its lines, again. */
+  async function rewriteShot(
+    panelId: number,
+    body: Pick<api.RewriteBody, 'only' | 'wish' | 'replace_lines'>,
+  ): Promise<void> {
+    if (!tree.value) return
+    const id = tree.value.id
+    story.value = { running: true, stage: 'replan', done: 0, total: 0, error: null }
+    rewriteResult.value = null
+    try {
+      await askFirst((confirm) =>
+        api.rewriteStoryboard(id, { ...body, panel_id: panelId, confirm }),
+      )
+      if (story.value.running) dismissDownstream(`dialogue:${panelId}`)
+    } catch (e) {
+      story.value.running = false
+      error.value = errMessage(e)
+    }
+  }
+
+  /** Throw a scene's shots away and write new ones. */
+  async function rebuildShots(sceneId: number): Promise<void> {
+    try {
+      await askFirst((confirm) =>
+        composeStory({ stages: ['shots', 'beats', 'dialogue'], scene_ids: [sceneId], confirm }),
+      )
+    } catch (e) {
+      error.value = errMessage(e)
+    }
+  }
+
+  /** The user's text on this shot may be rewritten again. */
+  async function handBack(panelId: number): Promise<void> {
+    try {
+      await api.handBack(panelId)
+    } catch (e) {
+      error.value = errMessage(e)
+    }
+    await refresh()
   }
 
   /** Bring what comes after an edited step back in line with it. */
@@ -814,7 +870,7 @@ export const useStoryboardStore = defineStore('storyboard', () => {
   }
 
   // Lazy + cached: templates rarely change within a session, and the
-  // picker in SceneEditDialog can open/close many times.
+  // picker in SceneEditor can open/close many times.
   async function loadTemplates(): Promise<void> {
     if (templatesLoaded) return
     try {
@@ -1059,37 +1115,83 @@ export const useStoryboardStore = defineStore('storyboard', () => {
 
   // ---- actions: beat CRUD ------------------------------------------
 
-  async function addBeat(panelId: number, action: string): Promise<void> {
-    const panel = panelById(panelId)
-    const sort_order = panel ? panel.beats.length : 0
-    await api.createBeat(panelId, { action, sort_order })
-    await refresh()
+  /** Returns the new beat's id. */
+  async function addBeat(panelId: number): Promise<number | null> {
+    try {
+      const { id } = await api.createBeat(panelId, {
+        action: '',
+        sort_order: Math.max(-1, ...(panelById(panelId)?.beats ?? []).map((b) => b.sort_order)) + 1,
+        duration_s: 3,
+      })
+      await refresh()
+      return id
+    } catch (e) {
+      error.value = errMessage(e)
+      return null
+    }
   }
 
+  const beatEdits = new Map<number, number>()
   async function patchBeatFields(
     beatId: number,
     body: Partial<Omit<Beat, 'id' | 'panel_id' | 'created_at' | 'updated_at'>>,
   ): Promise<void> {
-    const updated = await api.patchBeat(beatId, body)
-    const panel = panelById(updated.panel_id)
-    if (!panel) return
-    const idx = panel.beats.findIndex((b) => b.id === beatId)
-    // patchBeat returns BeatWithoutImages -- merge onto the existing beat
-    // (rather than replacing it) so the locally-loaded `images` array
-    // survives, mirroring patchPanelFields' treatment of patchPanel's
-    // beats-less response above.
-    if (idx >= 0) Object.assign(panel.beats[idx], updated)
-    panel.beats.sort((a, b) => a.sort_order - b.sort_order || a.id - b.id)
-    noteDownstream('beat', Object.keys(body), { panelId: panel.id, sceneId: panel.scene_id })
+    const beat = findBeat(beatId)
+    if (!beat) {
+      const text = Object.values(body).find((v) => typeof v === 'string')
+      error.value = `This beat was rewritten while you edited it, so your change was not saved${text ? `: ${text}` : '.'}`
+      return
+    }
+    // Shown at once: the next edit builds on it (a list of lines is sent whole).
+    const before = { ...beat }
+    const edit = (beatEdits.get(beatId) ?? 0) + 1
+    beatEdits.set(beatId, edit)
+    const show = (fields: Partial<Beat>) => {
+      const shown = findBeat(beatId)
+      if (!shown) return
+      Object.assign(shown, fields)
+      panelById(shown.panel_id)?.beats.sort((a, b) => a.sort_order - b.sort_order || a.id - b.id)
+    }
+    show(body)
+    const panel = panelById(beat.panel_id)
+    try {
+      // The answer has no `images`: the loaded ones stay.
+      const updated = await api.patchBeat(beatId, body)
+      if (beatEdits.get(beatId) === edit) show(updated)
+      if (panel)
+        noteDownstream('beat', Object.keys(body), {
+          panelId: panel.id,
+          sceneId: panel.scene_id,
+          beatId,
+        })
+    } catch (e) {
+      if (beatEdits.get(beatId) === edit)
+        show(Object.fromEntries(Object.keys(body).map((k) => [k, before[k as keyof Beat]])))
+      error.value = errMessage(e)
+    }
     refreshFlagsSoon()
   }
 
+  /** Swap a beat with the one before (-1) or after it (1). */
+  async function moveBeat(panelId: number, beatId: number, by: -1 | 1): Promise<void> {
+    const beats = [...(panelById(panelId)?.beats ?? [])]
+    const at = beats.findIndex((b) => b.id === beatId)
+    if (at < 0 || !beats[at + by]) return
+    ;[beats[at], beats[at + by]] = [beats[at + by], beats[at]]
+    await Promise.all(
+      beats.flatMap((b, i) => (b.sort_order === i ? [] : [patchBeatFields(b.id, { sort_order: i })])),
+    )
+  }
+
   async function removeBeat(beatId: number, purgeImages = false): Promise<void> {
-    await api.deleteBeat(beatId, purgeImages)
-    for (const scene of tree.value?.scenes ?? [])
-      for (const panel of scene.panels)
-        panel.beats = panel.beats.filter((b) => b.id !== beatId)
-    if (selectedBeatId.value === beatId) selectedBeatId.value = null
+    try {
+      await api.deleteBeat(beatId, purgeImages)
+      for (const scene of tree.value?.scenes ?? [])
+        for (const panel of scene.panels)
+          panel.beats = panel.beats.filter((b) => b.id !== beatId)
+    } catch (e) {
+      error.value = errMessage(e)
+    }
     refreshFlagsSoon()
   }
 
@@ -1312,7 +1414,8 @@ export const useStoryboardStore = defineStore('storyboard', () => {
     downstreamPromptsFor,
     selectedSceneId,
     selectedPanelId,
-    selectedBeatId,
+    openScene,
+    showScene,
     jobToPanel,
     jobToBeat,
     panelJobState,
@@ -1324,7 +1427,6 @@ export const useStoryboardStore = defineStore('storyboard', () => {
     // getters
     selectedScene,
     selectedPanel,
-    selectedBeat,
     subjectsById,
     panelById,
     keeperImage,
@@ -1351,7 +1453,6 @@ export const useStoryboardStore = defineStore('storyboard', () => {
     removePanelVideo,
     importText,
     synthesize,
-    compileVideo,
     generate,
     matchFraming,
     filmUpdate,
@@ -1377,10 +1478,14 @@ export const useStoryboardStore = defineStore('storyboard', () => {
     removeSubject,
     composeStory,
     rewriteForward,
+    rewriteShot,
+    rebuildShots,
+    handBack,
     undoRewrite,
     rewriteResult,
     loadTemplates,
     addBeat,
+    moveBeat,
     patchBeatFields,
     removeBeat,
     attachWs,

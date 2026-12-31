@@ -6,7 +6,6 @@ import { useFilmStore } from '../../stores/film'
 import { useStoryboardStore } from '../../stores/storyboard'
 import type { Panel, Scene } from '../../types/storyboard'
 import DeleteImagesDialog from './DeleteImagesDialog.vue'
-import SceneEditDialog from './SceneEditDialog.vue'
 import StateDot from './StateDot.vue'
 
 const store = useStoryboardStore()
@@ -128,16 +127,21 @@ watch(
   { immediate: true },
 )
 
+async function addScene(): Promise<void> {
+  await store.addScene()
+  await nextTick()
+  document.querySelector<HTMLTextAreaElement>('[data-scene-name] textarea')?.select()
+}
+
 // ---- add and delete --------------------------------------------------------
 async function addShot(scene: Scene): Promise<void> {
   await store.addPanel(scene.id)
   await nextTick()
-  document.querySelector<HTMLElement>('[data-shot-action] input')?.focus()
+  document.querySelector<HTMLElement>('[data-shot-action] textarea')?.focus()
 }
 
 const generated = (p: Panel) =>
   p.videos.length + p.beats.reduce((n, b) => n + b.images.length, 0)
-const sceneGenerated = (s: Scene) => s.panels.reduce((n, p) => n + generated(p), 0)
 
 const deleting = ref<{ title: string; count: number; run: (purge: boolean) => void } | null>(null)
 
@@ -152,36 +156,20 @@ function deleteShot(p: Panel): void {
     run: (purge) => void store.removePanel(p.id, purge),
   }
 }
-function deleteScene(s: Scene): void {
-  if (!sceneGenerated(s)) {
-    if (confirm(`Delete scene "${s.name}" and its shots?`)) void store.removeScene(s.id)
-    return
-  }
-  deleting.value = {
-    title: `Delete scene "${s.name}"?`,
-    count: sceneGenerated(s),
-    run: (purge) => void store.removeScene(s.id, purge),
-  }
-}
 function confirmDelete(purge: boolean): void {
   deleting.value?.run(purge)
   deleting.value = null
 }
 
 // ---- scenes ----------------------------------------------------------------
-const editing = ref<{ scene: Scene | null } | null>(null)
 const menu = ref<InstanceType<typeof Menu> | null>(null)
 const menuSceneId = ref<number | null>(null)
 
-const menuItems = computed<MenuItem[]>(() => {
-  const at = scenes.value.findIndex((s) => s.id === menuSceneId.value)
-  const scene = scenes.value[at]
-  if (!scene) return []
+function menuItemsOf(scene: Scene): MenuItem[] {
+  const at = scenes.value.findIndex((s) => s.id === scene.id)
   const next = scenes.value[at + 1]
   const writing = store.story.running
-  const items: MenuItem[] = [
-    { label: 'Edit scene', icon: 'pi pi-pencil', command: () => (editing.value = { scene }) },
-  ]
+  const items: MenuItem[] = []
   if (scene.panels.length > 0 && !scene.template_id)
     items.push({
       label: "Rewrite this scene's shots",
@@ -203,13 +191,6 @@ const menuItems = computed<MenuItem[]>(() => {
       disabled: writing || store.compile.running,
       command: () => void store.undoRewrite([scene.id]),
     })
-  if (next)
-    items.push({
-      label: 'Merge with next scene',
-      icon: 'pi pi-arrow-down',
-      disabled: writing,
-      command: () => void store.mergeScenes([scene.id, next.id]),
-    })
   if (scene.panels.some((p) => p.videos.length > 0))
     items.push({
       label: store.joiningSceneId === scene.id ? 'Exporting…' : 'Export this scene',
@@ -217,14 +198,16 @@ const menuItems = computed<MenuItem[]>(() => {
       disabled: store.joiningSceneId !== null,
       command: () => void store.joinScene(scene.id),
     })
-  items.push({
-    label: 'Delete scene',
-    icon: 'pi pi-trash',
-    class: 'sl-menu-danger',
-    command: () => deleteScene(scene),
-  })
   return items
+}
+const menuItems = computed(() => {
+  const scene = scenes.value.find((s) => s.id === menuSceneId.value)
+  return scene ? menuItemsOf(scene) : []
 })
+function openScene(scene: Scene): void {
+  film.pause()
+  store.showScene(scene.id)
+}
 function openMenu(scene: Scene, e: Event): void {
   menuSceneId.value = scene.id
   menu.value?.toggle(e)
@@ -236,7 +219,7 @@ function openMenu(scene: Scene, e: Event): void {
     <section v-for="(scene, i) in scenes" :key="scene.id">
       <div
         class="scene"
-        :class="{ on: scene.id === store.selectedSceneId, drop: over === `scene-${scene.id}` }"
+        :class="{ on: scene.id === store.openScene?.id, drop: over === `scene-${scene.id}` }"
         draggable="true"
         @dragstart="onDragStart($event, { kind: 'scene', id: scene.id })"
         @dragover="onDragOver($event, ['shot', 'scene'], `scene-${scene.id}`)"
@@ -255,8 +238,9 @@ function openMenu(scene: Scene, e: Event): void {
           :data-row="`scene-${scene.id}`"
           title="Drag, or Alt + up or down, to move the scene"
           aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
-          @click="scene.panels[0] && film.pick(scene.panels[0].id)"
-          @keydown.enter.prevent="scene.panels[0] && film.pick(scene.panels[0].id)"
+          :aria-current="scene.id === store.openScene?.id"
+          @click="openScene(scene)"
+          @keydown.enter.prevent="openScene(scene)"
           @keydown="onSceneKey($event, scene)"
         >
           {{ i + 1 }}. {{ scene.name }}
@@ -267,6 +251,7 @@ function openMenu(scene: Scene, e: Event): void {
         </span>
         <button
           type="button"
+          v-if="menuItemsOf(scene).length"
           class="quiet more"
           :aria-label="`Actions for scene ${i + 1}`"
           title="Scene actions"
@@ -280,7 +265,7 @@ function openMenu(scene: Scene, e: Event): void {
         v-for="p in scene.panels"
         :key="p.id"
         class="shot"
-        :class="{ on: p.id === store.selectedPanelId, drop: over === `shot-${p.id}` }"
+        :class="{ on: p.id === store.selectedPanelId && !store.openScene, drop: over === `shot-${p.id}` }"
         draggable="true"
         @dragstart="onDragStart($event, { kind: 'shot', id: p.id })"
         @dragover="onDragOver($event, ['shot'], `shot-${p.id}`)"
@@ -291,7 +276,7 @@ function openMenu(scene: Scene, e: Event): void {
           role="button"
           tabindex="0"
           :data-row="`shot-${p.id}`"
-          :aria-current="p.id === store.selectedPanelId"
+          :aria-current="p.id === store.selectedPanelId && !store.openScene"
           :title="store.shotErrors.get(p.id) ?? store.shotStatus.get(p.id)?.text"
           aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
           @click="film.pick(p.id)"
@@ -330,7 +315,7 @@ function openMenu(scene: Scene, e: Event): void {
       type="button"
       class="quiet add"
       :class="{ drop: over === 'end' }"
-      @click="editing = { scene: null }"
+      @click="addScene"
       @dragover="onDragOver($event, ['scene'], 'end')"
       @drop="onDrop($event, () => {}, (id) => putScene(id, null))"
     >
@@ -339,12 +324,6 @@ function openMenu(scene: Scene, e: Event): void {
 
     <Menu ref="menu" :model="menuItems" :popup="true" />
     <Teleport to="body">
-      <SceneEditDialog
-        v-if="editing"
-        :key="editing.scene?.id ?? 'new'"
-        :scene="editing.scene"
-        @close="editing = null"
-      />
       <DeleteImagesDialog
         v-if="deleting"
         :title="deleting.title"
@@ -379,11 +358,11 @@ section {
 }
 
 .scene:hover,
-.scene.on,
 .shot:hover {
   background: var(--surface-hover);
 }
 
+.scene.on,
 .shot.on {
   border-color: var(--primary-color);
   background: color-mix(in srgb, var(--primary-color) 10%, transparent);
@@ -487,12 +466,5 @@ section {
 
 .add {
   padding: 4px 8px;
-}
-</style>
-
-<style>
-.sl-menu-danger .p-menu-item-label,
-.sl-menu-danger .p-menu-item-icon {
-  color: var(--danger-color);
 }
 </style>

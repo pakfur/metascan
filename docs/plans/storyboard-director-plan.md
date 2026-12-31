@@ -1,6 +1,6 @@
 # Storyboard director view: build plan
 
-Status, 2026-12-30: stages 1 to 4 are built; stages 5 to 7 are not. Boards made before this work do
+Status, 2026-12-30: stages 1 to 5 are built; stages 6 and 7 are not. Boards made before this work do
 not have to keep working (owner's decision, 2026-12-30), so nothing here handles old data. The approved design is
 [prototype.html](../design_storyboard_director/prototype.html): its layout and flow are the
 target, and this plan says what the real app needs to get there.

@@ -259,9 +259,8 @@ export function cadenceChips(t: I2vTemplate): { label: string; kind: I2vTemplate
 /**
  * Display-only mirror of metascan/core/i2v_compiler.py::i2v_dims, so the
  * dialog can preview the output size before submitting. The backend stays
- * authoritative — it recomputes from the source's real dimensions. Mirrors
- * the VIDEO_TARGET_CAPS precedent in types/storyboard.ts; keep the two in
- * step if the Python changes.
+ * authoritative — it recomputes from the source's real dimensions. Keep
+ * the two in step if the Python changes.
  */
 export const I2V_DIM_MULTIPLE = 32
 

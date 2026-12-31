@@ -518,6 +518,24 @@ def test_routes(client):
     assert client.post(f"{url}/update-film", json={}).status_code == 400
     assert client.post("/api/storyboard/999/update-film", json={}).status_code == 404
 
+    beat = client.post(
+        f"/api/storyboard/panels/{pids[0]}/beats", json={"action": "x", "sort_order": 0}
+    ).json()["id"]
+    line = {"subject_id": None, "voice": "a man", "language": "English", "text": "Hi"}
+    client.patch(f"/api/storyboard/beats/{beat}", json={"dialog": [line]})
+    client.post(keep_url)
+    before = client.get(url).json()["scenes"][0]["panels"][0]
+    assert before["own_text"] is True and before["film"]["state"] == "up_to_date"
+    back = f"/api/storyboard/panels/{pids[0]}/hand-back"
+    assert client.post(back).status_code == 200
+    after = client.get(url).json()["scenes"][0]["panels"][0]
+    assert after["own_text"] is False and after["plan_locked"] == 0
+    assert after["beats"][0]["dialog"][0]["source"] == "llm"
+    assert after["beats"][0]["dialog"][0]["text"] == "Hi"
+    # Whose text it is says nothing about the clip or the prompt.
+    assert after["film"] == before["film"] and after["beats_stale"] is False
+    assert client.post("/api/storyboard/panels/999/hand-back").status_code == 404
+
     started = []
 
     class Updater:

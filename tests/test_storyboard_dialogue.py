@@ -360,7 +360,7 @@ async def test_beats_rerun_asks_before_deleting_user_lines(db, tmp_path, board):
     db.update_beat(
         beats_of(db, sb)[0]["id"], dialog=[line("Mine", sid=anna, source="user")]
     )
-    with pytest.raises(ConfirmRequiredError, match="dialogue you wrote"):
+    with pytest.raises(ConfirmRequiredError, match="you wrote"):
         await runner.check_compose_gates(sb, ("beats",), None, None, False)
     # Another shot's lines are not at risk.
     await runner.check_compose_gates(sb, ("beats",), None, [panels[1]], False)

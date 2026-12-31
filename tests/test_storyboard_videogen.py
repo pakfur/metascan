@@ -294,7 +294,7 @@ async def test_validation_groups_identical_reasons_across_panels(
         await runner.generate_video(sb_id)
 
     message = str(exc_info.value)
-    assert message.count("no compiled video_prompt") == 1
+    assert message.count("it has no video prompt yet") == 1
     assert "2 shots (1, 2)" in message
     assert comfy.submitted == []
 

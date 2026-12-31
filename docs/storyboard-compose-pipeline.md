@@ -416,20 +416,20 @@ longer fits. Metascan works out what is out of date and brings it up to date:
 
 A new shot gets its beats and dialogue the same way, once you have written its action.
 
-A bar then says what was rewritten and what was kept, with **Undo**.
+A message then says what was rewritten and what was kept, with **Undo**.
 
 | Left as it is | What you see |
 |---|---|
-| Shots you wrote or locked (**Keep**, next to the shot action) | "Kept", in the bar |
-| Shots with takes, or being rendered | "Kept"; **Rewrite rendered shots too** includes those with takes, which stay |
-| Beats you edited, and beats with images | Marked as written for an older version; **Re-beat shot** replaces them |
+| Shots you wrote (**Your text is kept**, at the top of the shot; click it to hand the shot back) | "Kept", in the message |
+| Shots with takes, or being rendered | "Kept"; **Rewrite them too** rewrites the text of those with takes; the takes stay |
+| Beats you edited, and beats with images | Marked as written for an older version; **Rewrite the beats** replaces them |
 | Lines you wrote | Always kept |
 | Video prompts you wrote | Marked; a render asks first |
-| Scenes built from a template | Not rewritten; **Edit scene** offers to build them again |
-| The scenes after this one | **Also rewrite the scenes after it**, when the scene ends differently |
+| Scenes built from a template | Not rewritten; the scene editor offers **Rebuild the shots** |
+| The scenes after this one | **Rewrite the scenes after it**, when the scene ends differently |
 
-The automatic run never takes the GPU from a render or from training: then the shots are only marked
-(↻), and **Rewrite from here** does the same work. Turn it off in Storyboard settings with "Rewrite
+The automatic run never takes the GPU from a render or from training: then the shot says
+that the shots after it do not follow your change yet, and **Rewrite them** does the same work. Turn it off in Storyboard settings with "Rewrite
 later shots automatically".
 
 **Undo** brings back the scene's other shots as they were before the rewrite; your own edit stays.

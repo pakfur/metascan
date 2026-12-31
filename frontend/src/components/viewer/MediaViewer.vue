@@ -25,7 +25,7 @@ import type { CategoryRef, Grade, JudgmentState } from '../../types/judgments'
 
 // allowDestructive defaults to true so every existing (desktop library)
 // mount stays byte-identical. The storyboard candidate picker
-// (ShotHeader.vue) passes false: its mediaList is synthesized from
+// (FilmTakes.vue) passes false: its mediaList is synthesized from
 // BeatImage rows (stubbed is_favorite, no real Media row for
 // mediaStore.selectMedia to resolve), so real-file delete, the favorite
 // toggle, and the library-metadata-panel selectMedia leak all need to be

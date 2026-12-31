@@ -351,6 +351,16 @@ def beats_kept(panel: Mapping[str, Any]) -> Optional[str]:
     return None
 
 
+def own_text(panel: Mapping[str, Any]) -> bool:
+    """True when the shot's text, beats or lines are the user's, so that a change
+    elsewhere in the story does not rewrite them."""
+    return bool(
+        panel.get("plan_locked")
+        or panel.get("beats_source") == "user"
+        or any(talk.has_user_lines(b) for b in panel.get("beats") or [])
+    )
+
+
 def rebeat_due(
     tree: Mapping[str, Any], scene: Mapping[str, Any], panel: Mapping[str, Any]
 ) -> bool:
@@ -429,6 +439,7 @@ def annotate_plan(tree: Dict[str, Any]) -> Dict[str, Any]:
         for i, panel in enumerate(panels):
             panel["beats_stale"] = beats_stale(tree, scene, panel)
             panel["prompt_stale"] = prompt_stale(tree, scene, panel)
+            panel["own_text"] = own_text(panel)
             panel["rewrite_due"] = bool(panel.get("rewrite_from")) and any(
                 is_open[i + 1 :]
             )

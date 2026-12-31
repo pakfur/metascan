@@ -19,6 +19,7 @@ from metascan.core.clip_latents import sweep_clip_latents
 from metascan.core import clip_joins as joins
 from metascan.core import storyboard_film as film
 from metascan.core import storyboard_plan as plan
+from metascan.core.storyboard_dialogue import SOURCE_LLM
 from metascan.core.training_archive import purge_keeping_signal
 from metascan.utils.trash import remove_files_to_trash as _remove_files_sync
 
@@ -208,6 +209,22 @@ class StoryboardService:
             return sum(1 for fields in changes if fields)
 
         return await asyncio.to_thread(_run)
+
+    async def hand_back(self, panel_id: int) -> None:
+        """Make the shot's text, beats and lines Metascan's again: a change of the
+        story, one it was kept from following too, may rewrite them."""
+
+        def _run() -> None:
+            for beat in self.db.list_beats(panel_id):
+                if beat["dialog"]:
+                    lines = [{**line, "source": SOURCE_LLM} for line in beat["dialog"]]
+                    self.db.update_beat(beat["id"], dialog=lines)
+            self.db.update_panel(
+                panel_id, plan_locked=0, plan_source="llm", beats_source="llm"
+            )
+            self.db.set_fingerprints({panel_id: {"beats_take": None}})
+
+        await asyncio.to_thread(_run)
 
     async def set_board_order(
         self, storyboard_id: int, order: List[Tuple[int, List[int]]]

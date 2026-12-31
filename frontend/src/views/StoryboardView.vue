@@ -15,44 +15,12 @@
       <header class="sb-header">
         <span v-if="store.tree" class="sb-sum" data-testid="film-sum">{{ summary }}</span>
         <span v-if="store.story.running" class="sb-chip">
-          {{ store.story.stage === 'replan' ? 'Rewriting' : `Composing ${store.story.stage}` }}
-          {{ store.story.done }}/{{ store.story.total }}
-        </span>
-        <span
-          v-else-if="store.story.error"
-          class="sb-chip sb-chip--error"
-          :title="store.story.error"
-        >
-          compose failed
+          {{ store.story.stage === 'replan' ? 'Rewriting' : 'Writing the story' }}
+          <template v-if="store.story.total">{{ store.story.done }}/{{ store.story.total }}</template>
         </span>
         <span v-if="filmNote" class="sb-chip">{{ filmNote }}</span>
         <span v-if="store.compile.running" class="sb-chip">
           Writing video prompts {{ store.compile.done }}/{{ store.compile.total }}
-        </span>
-        <span
-          v-else-if="store.compile.error"
-          class="sb-chip sb-chip--error"
-          :title="store.compile.error"
-        >
-          video prompts failed
-        </span>
-        <span v-if="store.error" class="sb-chip sb-chip--error">
-          <button
-            type="button"
-            class="sb-chip-text sb-chip-open"
-            title="Click to view the full error"
-            @click="errorOpen = true"
-          >
-            {{ store.error }}
-          </button>
-          <button
-            type="button"
-            class="sb-chip-dismiss"
-            aria-label="Dismiss error"
-            @click="store.error = null"
-          >
-            ×
-          </button>
         </span>
         <button
           v-if="busy"
@@ -111,7 +79,13 @@
         </div>
       </header>
 
-      <RewriteBanner v-if="store.rewriteResult" :result="store.rewriteResult" />
+      <div v-for="e in errors" :key="e.text" class="sb-error" role="alert">
+        <pre>{{ e.text }}</pre>
+        <button type="button" class="sb-btn" @click="copyError(e.text)">
+          {{ copied === e.text ? 'Copied' : 'Copy' }}
+        </button>
+        <button type="button" class="sb-btn" aria-label="Close" @click="e.clear">×</button>
+      </div>
 
       <FilmView v-if="store.tree" />
       <div v-else-if="store.loading" class="sb-loading">Loading…</div>
@@ -122,25 +96,6 @@
     <OutlineDialog v-if="composeOpen" :open="composeOpen" @close="composeOpen = false" />
     <StoryboardSettingsDialog v-if="settingsOpen" @close="settingsOpen = false" />
 
-    <ModalShell v-if="errorOpen && store.error" width="640px" @close="errorOpen = false">
-      <h3 class="err-title">Error</h3>
-      <pre class="err-body">{{ store.error }}</pre>
-      <template #actions>
-        <button type="button" class="msh-btn" @click="copyError">
-          {{ errorCopied ? 'Copied' : 'Copy' }}
-        </button>
-        <button
-          type="button"
-          class="msh-btn"
-          @click="((store.error = null), (errorOpen = false))"
-        >
-          Dismiss
-        </button>
-        <button type="button" class="msh-btn msh-btn--primary" @click="errorOpen = false">
-          Close
-        </button>
-      </template>
-    </ModalShell>
   </div>
 </template>
 
@@ -152,9 +107,7 @@ import type { MenuItem } from 'primevue/menuitem'
 import { useViewport } from '../composables/useViewport'
 import { useStoryboardStore } from '../stores/storyboard'
 import { copyToClipboard } from '../utils/clipboard'
-import ModalShell from '../components/storyboard/ModalShell.vue'
 import StoryboardLanding from '../components/storyboard/StoryboardLanding.vue'
-import RewriteBanner from '../components/storyboard/RewriteBanner.vue'
 import FilmView from '../components/storyboard/FilmView.vue'
 import UpdateFilmDialog from '../components/storyboard/UpdateFilmDialog.vue'
 import ImportTextDialog from '../components/storyboard/ImportTextDialog.vue'
@@ -174,17 +127,23 @@ const updateOpen = ref(false)
 const composeOpen = ref(false)
 const settingsOpen = ref(false)
 
-// Full-error viewer: the header chip truncates long messages (a
-// board-wide generate_video validation failure runs to many lines), so
-// clicking the chip opens the complete text in a modal.
-const errorOpen = ref(false)
-const errorCopied = ref(false)
-
-async function copyError(): Promise<void> {
-  if (!store.error) return
-  await copyToClipboard(store.error)
-  errorCopied.value = true
-  setTimeout(() => (errorCopied.value = false), 1500)
+// ---- errors that do not belong to one shot --------------------------------
+const errors = computed(() => {
+  const { story, compile } = store
+  return [
+    { text: store.error, clear: () => (store.error = null) },
+    { text: story.error && `Writing failed: ${story.error}`, clear: () => (story.error = null) },
+    {
+      text: compile.error && `Writing the video prompts failed: ${compile.error}`,
+      clear: () => (compile.error = null),
+    },
+  ].flatMap(({ text, clear }) => (text ? [{ text, clear }] : []))
+})
+const copied = ref<string | null>(null)
+async function copyError(text: string): Promise<void> {
+  await copyToClipboard(text)
+  copied.value = text
+  setTimeout(() => (copied.value = null), 1500)
 }
 const overflowMenu = ref<InstanceType<typeof Menu> | null>(null)
 
@@ -272,7 +231,8 @@ function showShotInUrl(): void {
 }
 watch(() => store.selectedPanelId, showShotInUrl)
 watch(shotInUrl, (shot) => {
-  if (shot === null || store.tree?.id !== props.id) return
+  // The shot already on show: a scene may be open in the editor.
+  if (shot === null || shot === store.selectedPanelId || store.tree?.id !== props.id) return
   if (!store.selectPanel(shot)) showShotInUrl()
 })
 </script>
@@ -344,66 +304,28 @@ watch(shotInUrl, (shot) => {
   cursor: not-allowed;
 }
 
-.sb-chip--error {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  max-width: 360px;
-  color: var(--danger-color, #e53e3e);
-  background: color-mix(in srgb, var(--danger-color, #e53e3e) 12%, transparent);
-}
-
-.sb-chip-text {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.sb-chip-open {
-  background: none;
-  border: none;
-  padding: 0;
-  margin: 0;
-  color: inherit;
-  font: inherit;
-  cursor: pointer;
-  text-align: left;
-  min-width: 0;
-}
-
-.err-title {
-  margin: 0 0 10px;
-  font-size: 16px;
-  font-weight: 600;
-  color: var(--danger-color, #e53e3e);
-}
-
-.err-body {
-  margin: 0;
-  padding: 12px;
-  max-height: 50vh;
-  overflow-y: auto;
-  white-space: pre-wrap;
-  word-break: break-word;
-  font-family: var(--font-mono, ui-monospace, monospace);
-  font-size: 12px;
-  line-height: 1.6;
-  border: 1px solid var(--surface-border);
-  border-radius: 6px;
-  background: var(--surface-ground);
-  color: var(--text-color);
-}
-
-.sb-chip-dismiss {
+.sb-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
   flex-shrink: 0;
-  background: none;
-  border: none;
-  padding: 0;
+  padding: 6px 20px;
+  border-bottom: 1px solid var(--surface-border);
+  background: color-mix(in srgb, var(--danger-color) 12%, transparent);
+}
+
+.sb-error pre {
+  flex: 1;
+  min-width: 0;
+  max-height: 120px;
   margin: 0;
-  color: inherit;
+  padding: 5px 0;
+  overflow-y: auto;
+  color: var(--danger-color);
+  font: inherit;
   font-size: 13px;
-  line-height: 1;
-  cursor: pointer;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
 }
 
 .sb-actions {

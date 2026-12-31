@@ -41,8 +41,7 @@ the root CLAUDE.md still applies.
 - **Storyboard UX is video-only (2026-08-20).** All image-generation UX
   was removed from the frontend: the "Generate all" / per-beat Reroll /
   Re-synth buttons, the per-beat prompt editor (+ `BeatPromptDialog.vue`,
-  deleted), the candidates/keeper strip and keeper thumbnails
-  (`PacingStrip.vue` segments render no images), the Image LoRAs editor, the subject LoRA name/strength inputs,
+  deleted), the candidates/keeper strip and keeper thumbnails, the Image LoRAs editor, the subject LoRA name/strength inputs,
   and the create/settings dialog fields that only fed the image path
   (target model, stills preset, batch size, style block, negative, image
   name prefix — verified: `generate_video` reads `base_seed` but not
@@ -92,17 +91,24 @@ the root CLAUDE.md still applies.
   edit action calls `refreshFlagsSoon()` (a debounced `refresh()`); a new edit action
   must too. A new field a stage reads goes into the fingerprint there, not into the UI.
   `utils/storyboardDeps.ts` holds only the two edits that must be ASKED about: a beat's
-  `exchange` (Rewrite dialogue) and a template scene or a changed template (Rebuild
-  shots, in `SceneEditDialog.vue`, which stays open after Save for it). Every re-beat
+  `exchange` (Rewrite the dialogue, in `FilmTakes.vue`) and a template scene or a changed template
+  (Rebuild the shots, in `SceneEditor.vue`). Every re-beat
   sends `dialogue` too. `rewrite_complete` fills `rewriteResult`, shown by
-  `RewriteBanner.vue` (kept, undo, the scenes after, rendered shots too). Undo uses the
+  `StoryMessage.vue` (what was rewritten or kept, Undo, the scenes after, "Rewrite them too"). Undo uses the
   scene's `plan_version` from the last tree. `updateFilm` sends `confirm: true` only for
   a prompt of the user's own that they agreed to film. Premise / story-scale edits do NOT
   prompt: rebuilding the outline is whole-board destructive and lives in Compose.
-- **`ShotHeader.vue` offers, never acts, when a continued shot does not match the
-  shot before it** (`panel.join`: `new_framing`, `new_place`, `previous_framing`,
-  `framing`, `conflict`): "Re-beat shot" (writes a continuation) or "Match framing
-  only" (`store.matchFraming`). Another place or time cuts by design: no offer.
+- **The editor under the film** is `SceneEditor` while `store.openScene` is set, else
+  `ShotEditor` with a `BeatRow` per beat. Every edit saves on leaving the field; there is
+  no Save button. All seven camera settings (`utils/camera.ts`) stay visible on every beat;
+  How far and Speed are off while the camera is still. "Your text is kept" shows the
+  server's `panel.own_text`; a click calls `handBack` (`POST /panels/{id}/hand-back`).
+  A beat rewritten during an edit has a new id: `patchBeatFields` then rolls back and shows
+  the lost text in the error bar. Compiling is never a button.
+- **`FilmTakes.vue` shows one note at a time and offers, never acts, when a continued shot
+  does not match the shot before it** (`panel.join`: `new_framing`, `new_place`, `previous_framing`,
+  `framing`, `conflict`): "Open on the same
+  framing" (`store.matchFraming`); "Rewrite…" on the shot writes a continuation. Another place or time cuts by design: no offer.
   This notice replaces the `beats_stale` one while both apply. `join.rebeat`
   (`take` / `plan`) says that a render writes the beats again first; the server
   leaves `conflict` and `first_action` out then, since they judge the old beat.
