@@ -129,24 +129,6 @@ export function generateStoryboard(
   return post<{ jobs: number[] }>(`/storyboard/${id}/generate`, body)
 }
 
-// Runner-backed. 400 (multi-line validation detail) when video_target/mode
-// or the storyboard's video_preset_id aren't set, or a named panel has no
-// compiled video_prompt / keeper image. `skipped` names per-panel reasons
-// (e.g. missing anchor source) that don't fail the whole request.
-export interface GenerateVideoResult {
-  jobs: number[]
-  skipped: { panel_id: number; error: string }[]
-  /** Continued shots, submitted once the shot before them is rendered. */
-  waiting: number[]
-}
-
-export function generateVideoStoryboard(
-  id: number,
-  body: { panel_ids?: number[]; only_failed?: boolean; confirm?: boolean } = {},
-): Promise<GenerateVideoResult> {
-  return post<GenerateVideoResult>(`/storyboard/${id}/generate-video`, body)
-}
-
 export interface RewriteBody {
   /** Rewrite the shots after this one, */
   panel_id?: number
@@ -382,15 +364,21 @@ export function selectBeatImage(
   })
 }
 
-export function fetchFilmPlan(id: number): Promise<FilmPlan> {
-  return get<FilmPlan>(`/storyboard/${id}/film-plan`)
+/** `panel_id`: that shot only; `again`: even if its clip is up to date;
+ * `confirm`: as if the user agreed to film prompts they wrote for an older version. */
+export function fetchFilmPlan(
+  id: number,
+  query: { panel_id?: number; again?: boolean; confirm?: boolean } = {},
+): Promise<FilmPlan> {
+  const text = Object.entries(query).map(([key, value]) => `${key}=${value}`)
+  return get<FilmPlan>(`/storyboard/${id}/film-plan?${text.join('&')}`)
 }
 
 /** Writes what the shots lack and films them; `film_update_complete` or
  * `film_update_error` on the `storyboard` channel ends it. */
 export function updateFilm(
   id: number,
-  body: { panel_ids?: number[]; confirm?: boolean } = {},
+  body: { panel_ids?: number[]; confirm?: boolean; again?: boolean } = {},
 ): Promise<{ status: string }> {
   return post<{ status: string }>(`/storyboard/${id}/update-film`, body)
 }

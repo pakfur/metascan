@@ -14,9 +14,12 @@ const iconClass = computed(() => {
 
 <template>
   <Transition name="toast">
-    <div v-if="toast.state.value" class="toast" :class="toast.state.value.kind">
+    <div v-if="toast.state.value" class="toast" :class="toast.state.value.kind" role="status">
       <i :class="iconClass" />
       <span>{{ toast.state.value.message }}</span>
+      <button v-if="toast.state.value.action" type="button" @click="toast.runAction()">
+        {{ toast.state.value.action.label }}
+      </button>
     </div>
   </Transition>
 </template>
@@ -38,6 +41,17 @@ const iconClass = computed(() => {
   align-items: center;
   gap: 10px;
   pointer-events: none;
+}
+
+.toast button {
+  padding: 2px 6px;
+  border: none;
+  background: none;
+  color: #93c5fd;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  pointer-events: auto;
 }
 
 .toast.success .pi {

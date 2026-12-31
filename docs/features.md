@@ -150,7 +150,9 @@ Desktop-only authoring canvas at `/storyboard/:id?` (the **Storyboards** tab in 
 - Candidate picker per beat — every rendered variant is kept as a candidate thumbnail; click one to make it the keeper. Non-keeper variants are hidden from the main library grid until picked
 - Hidden-media toggle ("Show hidden" in the view menubar) reveals those in-progress/non-keeper variants in the grid, each marked with an eye-slash badge
 - **Compile** — compile shots into MiniMax H3 video prompts (six-section format), opening a `[Shot n]` section at each cut and timing the uncut beats inside it, with the setting, lighting, framing, acting, cast and voices. Ambience follows on from shot to shot, and each scene keeps one piece of music (Edit scene → Music). Lint warnings are shown, editable in the side panel
-- **Generate video** — render shots to video via a local ComfyUI H3 workflow; clips land as hidden panel candidates for review/keeper selection/reroll
+- **Film view** — the scenes and shots on the left; the film, the selected shot's takes and a timeline on top; the shot editor below, with a divider you can drag. The film plays from start to end with the same cuts as the exported file. Shots with no clip are skipped, or shown as cards. **Space** plays, **←** / **→** change shot; drag shots and scenes to reorder them, or use **Alt + ↑ / ↓**
+- **Update film** — lists the shots that are not filmed or no longer match the story, says why, and films the ones you leave ticked through a local ComfyUI H3 workflow. Existing takes are kept; pick the one to use beside the monitor. **New take** films one shot again, and **Keep this clip anyway** accepts one that is out of date
+- **Export film** — joins the chosen takes into one video in the library
 - **Continue and join** — a shot can carry on the motion and sound of the shot before it, and a scene's chosen takes can be joined into one video. See [Joining storyboard clips](storyboard-clip-joins.md).
 
 ## Image to Video

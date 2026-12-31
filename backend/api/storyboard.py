@@ -391,6 +391,7 @@ class UpdateFilmRequest(BaseModel):
     panel_ids: Optional[List[int]] = None  # None: every shot that needs filming
     # Film prompts the user wrote for an older version of the story.
     confirm: bool = False
+    again: bool = False  # the shots of panel_ids, even if they are up to date
 
 
 class RewriteRequest(BaseModel):
@@ -816,12 +817,19 @@ async def generate_storyboard_video(
 
 
 @router.get("/{storyboard_id}/film-plan")
-async def film_plan(storyboard_id: int) -> Dict[str, Any]:
+async def film_plan(
+    storyboard_id: int,
+    panel_id: Optional[int] = None,
+    confirm: bool = False,
+    again: bool = False,
+) -> Dict[str, Any]:
     """The shots that need filming, why, and what stands in the way of each
-    (``FilmUpdater.plan``)."""
+    (``FilmUpdater.plan``). ``panel_id``: that shot only."""
     runner = _require_runner()
     try:
-        result: Dict[str, Any] = await runner.updater.plan(storyboard_id)
+        result: Dict[str, Any] = await runner.updater.plan(
+            storyboard_id, {panel_id} if panel_id is not None else None, confirm, again
+        )
     except StoryboardError as exc:
         # Only raised for an unknown storyboard id.
         raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -844,14 +852,16 @@ async def update_film(storyboard_id: int, body: UpdateFilmRequest) -> Dict[str, 
         )
     wanted = set(body.panel_ids) if body.panel_ids is not None else None
     try:
-        todo = await runner.updater.plan(storyboard_id, wanted, body.confirm)
+        todo = await runner.updater.plan(
+            storyboard_id, wanted, body.confirm, body.again
+        )
     except StoryboardError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     if todo["problem"]:
         raise HTTPException(status_code=400, detail=todo["problem"])
     await _notify_process()
     task = asyncio.create_task(
-        runner.updater.update(storyboard_id, body.panel_ids, body.confirm)
+        runner.updater.update(storyboard_id, body.panel_ids, body.confirm, body.again)
     )
     _background_tasks.add(task)
     task.add_done_callback(_background_tasks.discard)

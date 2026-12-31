@@ -13,35 +13,35 @@ Any other workflow works too if it has the three nodes titled `MS_CONTEXT_LATENT
 
 ## Use it
 
-1. Open the later shot and tick **Continue from the end of shot N**. The clip picks up from the last frames of that shot, so from its last beat. Shots are numbered through the whole storyboard, so the first shot of a scene continues from the last shot of the scene before it. Only shot 1 cannot continue.
-2. Both prompts are then **out of date** (a chip says so). They are compiled again by themselves, a few seconds later or at the latest when you render. A prompt you wrote yourself is not replaced: Metascan asks before rendering it.
-3. Render the scene (⋯ → **Render scene video**). A shot that continues waits until the one before it is done. If a clip fails, only the shots that continue from it stop; rendering the next one goes on from there.
-4. ⋯ → **Join takes into one video** builds the scene from the chosen takes and puts it in the storyboard's folder.
+1. In the timeline, click the circle between two clips: ✂ is a cut, ∞ means that the later shot continues. The clip picks up from the last frames of that shot, so from its last beat. Shots are numbered through the whole storyboard, so the first shot of a scene continues from the last shot of the scene before it. Only shot 1 cannot continue.
+2. Both prompts are then **out of date**. They are compiled again by themselves, a few seconds later or at the latest when you film. A prompt you wrote yourself is not replaced: Metascan asks before filming it.
+3. Click **Update film**. A shot that continues waits until the one before it is done. If a clip fails, only the shots that continue from it stop; rendering the next one goes on from there.
+4. **Export film** joins the chosen takes of all shots into one video in the storyboard's folder. ⋯ → **Export this scene** does it for one scene.
 
-**How the shot is written.** A shot that continues is written as a continuation. The beat writer is told where the previous shot left everyone, how it is framed and what its camera does. The first beat starts inside that moment, in the same framing and without a cut, and goes on with whatever was moving. When you tick the box on a shot that already has beats, Metascan offers:
+**How the shot is written.** A shot that continues is written as a continuation. The beat writer is told where the previous shot left everyone, how it is framed and what its camera does. The first beat starts inside that moment, in the same framing and without a cut, and goes on with whatever was moving. When you set this on a shot that already has beats, Metascan offers:
 
 - **Re-beat shot**: write the beats again as a continuation. This is the smoothest result.
 - **Match framing only**: keep your beats, and give the opening ones the previous shot's size, angle and lens.
 
-Neither runs when you tick the box: the shot has to see the end of the previous one first (next section). A beat whose text names a framing ("close on her hands") is not reworded by **Match framing only**; edit it yourself.
+Neither runs by itself then: the shot has to see the end of the previous one first (next section). A beat whose text names a framing ("close on her hands") is not reworded by **Match framing only**; edit it yourself.
 
-**The real ending counts.** Before a continued shot renders, the vision model looks at the last two seconds of the take it continues from: where people are, how they stand, what they hold and what is still moving. A clip does not always end the way the script says, so **Render video** then writes the shot's beats and dialogue again from what the take shows, unless they were already written from that take. The video prompt is compiled from the new beats. In a scene rendered in one go this happens shot by shot, each after the take before it.
+**The real ending counts.** Before a continued shot renders, the vision model looks at the last two seconds of the take it continues from: where people are, how they stand, what they hold and what is still moving. A clip does not always end the way the script says, so filming then writes the shot's beats and dialogue again from what the take shows, unless they were already written from that take. The video prompt is compiled from the new beats. In a scene rendered in one go this happens shot by shot, each after the take before it.
 
 - Until the previous shot has a take, beats can only follow the plan. The shot header says so.
-- Another take of the previous shot, or a click on ✓ on another one, means new beats at the next render.
+- Another take of the previous shot, or picking another one, means new beats at the next render.
 - These stay as they are: beats you edited or matched with **Match framing only**, beats with images or a prompt of their own, lines you wrote, scenes built from a template, storyboards without an outline, and any shot whose video prompt you wrote yourself.
 - ⋯ → **Undo the last rewrite** on the scene brings the beats back as they were before the render; they are then kept.
 - If the take cannot be looked at, or the new beats cannot be written, the old beats are rendered and a warning on the prompt says so. If only the dialogue cannot be written, the shot is not rendered; render it again.
 
-To approve every clip yourself, render the shots one at a time and click ✓ on the take you like before you render the next.
+To approve every clip yourself, film the shots one at a time (**Film this shot**) and click the take you like before you film the next.
 
 When the beats stay as they are, Metascan still compares the first beat with that picture. If the plan was "she reads the note in her hand" but the take ends with her only touching it, the video prompt says "She picks up the note." before your text. What has already happened is left out instead of played twice. The shot header shows the line the prompt starts with. Your beats and a prompt you wrote yourself are not changed. If the take contradicts the next shot (someone or something it needs is not in the picture), the shot says so; it is still rendered, so check it, then render the earlier shot again, pick another take, or re-beat this one. **Re-beat shot** looks at the take as well, if there is one; without one it follows the plan.
 
 ComfyUI and the vision model take turns on the GPU for this, so every continued shot takes longer. A take is looked at once, and again when you change the first two beats of the shot that follows it. The look waits until no other ComfyUI job of Metascan is queued or running. Without a vision model, or if it fails, the opening comes from the shot's **Ends with** text, and a warning on the prompt says so when it failed.
 
-**Which take is used.** The take with the ✓ is the one the next shot continues from and the one that goes into the joined video. It is the newest take until you click ✓ on another. If you change it afterwards, render the next shot again; joining warns you when two takes do not follow from each other.
+**Which take is used.** The take marked **in film** is the one the next shot continues from and the one that goes into the joined video. It is the newest take until you click another. If you change it afterwards, render the next shot again; joining warns you when two takes do not follow from each other.
 
-**When a take is out of date.** A take is marked **older version** when the shot no longer matches what it was filmed from: its text, camera, dialogue, sound, length, cast, scene, look, clip LoRAs or aspect ratio. Take the edit back and the take is good again. A shot that continues from an out-of-date shot is out of date too.
+**When a take is out of date.** A take is marked **(older)**, and its shot **out of date**, when the shot no longer matches what it was filmed from: its text, camera, dialogue, sound, length, cast, scene, look, clip LoRAs or aspect ratio. Take the edit back and the take is good again. A shot that continues from an out-of-date shot is out of date too.
 
 A take rendered before you switched to this preset has no saved ending, so a shot cannot continue from it. Render it once more.
 

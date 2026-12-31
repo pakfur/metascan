@@ -97,7 +97,6 @@ async function addBeat(): Promise<void> {
 <style scoped>
 .sd-scroll {
   flex: 1;
-  min-width: 0;
   min-height: 0;
   overflow-y: auto;
   padding: 18px 24px 40px;

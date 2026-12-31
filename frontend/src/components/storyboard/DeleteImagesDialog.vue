@@ -1,16 +1,20 @@
 <script setup lang="ts">
+import { computed } from 'vue'
+
 // Three-way confirm shown before any delete that destroys panels (panel,
 // scene, or whole storyboard): the caller decides what happens to the
 // generated images. 'purge' → delete with purge_images=true (media rows
 // removed, files moved to OS trash); 'keep' → delete with the default
 // release-into-library semantics (images unhidden in the main grid);
 // 'cancel' → nothing happens.
-defineProps<{
+const props = defineProps<{
   title: string
   message: string
   imageCount?: number
+  noun?: string
 }>()
 
+const thing = computed(() => props.noun ?? 'image')
 const emit = defineEmits<{ purge: []; keep: []; cancel: [] }>()
 </script>
 
@@ -20,15 +24,15 @@ const emit = defineEmits<{ purge: []; keep: []; cancel: [] }>()
       <h3>{{ title }}</h3>
       <p class="message">{{ message }}</p>
       <p v-if="imageCount !== undefined" class="count">
-        {{ imageCount }} generated image{{ imageCount === 1 ? '' : 's' }} affected.
+        {{ imageCount }} generated {{ thing }}{{ imageCount === 1 ? '' : 's' }} affected.
       </p>
 
       <div class="dialog-actions">
         <button class="btn-danger" @click="emit('purge')">
-          Delete images permanently
+          Delete {{ thing }}s permanently
         </button>
         <button class="btn-primary" @click="emit('keep')">
-          Keep images in library
+          Keep {{ thing }}s in library
         </button>
         <button class="btn-secondary" @click="emit('cancel')">Cancel</button>
       </div>

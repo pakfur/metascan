@@ -7,17 +7,18 @@ import type {
   Panel,
   RewriteResult,
   Scene,
+  ShotFilm,
   ShotTemplateSummary,
   StoryboardCard,
   StoryboardTree,
   Subject,
   JobState,
+  JoinMode,
 } from '../types/storyboard'
 import * as api from '../api/storyboard'
 import { downstreamFor, type DownstreamKind } from '../utils/storyboardDeps'
 import * as comfyApi from '../api/comfy'
-import { ApiError } from '../api/client'
-import { useWebSocket } from '../composables/useWebSocket'
+import { onWsConnect, useWebSocket } from '../composables/useWebSocket'
 import { useToast } from '../composables/useToast'
 import { errorText } from '../utils/gpuBusy'
 
@@ -105,6 +106,16 @@ export const useStoryboardStore = defineStore('storyboard', () => {
   const beatJobState = ref<
     Map<number, { state: JobState; error: string | null; value?: number; max?: number }>
   >(new Map())
+  /** Update film, from the click until its shots are handed to ComfyUI. */
+  const filmUpdate = ref<{
+    step: 'beats' | 'prompts' | 'filming' | null
+    /** The shots this step writes. */
+    writing: number[]
+    shots: number[]
+  } | null>(null)
+  const filmExport = ref<{ done: number; total: number } | null>(null)
+  /** Why a shot could not be filmed, until it is tried again. */
+  const shotErrors = ref<Map<number, string>>(new Map())
   const synthesis = ref<{ running: boolean; done: number; total: number; error: string | null }>({
     running: false,
     done: 0,
@@ -149,14 +160,9 @@ export const useStoryboardStore = defineStore('storyboard', () => {
     return panel.beats.find((b) => b.id === selectedBeatId.value) ?? null
   })
 
-  // Any panel switch invalidates the previously-selected beat -- it belonged
-  // to a different panel's beats array and would otherwise resolve to null
-  // silently (harmless) or, worse, to a same-id beat on the new panel in some
-  // hypothetical future schema. Clearing explicitly keeps the invariant
-  // "selectedBeatId is always either null or a beat of selectedPanel" true
-  // without relying on selectedBeat's own null-fallback.
-  watch(selectedPanelId, () => {
-    selectedBeatId.value = null
+  // The selected beat is always one of the selected shot's.
+  watch(selectedPanelId, (id) => {
+    selectedBeatId.value = (id != null && panelById(id)?.beats[0]?.id) || null
   })
 
   const subjectsById = computed<Map<number, Subject>>(() => {
@@ -173,12 +179,43 @@ export const useStoryboardStore = defineStore('storyboard', () => {
     return new Map(panels.map((p, i) => [p.id, i + 1]))
   })
 
-  /** What a render left out, one line per shot. */
-  function skippedText(skipped: { panel_id: number; error: string }[]): string {
-    return skipped
-      .map((s) => `shot ${shotNumbers.value.get(s.panel_id) ?? '?'}: ${s.error}`)
-      .join('\n')
+  /** One state per shot, for the list, the timeline and the takes. */
+  interface ShotStatus {
+    state: 'busy' | ShotFilm['state']
+    text: string
+    /** 0 to 1 while ComfyUI reports it. */
+    progress: number | null
   }
+  const shotStatus = computed<Map<number, ShotStatus>>(() => {
+    const out = new Map<number, ShotStatus>()
+    const waiting = new Set(tree.value?.video_waiting ?? [])
+    const update = filmUpdate.value
+    for (const p of (tree.value?.scenes ?? []).flatMap((s) => s.panels)) {
+      const job = panelJobState.value.get(p.id)
+      const busy = (text: string, progress: number | null = null) =>
+        out.set(p.id, { state: 'busy', text, progress })
+      if (job?.state === 'running') {
+        const part = job.max ? (job.value ?? 0) / job.max : null
+        busy(part === null ? 'Filming' : `Filming, ${Math.round(part * 100)}%`, part)
+      } else if (job?.state === 'queued') busy('Waiting for its turn')
+      else if (waiting.has(p.id))
+        busy(`Waiting for shot ${(shotNumbers.value.get(p.id) ?? 1) - 1}`)
+      else if (update?.shots.includes(p.id)) {
+        const writes = update.writing.includes(p.id)
+        if (writes && update.step === 'beats') busy('Writing its beats')
+        else if (writes && update.step === 'prompts') busy('Writing its video prompt')
+        else busy('Waiting for its turn')
+      } else {
+        const text = {
+          not_filmed: 'Not filmed',
+          out_of_date: 'Out of date',
+          up_to_date: 'Up to date',
+        }[p.film.state]
+        out.set(p.id, { state: p.film.state, text, progress: null })
+      }
+    }
+    return out
+  })
 
   function panelById(id: number): Panel | null {
     if (!tree.value) return null
@@ -302,6 +339,18 @@ export const useStoryboardStore = defineStore('storyboard', () => {
     }
   }
 
+  // A shot that is being deleted, with Undo still on offer, is left out of
+  // every tree that comes in.
+  const deleting = new Set<number>()
+
+  function showTree(t: StoryboardTree): void {
+    for (const scene of t.scenes) scene.panels = scene.panels.filter((p) => !deleting.has(p.id))
+    tree.value = t
+    filmExport.value = t.film_export
+    if (!t.film_updating) filmUpdate.value = null
+    else filmUpdate.value ??= { step: null, writing: [], shots: [] }
+  }
+
   // Fetch the tree, default-select the first scene/panel, then pull any
   // in-flight comfy jobs so a mid-generation reload still shows progress.
   // A load() call is a navigation: it always wins over any in-flight
@@ -336,11 +385,13 @@ export const useStoryboardStore = defineStore('storyboard', () => {
       beatJobState.value = new Map()
       downstream.value = []
       rewriteResult.value = null
+      filmUpdate.value = null
+      shotErrors.value = new Map()
     }
     try {
       const t = await api.fetchStoryboard(id)
       if (seq !== loadSeq) return
-      tree.value = t
+      showTree(t)
       selectDefaults(t, wantedShot)
       await refreshActiveJobs()
     } catch (e) {
@@ -375,7 +426,9 @@ export const useStoryboardStore = defineStore('storyboard', () => {
     try {
       const t = await api.fetchStoryboard(id)
       if (seq !== loadSeq) return
-      tree.value = t
+      showTree(t)
+      // The shot may be in another scene now.
+      if (selectPanel(selectedPanelId.value)) return
       const scene = selectedSceneId.value != null
         ? t.scenes.find((s) => s.id === selectedSceneId.value)
         : undefined
@@ -383,12 +436,7 @@ export const useStoryboardStore = defineStore('storyboard', () => {
         selectDefaults(t)
         return
       }
-      const panel = selectedPanelId.value != null
-        ? scene.panels.find((p) => p.id === selectedPanelId.value)
-        : undefined
-      if (!panel) {
-        selectedPanelId.value = scene.panels[0] ? scene.panels[0].id : null
-      }
+      selectedPanelId.value = scene.panels[0] ? scene.panels[0].id : null
     } catch (e) {
       if (seq !== loadSeq) return
       error.value = errMessage(e)
@@ -523,13 +571,66 @@ export const useStoryboardStore = defineStore('storyboard', () => {
     }
   }
 
-  async function addPanel(sceneId: number, action: string): Promise<void> {
+  /** A new, empty shot at the end of a scene, selected. */
+  async function addPanel(sceneId: number): Promise<void> {
+    await settleDelete()
     try {
-      await api.createPanel(sceneId, { action })
+      const { id } = await api.createPanel(sceneId, { action: '' })
       await refresh()
+      selectPanel(id)
     } catch (e) {
       error.value = errMessage(e)
     }
+  }
+
+  // Deleting a shot that has nothing generated: gone at once, sent to the server
+  // when Undo is no longer on offer.
+  let undoable: number | null = null
+  let settling: Promise<void> = Promise.resolve()
+
+  function deleteWithUndo(panelId: number): void {
+    const panels = (tree.value?.scenes ?? []).flatMap((s) => s.panels)
+    const at = panels.findIndex((p) => p.id === panelId)
+    if (at < 0) return
+    void settleDelete()
+    const next = panels[at + 1] ?? panels[at - 1]
+    const number = at + 1
+    undoable = panelId
+    deleting.add(panelId)
+    if (selectedPanelId.value === panelId && !selectPanel(next?.id)) selectedPanelId.value = null
+    for (const scene of tree.value?.scenes ?? [])
+      scene.panels = scene.panels.filter((p) => p.id !== panelId)
+    useToast().show(`Shot ${number} deleted.`, 'info', 8000, {
+      action: {
+        label: 'Undo',
+        run: () => {
+          if (undoable !== panelId) return
+          undoable = null
+          deleting.delete(panelId)
+          void refresh().then(() => selectPanel(panelId))
+        },
+      },
+      onClose: () => void (undoable === panelId && settleDelete()),
+    })
+  }
+
+  /** Sends a delete that waits for Undo; anything that names the board's shots
+   * to the server waits for this. */
+  function settleDelete(): Promise<void> {
+    const id = undoable
+    if (id === null) return settling
+    undoable = null
+    useToast().dismiss()
+    settling = (async () => {
+      try {
+        await api.deletePanel(id)
+      } catch (e) {
+        deleting.delete(id)
+        error.value = errMessage(e)
+      }
+      await refresh()
+    })()
+    return settling
   }
 
   async function mergeScenes(sceneIds: number[]): Promise<number | null> {
@@ -737,44 +838,108 @@ export const useStoryboardStore = defineStore('storyboard', () => {
     }
   }
 
-  // Mirrors generate(): calls the API then refreshActiveJobs() (video jobs
-  // are ordinary generation_jobs -- the existing `comfy` channel jobToPanel
-  // overlay and `beat_images_changed` refresh already cover them, no new
-  // WS handling needed). Unlike generate(), returns the response so callers
-  // can surface `skipped` entries (per-panel reasons that didn't fail the
-  // whole request) themselves -- returns undefined on a thrown error (e.g.
-  // the 400 multi-line validation detail), which is set on error.value the
-  // same way every other action here does.
-  async function generateVideo(
-    panelIds?: number[],
-    onlyFailed?: boolean,
-  ): Promise<api.GenerateVideoResult | undefined> {
-    if (!tree.value) return undefined
-    const id = tree.value.id
-    const body: { panel_ids?: number[]; only_failed?: boolean; confirm?: boolean } = {}
-    if (panelIds !== undefined) body.panel_ids = panelIds
-    if (onlyFailed !== undefined) body.only_failed = onlyFailed
+  // ---- actions: the film --------------------------------------------------
+
+  /** Writes what the shots lack and films them. The events of the `storyboard`
+   * channel tell the rest. */
+  async function updateFilm(
+    panelIds: number[],
+    options: { confirm?: boolean; again?: boolean } = {},
+  ): Promise<void> {
+    if (!tree.value || panelIds.length === 0) return
+    await settleDelete()
+    for (const id of panelIds) shotErrors.value.delete(id)
+    // Before the await, like synthesize(): the events can come first.
+    filmUpdate.value = { step: null, writing: [], shots: panelIds }
     try {
-      let res: api.GenerateVideoResult
-      try {
-        res = await api.generateVideoStoryboard(id, body)
-      } catch (e) {
-        // A prompt the user wrote for an older version of the story.
-        const detail = e instanceof ApiError ? (e.detail as { code?: string } | null) : null
-        if (detail?.code !== 'confirm_required') throw e
-        if (!window.confirm(errMessage(e))) return undefined
-        res = await api.generateVideoStoryboard(id, { ...body, confirm: true })
+      await api.updateFilm(tree.value.id, { panel_ids: panelIds, ...options })
+    } catch (e) {
+      filmUpdate.value = null
+      error.value = errMessage(e)
+    }
+  }
+
+  /** Films one shot, also when its clip is up to date: another take. */
+  async function filmShot(panelId: number): Promise<void> {
+    if (!tree.value) return
+    shotErrors.value.delete(panelId)
+    try {
+      const plan = await api.fetchFilmPlan(tree.value.id, {
+        panel_id: panelId,
+        again: true,
+        confirm: true,
+      })
+      const shot = plan.shots[0]
+      if (plan.problem) error.value = plan.problem
+      else if (shot?.blockers.length) shotErrors.value.set(panelId, shot.blockers.join('; '))
+      else if (shot) {
+        if (
+          shot.own_prompt &&
+          !window.confirm(
+            `You wrote the video prompt of shot ${shot.number} for an older version of the story. Film it as it is?`,
+          )
+        )
+          return
+        await updateFilm([panelId], { again: true, confirm: shot.own_prompt })
       }
-      if (tree.value) {
-        const known = tree.value.video_waiting ?? []
-        tree.value.video_waiting = [...new Set([...known, ...res.waiting])]
-      }
-      await refreshActiveJobs()
-      return res
     } catch (e) {
       error.value = errMessage(e)
-      return undefined
     }
+  }
+
+  async function keepTake(panelId: number): Promise<void> {
+    try {
+      await api.keepTake(panelId)
+    } catch (e) {
+      error.value = errMessage(e)
+    }
+    await refresh()
+  }
+
+  async function chooseTake(panelId: number, videoId: number): Promise<void> {
+    await patchPanelFields(panelId, { selected_video_id: videoId })
+    await refresh()
+  }
+
+  async function setJoin(panelId: number, mode: JoinMode): Promise<void> {
+    await patchPanelFields(panelId, { join_mode: mode })
+    // The shot before it changes too: refetch what the server works out.
+    await refresh()
+  }
+
+  async function exportFilm(): Promise<void> {
+    if (!tree.value) return
+    await settleDelete()
+    filmExport.value = { done: 0, total: 0 }
+    try {
+      await api.exportFilm(tree.value.id)
+    } catch (e) {
+      filmExport.value = null
+      error.value = errMessage(e)
+    }
+  }
+
+  /** The board in a new order: every scene, with every shot in it. */
+  async function setOrder(order: { id: number; panel_ids: number[] }[]): Promise<void> {
+    if (!tree.value) return
+    // Shown at once; the server gets it after a delete that still waits for Undo.
+    const settled = settleDelete()
+    const scenes = new Map(tree.value.scenes.map((s) => [s.id, s]))
+    const panels = new Map(tree.value.scenes.flatMap((s) => s.panels).map((p) => [p.id, p]))
+    const id = tree.value.id
+    for (const { id: sceneId, panel_ids } of order) {
+      const scene = scenes.get(sceneId)
+      if (scene) scene.panels = panel_ids.flatMap((pid) => panels.get(pid) ?? [])
+    }
+    tree.value.scenes = order.flatMap((o) => scenes.get(o.id) ?? [])
+    selectPanel(selectedPanelId.value)
+    try {
+      await settled
+      await api.setBoardOrder(id, order)
+    } catch (e) {
+      error.value = errMessage(e)
+    }
+    await refresh()
   }
 
   const joiningSceneId = ref<number | null>(null)
@@ -800,10 +965,12 @@ export const useStoryboardStore = defineStore('storyboard', () => {
     }
   }
 
+  /** Stops what writes, films or exports this storyboard. */
   async function cancelAll(): Promise<void> {
     if (!tree.value) return
     try {
       await api.cancelStoryboard(tree.value.id)
+      tree.value.video_waiting = []
       await refreshActiveJobs()
     } catch (e) {
       error.value = errMessage(e)
@@ -941,6 +1108,10 @@ export const useStoryboardStore = defineStore('storyboard', () => {
   // second mount's subscription after the first mount's handler was torn
   // down.
   function attachWs(): void {
+    // Events may have been missed while the connection was gone.
+    onWsConnect(() => {
+      if (tree.value) void refresh().then(refreshActiveJobs).catch(() => undefined)
+    })
     useWebSocket('storyboard', (event, data) => {
       const d = data as Record<string, unknown>
       // While tree.value is null (the attachWs()→load() window, or after
@@ -975,6 +1146,49 @@ export const useStoryboardStore = defineStore('storyboard', () => {
         // (which preserves selection) is the simplest correct way to pick
         // up the new image/clip set.
         void refresh()
+      } else if (event === 'film_update_progress') {
+        const writing = d.shots as number[]
+        filmUpdate.value = {
+          step: d.step as 'beats' | 'prompts' | 'filming',
+          writing,
+          shots: [...new Set([...(filmUpdate.value?.shots ?? []), ...writing])],
+        }
+      } else if (event === 'film_update_complete' || event === 'film_update_error') {
+        const skipped = (d.skipped as { panel_id: number; error: string }[]) ?? []
+        for (const s of skipped) shotErrors.value.set(s.panel_id, s.error)
+        if (skipped.length > 0) {
+          const numbers = skipped.map((s) => shotNumbers.value.get(s.panel_id) ?? '?')
+          useToast().show(
+            `Not filmed: shot${numbers.length === 1 ? '' : 's'} ${numbers.join(', ')}. Select one to see why.`,
+            'warn',
+            8000,
+          )
+        }
+        if (d.error && d.error !== 'cancelled') error.value = String(d.error)
+        // Its jobs first, so that no shot looks idle in between.
+        void refreshActiveJobs()
+          .catch(() => undefined)
+          .then(() => {
+            filmUpdate.value = null
+            void refresh()
+          })
+      } else if (event === 'film_export_progress') {
+        filmExport.value = { done: d.done as number, total: d.total as number }
+      } else if (event === 'film_export_complete') {
+        filmExport.value = null
+        const warnings = (d.warnings as string[]) ?? []
+        useToast().show(
+          [
+            `Exported ${d.clips} clip${d.clips === 1 ? '' : 's'} as one video (${(d.duration_s as number).toFixed(1)} seconds) into the storyboard's folder in the library.`,
+            ...warnings.slice(0, 3),
+            ...(warnings.length > 3 ? [`And ${warnings.length - 3} more.`] : []),
+          ].join(' '),
+          warnings.length ? 'warn' : 'success',
+          warnings.length ? 10000 : 6000,
+        )
+      } else if (event === 'film_export_error') {
+        filmExport.value = null
+        if (d.error !== 'cancelled') error.value = String(d.error)
       } else if (event === 'video_chain_progress') {
         tree.value.video_waiting = (d.waiting as number[]) ?? []
         if (d.error) error.value = String(d.error)
@@ -1055,7 +1269,9 @@ export const useStoryboardStore = defineStore('storyboard', () => {
         const state = d.state as JobState
         const done = state === 'done' || state === 'cancelled'
         if (panelId !== undefined) {
-          if (done) panelJobState.value.delete(panelId)
+          if (state === 'failed')
+            shotErrors.value.set(panelId, String(d.error ?? 'ComfyUI could not film it.'))
+          if (done || state === 'failed') panelJobState.value.delete(panelId)
           else panelJobState.value.set(panelId, { state, error: (d.error as string) ?? null })
         }
         if (beatId !== undefined) {
@@ -1137,11 +1353,21 @@ export const useStoryboardStore = defineStore('storyboard', () => {
     synthesize,
     compileVideo,
     generate,
-    generateVideo,
     matchFraming,
+    filmUpdate,
+    filmExport,
+    shotErrors,
+    shotStatus,
+    updateFilm,
+    filmShot,
+    keepTake,
+    chooseTake,
+    setJoin,
+    exportFilm,
+    setOrder,
+    deleteWithUndo,
     joinScene,
     shotNumbers,
-    skippedText,
     joiningSceneId,
     cancelAll,
     selectImage,

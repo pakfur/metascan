@@ -342,6 +342,22 @@ async def test_the_new_take_replaces_an_old_pick(ready):
     assert state(ready, a) == OK
 
 
+async def test_another_take_of_a_shot_that_is_up_to_date(ready):
+    _, (a, b) = ready.scene(2)
+    await ready.compile()
+    ready.db.update_panel(a, selected_video_id=ready.take(a))
+    ready.take(b)
+    update = ready.runner.updater
+    assert (await update.plan(ready.id, {a}))["shots"] == []
+    todo = (await update.plan(ready.id, {a}, again=True))["shots"]
+    assert [(s["panel_id"], s["blockers"]) for s in todo] == [(a, [])]
+    await update.update(ready.id, [a], again=True)
+    assert ready.rig.panels == [a]
+    ready.rig.finish(0)
+    await until(lambda: len(ready.db.list_panel_videos(a)) == 2)
+    await until(lambda: ready.db.get_panel(a)["selected_video_id"] is None)
+
+
 async def test_a_prompt_the_user_wrote_needs_their_word(ready):
     _, (a, b) = ready.scene(2)
     await ready.compile()
@@ -496,6 +512,8 @@ def test_routes(client):
     assert r.status_code == 200, r.text
     todo = r.json()
     assert todo["problem"] and [s["panel_id"] for s in todo["shots"]] == pids
+    todo = client.get(f"{url}/film-plan", params={"panel_id": pids[-1]}).json()
+    assert [s["panel_id"] for s in todo["shots"]] == pids[-1:]
     assert client.get("/api/storyboard/999/film-plan").status_code == 404
     assert client.post(f"{url}/update-film", json={}).status_code == 400
     assert client.post("/api/storyboard/999/update-film", json={}).status_code == 404
@@ -521,7 +539,7 @@ def test_routes(client):
     runner.updater = Updater()
     body = {"panel_ids": pids, "confirm": True}
     assert client.post(f"{url}/update-film", json=body).status_code == 202
-    assert started == [(sid, pids, True)]
+    assert started == [(sid, pids, True, False)]
     runner.updater.busy = True
     r = client.post(f"{url}/update-film", json={})
     assert r.status_code == 409 and r.json()["detail"]["code"] == "film_updating"

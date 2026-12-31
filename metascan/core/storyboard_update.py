@@ -83,15 +83,17 @@ class FilmUpdater:
         storyboard_id: int,
         panel_ids: Optional[Set[int]] = None,
         confirm: bool = False,
+        again: bool = False,
     ) -> Dict[str, Any]:
         """``{"problem", "shots": [{panel_id, number, state, reason, blockers,
         own_prompt}]}`` in board order, for the shots that need filming.
 
         ``problem`` stops the whole board (no workflow). ``own_prompt``: its
         prompt was written by the user for an older version of the story, which
-        needs ``confirm``. ``panel_ids`` limits the shots."""
+        needs ``confirm``. ``panel_ids`` limits the shots; ``again`` takes those
+        whose clip is up to date too."""
         tree = await self._tree(storyboard_id)
-        shots, problem = await self._plan(tree, panel_ids, confirm)
+        shots, problem = await self._plan(tree, panel_ids, confirm, again)
         return {"problem": problem, "shots": shots}
 
     async def _plan(
@@ -99,6 +101,7 @@ class FilmUpdater:
         tree: Dict[str, Any],
         panel_ids: Optional[Set[int]],
         confirm: bool,
+        again: bool,
         written: bool = False,
     ) -> Tuple[List[Dict[str, Any]], Optional[str]]:
         """``written``: beats and prompts were written; what lacks one now has
@@ -128,13 +131,14 @@ class FilmUpdater:
             if pid in busy or (panel_ids is not None and pid not in panel_ids):
                 continue
             if state.state == film.UP_TO_DATE:
-                if before not in chosen:
+                if before in chosen:
+                    # Its clip will start from another one.
+                    reason = (
+                        f"It continues from shot {films[before].number}, "
+                        "which will be filmed again."
+                    )
+                elif panel_ids is None or not again:
                     continue
-                # Its clip will start from another one.
-                reason = (
-                    f"It continues from shot {films[before].number}, "
-                    "which will be filmed again."
-                )
             chosen.add(pid)
             blockers: List[str] = []
             own_prompt = bool(
@@ -209,10 +213,12 @@ class FilmUpdater:
         storyboard_id: int,
         panel_ids: Optional[List[int]] = None,
         confirm: bool = False,
+        again: bool = False,
     ) -> Dict[str, Any]:
         """Write what is missing, then film. Ends with exactly one of
         ``film_update_complete`` and ``film_update_error``. ``confirm``: film
-        prompts the user wrote for an older version of the story as they are."""
+        prompts the user wrote for an older version of the story as they are.
+        ``again``: film the shots of ``panel_ids`` even if they are up to date."""
         from metascan.core.storyboard_runner import StoryboardError
 
         if self.updating(storyboard_id):
@@ -221,7 +227,10 @@ class FilmUpdater:
         self._updates.append(update)
         try:
             result = await self._update(
-                update, set(panel_ids) if panel_ids is not None else None, confirm
+                update,
+                set(panel_ids) if panel_ids is not None else None,
+                confirm,
+                again,
             )
         except Exception as exc:
             self._emit("film_update_error", storyboard_id, error=str(exc))
@@ -237,7 +246,11 @@ class FilmUpdater:
         )
 
     async def _update(
-        self, update: _Update, panel_ids: Optional[Set[int]], confirm: bool
+        self,
+        update: _Update,
+        panel_ids: Optional[Set[int]],
+        confirm: bool,
+        again: bool,
     ) -> Dict[str, Any]:
         from metascan.core.storyboard_runner import StoryboardError
 
@@ -245,7 +258,7 @@ class FilmUpdater:
         sid = update.storyboard_id
         await self._wait_for_writing(update)
         tree = await self._tree(sid)
-        shots, problem = await self._plan(tree, panel_ids, confirm)
+        shots, problem = await self._plan(tree, panel_ids, confirm, again)
         if problem is not None:
             raise StoryboardError(problem)
         asked = {s["panel_id"] for s in shots}
@@ -287,7 +300,7 @@ class FilmUpdater:
         # An edit made meanwhile is written first as well.
         await self._wait_for_writing(update)
         tree = await self._tree(sid)
-        shots, problem = await self._plan(tree, asked, confirm, written=True)
+        shots, problem = await self._plan(tree, asked, confirm, again, True)
         if problem is not None:
             raise StoryboardError(problem)
         ready = [s["panel_id"] for s in shots if not s["blockers"]]

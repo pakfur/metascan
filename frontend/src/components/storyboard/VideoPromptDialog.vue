@@ -54,12 +54,6 @@ function compile(): void {
   void store.compileVideo([props.panel.id])
 }
 
-async function renderVideo(): Promise<void> {
-  const res = await store.generateVideo([props.panel.id])
-  if (res && res.skipped.length > 0) {
-    store.error = store.skippedText(res.skipped)
-  }
-}
 </script>
 
 <template>
@@ -98,7 +92,7 @@ async function renderVideo(): Promise<void> {
     <template #actions>
       <button type="button" class="msh-btn msh-btn--primary" :disabled="store.compile.running" @click="compile">Compile</button>
       <button type="button" class="msh-btn" :disabled="!panel.video_prompt" @click="copy">{{ copied ? 'Copied' : 'Copy' }}</button>
-      <button type="button" class="msh-btn" :disabled="!panel.video_prompt" @click="renderVideo">Render video</button>
+      <button type="button" class="msh-btn" :disabled="!panel.video_prompt" @click="(store.filmShot(panel.id), emit('close'))">Film this shot</button>
       <button type="button" class="msh-btn" @click="emit('close')">Close</button>
     </template>
   </ModalShell>

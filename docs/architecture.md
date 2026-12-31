@@ -86,7 +86,7 @@ DB access is synchronous; async wrappers in `backend/services/` bridge to FastAP
 frontend/src/
   api/          # Fetch wrapper with auth, typed API functions
   router/       # index.ts — hash-history vue-router: `/` (LibraryView), `/storyboard/:id?` (StoryboardView, the shot in `?shot=`)
-  views/        # LibraryView (desktop/mobile grid shell), StoryboardView (desktop-only authoring canvas)
+  views/        # LibraryView (desktop/mobile grid shell), StoryboardView (desktop-only; its film view is components/storyboard/FilmView.vue)
   stores/       # Pinia stores (media, filters, folders, settings, scan,
                 #   search, upscale, models, storyboard)
   composables/  # useWebSocket (multiplexed), useKeyboard, useFoldersUi, useToast

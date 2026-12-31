@@ -241,8 +241,9 @@ the root CLAUDE.md still applies.
   `continued_from_video_id`, which the joined file relies on. No `made_from` = out of
   date. Workflow, seed and `tail` (the next shot was set to continue) never outdate.
 - **Update film** (`storyboard_update.py`, `FilmUpdater`, `runner.updater`).
-  `GET /{id}/film-plan` lists the shots to film with `reason` and `blockers`;
-  `POST /{id}/update-film {panel_ids?, confirm?}` (202, `GPU_FREE`, 409
+  `GET /{id}/film-plan?panel_id&confirm&again` lists the shots to film with `reason` and `blockers`;
+  `POST /{id}/update-film {panel_ids?, confirm?, again?}` (`again`: another take of the
+  named shots, even up to date) (202, `GPU_FREE`, 409
   `film_updating`) waits for a pending rewrite, writes missing beats and lines, compiles,
   then calls `generate_video(replace_pick=True)`, so the new take is the chosen one.
   Events: `film_update_progress {step: beats|prompts|filming, shots}`, then exactly one
@@ -443,8 +444,7 @@ the root CLAUDE.md still applies.
   while beats-recompose (`replace_panel_beats`) leaves clips untouched,
   which is the point of panel scoping. The `storyboard` WS channel's
   `panel_videos_changed` (`{storyboard_id, panel_id, files}`) signals new
-  clips; the frontend shows them in `ShotHeader.vue`'s "Takes" strip and
-  the outline rail's per-shot 🎬 count.
+  clips; the frontend shows them in `FilmTakes.vue`, the monitor and the timeline.
   The side panel's "Anchor changed since the last
   compile" chip compares live `video_anchor` against `video_compiled_anchor`
   (the anchor recorded at compile time), not against re-validating the
@@ -556,7 +556,7 @@ the root CLAUDE.md still applies.
   scene rows are deleted, so the scenes→panels cascade never fires;
   remaining scenes are resequenced 0..n-1. Non-adjacent or cross-storyboard
   ids raise `ValueError` → 400. The UI (Compose dialog checkboxes + "Merge
-  selected", rail ⋯ → "Merge with next scene") calls `store.mergeScenes`,
+  selected", story list ⋯ → "Merge with next scene") calls `store.mergeScenes`,
   which refreshes and raises the normal "Rebuild shots?" downstream prompt
   for the merged scene. It exists because the scenes stage emits
   location/time units while a shot-list template is a dramatic unit.

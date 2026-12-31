@@ -8,6 +8,7 @@
   --text-color: #1e293b;
   --text-color-secondary: #64748b;
   --danger-color: #ef4444;
+  --ok: #22a06b;
   --warn: #e0a030;
   --font-mono: ui-monospace, Menlo, Consolas, monospace;
 
@@ -25,6 +26,7 @@
     --text-color: #f1f5f9;
     --text-color-secondary: #94a3b8;
     --danger-color: #f87171;
+    --ok: #22a06b;
     --warn: #e0a030;
     --font-mono: ui-monospace, Menlo, Consolas, monospace;
 

@@ -42,8 +42,7 @@ the root CLAUDE.md still applies.
   was removed from the frontend: the "Generate all" / per-beat Reroll /
   Re-synth buttons, the per-beat prompt editor (+ `BeatPromptDialog.vue`,
   deleted), the candidates/keeper strip and keeper thumbnails
-  (`PacingStrip.vue` segments and the outline rail no longer render
-  images), the Image LoRAs editor, the subject LoRA name/strength inputs,
+  (`PacingStrip.vue` segments render no images), the Image LoRAs editor, the subject LoRA name/strength inputs,
   and the create/settings dialog fields that only fed the image path
   (target model, stills preset, batch size, style block, negative, image
   name prefix — verified: `generate_video` reads `base_seed` but not
@@ -59,6 +58,28 @@ the root CLAUDE.md still applies.
   storyboard instead of stepping through shots. `load(id, shot)` picks that shot, else the
   last one seen on this board (`localStorage`), else the first; a dead id is corrected.
   Link to a shot with that query; never set the selection from outside.
+- **The film view** (`FilmView.vue`): `StoryList` left; `FilmMonitor`, `FilmTakes` and
+  `FilmTimeline` on top; the shot editor below a divider (`metascan.storyboard.filmHeight.v1`).
+  There is ONE selection, `store.selectedPanelId`. `stores/film.ts` holds the playhead: the
+  selected shot plus `atTime` in its clip. Move it only through `pick` / `step` / `seek` /
+  `advance`; they count `jumps`, which is what tells the monitor to seek. Scrubbing moves the
+  playhead alone, and the selection follows on release (`followPlayhead`).
+  *Playback:* what plays, and up to which second, comes from `GET /{id}/playback`, never from
+  the takes. Two `<video>` elements: the next clip is loaded in the hidden one, and `show()`
+  swaps them with a `sync` watcher so the cut costs no frame. It cuts 0.03 s early: at 60 Hz a later
+  cut lets a frame through that Export film leaves out. Frame timing cannot be judged in a hidden
+  browser pane (about 1 frame a second); use a headless browser.
+  *Keys:* Space plays, left / right change shot; never while typing, with a modifier, or with
+  a dialog over the timeline (`covered()`). Space on a button presses it, except inside `data-space-plays`.
+  *State:* `store.shotStatus` (`busy` or the server's `film.state`) is the only source of the
+  dots, stripes and counts; `shotErrors` (this tab only) holds why a render failed.
+  *Order:* drag and Alt + up / down both end in `store.setOrder`, which shows the new order at
+  once: the list puts the focus back on the next tick. *Delete:* a shot with no files goes
+  through `deleteWithUndo`: the server is told when the Undo message closes, so every action
+  that sends an order or adds a shot awaits `settleDelete` first.
+- **Filming starts in two places only**: `UpdateFilmDialog.vue` (asks the server for the
+  film plan; shots with the user's own older prompt start unticked) and "New take" / "Film
+  this shot" (`store.filmShot`, `again`). Both go through `store.updateFilm`.
 - **The list** (`GET /api/storyboard`, `film.board_card`) carries `shots`, `filmed`,
   `out_of_date`, `cover` and `edited_at`, newest edit first. It has its own `listLoading`
   / `listError`: the board switcher loads it while a board is open.
@@ -75,8 +96,8 @@ the root CLAUDE.md still applies.
   shots, in `SceneEditDialog.vue`, which stays open after Save for it). Every re-beat
   sends `dialogue` too. `rewrite_complete` fills `rewriteResult`, shown by
   `RewriteBanner.vue` (kept, undo, the scenes after, rendered shots too). Undo uses the
-  scene's `plan_version` from the last tree. `generateVideo` asks on a 409
-  `confirm_required` and sends `confirm: true`. Premise / story-scale edits do NOT
+  scene's `plan_version` from the last tree. `updateFilm` sends `confirm: true` only for
+  a prompt of the user's own that they agreed to film. Premise / story-scale edits do NOT
   prompt: rebuilding the outline is whole-board destructive and lives in Compose.
 - **`ShotHeader.vue` offers, never acts, when a continued shot does not match the
   shot before it** (`panel.join`: `new_framing`, `new_place`, `previous_framing`,

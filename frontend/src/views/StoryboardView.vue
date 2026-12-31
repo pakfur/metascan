@@ -13,13 +13,7 @@
     </div>
     <div v-else class="sb-root">
       <header class="sb-header">
-        <span
-          v-if="videoLabel"
-          class="sb-chip sb-chip--video"
-          title="Video model and mode driving the compiled video prompts — change in Storyboard settings"
-        >
-          {{ videoLabel }}
-        </span>
+        <span v-if="store.tree" class="sb-sum" data-testid="film-sum">{{ summary }}</span>
         <span v-if="store.story.running" class="sb-chip">
           {{ store.story.stage === 'replan' ? 'Rewriting' : `Composing ${store.story.stage}` }}
           {{ store.story.done }}/{{ store.story.total }}
@@ -31,15 +25,16 @@
         >
           compose failed
         </span>
+        <span v-if="filmNote" class="sb-chip">{{ filmNote }}</span>
         <span v-if="store.compile.running" class="sb-chip">
-          Compiling {{ store.compile.done }}/{{ store.compile.total }}
+          Writing video prompts {{ store.compile.done }}/{{ store.compile.total }}
         </span>
         <span
           v-else-if="store.compile.error"
           class="sb-chip sb-chip--error"
           :title="store.compile.error"
         >
-          compile failed
+          video prompts failed
         </span>
         <span v-if="store.error" class="sb-chip sb-chip--error">
           <button
@@ -59,7 +54,34 @@
             ×
           </button>
         </span>
+        <button
+          v-if="busy"
+          type="button"
+          class="sb-btn"
+          title="Stop writing, filming and exporting"
+          @click="store.cancelAll()"
+        >
+          Stop
+        </button>
         <div class="sb-actions">
+          <button
+            type="button"
+            class="sb-btn"
+            :disabled="!states.some((s) => s.taken) || store.filmExport !== null"
+            title="Join the chosen takes into one video in the library"
+            @click="store.exportFilm()"
+          >
+            Export film
+          </button>
+          <button
+            type="button"
+            class="sb-btn sb-btn--primary"
+            data-testid="update-film"
+            :disabled="todo === 0 || store.filmUpdate !== null"
+            @click="updateOpen = true"
+          >
+            {{ updateLabel }}
+          </button>
           <Button
             label="Compose"
             icon="pi pi-sparkles"
@@ -72,7 +94,7 @@
             text
             rounded
             aria-label="More actions"
-            title="Import text, compile, render, cancel"
+            title="More actions"
             :disabled="!store.tree"
             @click="overflowMenu?.toggle($event)"
           />
@@ -91,13 +113,11 @@
 
       <RewriteBanner v-if="store.rewriteResult" :result="store.rewriteResult" />
 
-      <div v-if="store.tree" class="sb-body">
-        <aside class="sb-rail"><OutlineRail /></aside>
-        <ShotDocument />
-      </div>
+      <FilmView v-if="store.tree" />
       <div v-else-if="store.loading" class="sb-loading">Loading…</div>
     </div>
 
+    <UpdateFilmDialog v-if="updateOpen" @close="updateOpen = false" />
     <ImportTextDialog v-if="importOpen" @close="importOpen = false" />
     <OutlineDialog v-if="composeOpen" :open="composeOpen" @close="composeOpen = false" />
     <StoryboardSettingsDialog v-if="settingsOpen" @close="settingsOpen = false" />
@@ -135,8 +155,8 @@ import { copyToClipboard } from '../utils/clipboard'
 import ModalShell from '../components/storyboard/ModalShell.vue'
 import StoryboardLanding from '../components/storyboard/StoryboardLanding.vue'
 import RewriteBanner from '../components/storyboard/RewriteBanner.vue'
-import OutlineRail from '../components/storyboard/OutlineRail.vue'
-import ShotDocument from '../components/storyboard/ShotDocument.vue'
+import FilmView from '../components/storyboard/FilmView.vue'
+import UpdateFilmDialog from '../components/storyboard/UpdateFilmDialog.vue'
 import ImportTextDialog from '../components/storyboard/ImportTextDialog.vue'
 import OutlineDialog from '../components/storyboard/OutlineDialog.vue'
 import StoryboardSettingsDialog from '../components/storyboard/StoryboardSettingsDialog.vue'
@@ -150,6 +170,7 @@ const shotInUrl = computed(() => Number(route.query.shot) || null)
 let unmounted = false
 onBeforeUnmount(() => (unmounted = true))
 const importOpen = ref(false)
+const updateOpen = ref(false)
 const composeOpen = ref(false)
 const settingsOpen = ref(false)
 
@@ -167,58 +188,57 @@ async function copyError(): Promise<void> {
 }
 const overflowMenu = ref<InstanceType<typeof Menu> | null>(null)
 
-const stageBusy = computed(() => store.compile.running || store.story.running)
-
-const overflowItems = computed<MenuItem[]>(() => {
-  const items: MenuItem[] = [
-    {
-      label: 'Import text',
-      icon: 'pi pi-file-import',
-      disabled: !store.tree,
-      command: () => (importOpen.value = true),
-    },
-  ]
-  if (store.tree?.video_target) {
-    items.push({
-      label: 'Compile video prompts',
-      icon: 'pi pi-file',
-      disabled: stageBusy.value,
-      command: () => void store.compileVideo(),
-    })
-  }
-  if (store.tree?.video_target && store.tree?.video_preset_id) {
-    items.push({
-      label: 'Generate video',
-      icon: 'pi pi-video',
-      disabled: stageBusy.value,
-      command: () => void onGenerateVideo(),
-    })
-  }
-  items.push({ separator: true })
-  items.push({
-    label: 'Cancel',
-    icon: 'pi pi-times',
-    class: 'sb-menu-danger',
+const overflowItems = computed<MenuItem[]>(() => [
+  {
+    label: 'Import text',
+    icon: 'pi pi-file-import',
     disabled: !store.tree,
-    command: () => void store.cancelAll(),
-  })
-  return items
+    command: () => (importOpen.value = true),
+  },
+])
+
+// ---- the film's state ------------------------------------------------------
+const states = computed(() =>
+  (store.tree?.scenes ?? [])
+    .flatMap((s) => s.panels)
+    .map((p) => ({ state: store.shotStatus.get(p.id)?.state, taken: p.videos.length > 0 })),
+)
+const inState = (state: string) => states.value.filter((s) => s.state === state).length
+const todo = computed(() => inState('not_filmed') + inState('out_of_date'))
+const summary = computed(() => {
+  const parts: [number, string][] = [
+    [inState('up_to_date'), 'up to date'],
+    [inState('out_of_date'), 'out of date'],
+    [inState('not_filmed'), 'not filmed'],
+    [inState('busy'), 'filming'],
+  ]
+  return parts.flatMap(([n, text]) => (n ? `${n} ${text}` : [])).join(', ')
 })
+const updateLabel = computed(() => {
+  if (todo.value) return `Update film (${todo.value} clip${todo.value === 1 ? '' : 's'})`
+  if (inState('busy')) return 'Filming…'
+  return states.value.length ? 'Film is up to date' : 'Update film'
+})
+const filmNote = computed(() => {
+  if (store.filmExport) {
+    const { done, total } = store.filmExport
+    return total ? `Exporting ${done}/${total}` : 'Exporting'
+  }
+  return store.filmUpdate ? 'Updating the film' : null
+})
+const busy = computed(
+  () =>
+    store.story.running ||
+    store.compile.running ||
+    store.filmUpdate !== null ||
+    store.filmExport !== null ||
+    inState('busy') > 0,
+)
 
 // attachWs() registers its cleanup via onUnmounted from inside setup, so it
 // must be called exactly once here in the script setup body -- never from
 // onMounted or a watcher callback (see storyboard.ts's attachWs comment).
 store.attachWs()
-
-const VIDEO_TARGET_LABELS: Record<string, string> = { minimax: 'MiniMax H3' }
-
-const videoLabel = computed(() => {
-  const target = store.tree?.video_target
-  if (!target) return null
-  const name = VIDEO_TARGET_LABELS[target] ?? target
-  const mode = store.tree?.video_mode
-  return mode ? `${name} · ${mode}` : name
-})
 
 // A non-finite id (e.g. /storyboard/abc -> router props does Number('abc')
 // -> NaN) and a failed load() (404) both resolve to the same "not found"
@@ -228,18 +248,6 @@ const notFound = computed(() => {
   if (!Number.isFinite(props.id)) return true
   return store.error !== null && store.tree === null
 })
-
-// Generate-all has no per-item outcome to show beyond store.error (the
-// existing sb-chip--error banner above). generate-video's 200 response can
-// additionally carry `skipped` (panels the run didn't fail on, but couldn't
-// submit) -- fold those into the same banner mechanism, same treatment as a
-// thrown error.
-async function onGenerateVideo(): Promise<void> {
-  const res = await store.generateVideo()
-  if (res && res.skipped.length > 0) {
-    store.error = store.skippedText(res.skipped)
-  }
-}
 
 // Single load path: the immediate watcher fires once on mount (covering the
 // initial load) and again on every id change (covering navigation between
@@ -303,9 +311,37 @@ watch(shotInUrl, (shot) => {
   flex-shrink: 0;
 }
 
-.sb-chip--video {
-  color: var(--primary-color);
-  background: color-mix(in srgb, var(--primary-color) 12%, transparent);
+.sb-sum {
+  color: var(--text-color-secondary);
+  font-size: 13px;
+}
+
+.sb-btn {
+  flex-shrink: 0;
+  padding: 5px 12px;
+  border: 1px solid var(--surface-border);
+  border-radius: 6px;
+  background: var(--surface-card);
+  color: var(--text-color);
+  font-size: 13px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.sb-btn:hover:not(:disabled) {
+  background: var(--surface-hover);
+}
+
+.sb-btn--primary,
+.sb-btn--primary:hover:not(:disabled) {
+  border-color: var(--primary-color);
+  background: var(--primary-color);
+  color: var(--surface-card);
+}
+
+.sb-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 .sb-chip--error {
@@ -378,19 +414,6 @@ watch(shotInUrl, (shot) => {
   flex-shrink: 0;
 }
 
-.sb-body {
-  display: flex;
-  flex: 1;
-  min-height: 0;
-}
-
-.sb-rail {
-  flex: 0 0 270px;
-  min-height: 0;
-  overflow-y: auto;
-  border-right: 1px solid var(--surface-border);
-}
-
 .sb-loading {
   padding: 40px;
   text-align: center;
@@ -402,14 +425,5 @@ watch(shotInUrl, (shot) => {
   height: 100%;
   overflow-y: auto;
   padding: 32px 20px;
-}
-</style>
-
-<style>
-/* Unscoped: the PrimeVue Menu teleports to <body>, outside this
-   component's scoped-style boundary. */
-.sb-menu-danger .p-menu-item-label,
-.sb-menu-danger .p-menu-item-icon {
-  color: var(--danger-color);
 }
 </style>

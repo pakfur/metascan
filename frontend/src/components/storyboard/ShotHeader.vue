@@ -1,15 +1,13 @@
 <script setup lang="ts">
 import { computed, ref, watch, type Ref } from 'vue'
-import { ApiError, thumbnailUrl } from '../../api/client'
+import { ApiError } from '../../api/client'
 import { useStoryboardStore } from '../../stores/storyboard'
-import type { LoraEntry, Panel, PanelVideo, Scene } from '../../types/storyboard'
-import type { Media } from '../../types/media'
+import type { LoraEntry, Panel, Scene } from '../../types/storyboard'
 import PacingStrip from './PacingStrip.vue'
 import LoraListEditor from './LoraListEditor.vue'
 import TextEditPopup from './TextEditPopup.vue'
 import VideoPromptDialog from './VideoPromptDialog.vue'
 import ShotScriptDialog from './ShotScriptDialog.vue'
-import MediaViewer from '../viewer/MediaViewer.vue'
 
 const props = defineProps<{ panel: Panel; scene: Scene; number: number }>()
 const emit = defineEmits<{ (e: 'select-beat', beatId: number): void }>()
@@ -135,48 +133,6 @@ async function rewriteDialogue(): Promise<void> {
   }
 }
 
-// -- ported from PanelVideos.vue ----------------------------------------
-
-function tooltip(v: PanelVideo): string {
-  const parts = [`seed ${v.seed ?? '—'}`, `take ${v.variant_index + 1}`]
-  if (v.continued_from_video_id !== null) parts.push('continues the previous shot')
-  if (v.latent_path === null) parts.push('cannot be continued from')
-  if (v.stale) parts.push('made from an older version of the shot')
-  return parts.join(' · ')
-}
-
-// Delete is total: panel_videos row, media row, and the file to the OS
-// trash -- hence the confirm.
-async function onDelete(video: PanelVideo): Promise<void> {
-  const name = video.file_path.split(/[\\/]/).pop() ?? video.file_path
-  if (
-    !confirm(
-      `Delete take ${video.variant_index + 1} (${name})?\nThis removes it from the library and moves the file to the trash.`,
-    )
-  ) {
-    return
-  }
-  await store.removePanelVideo(video.id)
-}
-
-const viewerIndex = ref<number | null>(null)
-const viewerMedia = computed<Media[]>(() =>
-  props.panel.videos.map(
-    (v) =>
-      ({
-        file_path: v.file_path,
-        is_favorite: false,
-        is_video: true,
-        playback_speed: null,
-        width: 0,
-        height: 0,
-        file_size: 0,
-        frame_rate: null,
-        duration: null,
-      }) as Media,
-  ),
-)
-
 // -- new for the redesign -------------------------------------------------
 
 const videoPromptOpen = ref(false)
@@ -194,7 +150,6 @@ const anchorRelevant = computed(
 const recompileSuggested = computed(
   () => anchorRelevant.value && props.panel.video_anchor !== props.panel.video_compiled_anchor,
 )
-const videoReady = computed(() => !!store.tree?.video_target && !!store.tree?.video_preset_id)
 
 function compile(): void {
   void store.compileVideo([props.panel.id])
@@ -213,16 +168,6 @@ function toggleLock(): void {
 }
 
 // -- joins between clips --------------------------------------------------
-const waiting = computed(() => (store.tree?.video_waiting ?? []).includes(props.panel.id))
-
-const continueTitle = computed(() => {
-  const base =
-    "Start this clip from the last frames of the previous shot's chosen take, with its motion and sound"
-  return props.scene.panels[0]?.id === props.panel.id
-    ? `${base}. That shot is in the scene before; if the place or time changes, the clip shows the old one for about a second and then cuts`
-    : base
-})
-
 const framingDiffers = computed(
   () =>
     props.panel.join.continues &&
@@ -252,24 +197,6 @@ const rebeatNote = computed(() => {
   return null
 })
 
-async function toggleContinue(): Promise<void> {
-  const next = props.panel.join_mode === 'continue' ? 'cut' : 'continue'
-  await store.patchPanelFields(props.panel.id, { join_mode: next })
-  // The shot before it changes too: refetch what the server works out.
-  await store.refresh()
-}
-
-async function chooseTake(video: PanelVideo): Promise<void> {
-  await store.patchPanelFields(props.panel.id, { selected_video_id: video.id })
-  await store.refresh()
-}
-
-async function renderVideo(): Promise<void> {
-  const res = await store.generateVideo([props.panel.id])
-  if (res && res.skipped.length > 0) {
-    store.error = store.skippedText(res.skipped)
-  }
-}
 </script>
 
 <template>
@@ -278,18 +205,6 @@ async function renderVideo(): Promise<void> {
       <span class="sh-breadcrumb">{{ scene.name }} ›</span>
       <h3 class="sh-title">Shot {{ number }}</h3>
       <span class="sh-meta">{{ panel.beats.length }} beats</span>
-      <label
-        v-if="number > 1 && store.tree?.video_target"
-        class="sh-continue"
-        :title="continueTitle"
-      >
-        <input
-          type="checkbox"
-          :checked="panel.join_mode === 'continue'"
-          @change="toggleContinue"
-        />
-        Continue from the end of shot {{ number - 1 }}
-      </label>
       <div class="sh-row1-actions">
         <button type="button" class="sh-btn" :disabled="store.story.running" @click="rebeat()">
           Re-beat shot
@@ -409,7 +324,7 @@ async function renderVideo(): Promise<void> {
     <PacingStrip :panel="panel" @select-beat="emit('select-beat', $event)" />
 
     <div class="sh-row3">
-      <div class="sh-field sh-action-field">
+      <div class="sh-field sh-action-field" data-shot-action>
         <label class="sh-label">Shot action</label>
         <div class="sh-action-row">
           <TextEditPopup
@@ -480,20 +395,8 @@ async function renderVideo(): Promise<void> {
           >
             {{ panel.video_prompt_locked === 1 ? 'written for an older version' : 'out of date' }}
           </span>
-          <span v-if="waiting" class="sh-chip" title="Renders once the shot before it is done and its ending has been looked at"
-            >
-            waiting for shot {{ number - 1 }}
-          </span>
           <button type="button" class="sh-btn" :disabled="store.compile.running" @click="compile">
             Compile
-          </button>
-          <button
-            type="button"
-            class="sh-btn sh-btn--primary"
-            :disabled="!panel.video_prompt || !videoReady || waiting"
-            @click="renderVideo"
-          >
-            <i class="pi pi-play" /> Render video
           </button>
         </template>
       </div>
@@ -528,45 +431,6 @@ async function renderVideo(): Promise<void> {
         <LoraListEditor label="Video LoRAs" :entries="panel.video_loras" @change="commitVideoLoras" />
       </div>
 
-      <div class="sh-takes">
-        <div class="sh-takes-head">
-          <label class="sh-label">Takes ({{ panel.videos.length }})</label>
-          <span v-if="panel.videos.length > 0" class="sh-takes-hint">
-            newest last · double-click to play · ✓ is the one used
-          </span>
-        </div>
-        <div v-if="panel.videos.length > 0" class="sh-takes-row">
-          <div
-            v-for="(video, idx) in panel.videos"
-            :key="video.id"
-            class="sh-tile"
-            :class="{ chosen: video.id === panel.join.chosen_video_id }"
-            :title="tooltip(video)"
-            @dblclick="viewerIndex = idx"
-          >
-            <img :src="thumbnailUrl(video.file_path)" alt="" class="sh-tile-img" />
-            <span v-if="video.stale" class="sh-tile-old">older version</span>
-            <span class="sh-tile-play" title="Play" @click.stop="viewerIndex = idx">▶</span>
-            <button
-              type="button"
-              class="sh-tile-choose"
-              :title="
-                video.id === panel.join.chosen_video_id
-                  ? 'Used by the next shot and the joined scene'
-                  : 'Use this take'
-              "
-              @click.stop="chooseTake(video)"
-              @dblclick.stop
-            >
-              ✓
-            </button>
-            <button type="button" class="sh-tile-delete" title="Delete take" @click.stop="onDelete(video)">
-              ×
-            </button>
-          </div>
-        </div>
-        <div v-else class="sh-takes-empty">No takes rendered yet.</div>
-      </div>
     </div>
   </div>
 
@@ -584,13 +448,6 @@ async function renderVideo(): Promise<void> {
     @close="scriptOpen = false"
   />
 
-  <MediaViewer
-    v-if="viewerIndex !== null"
-    :media-list="viewerMedia"
-    :initial-index="viewerIndex"
-    :allow-destructive="false"
-    @close="viewerIndex = null"
-  />
 </template>
 
 <style scoped>
@@ -623,14 +480,6 @@ async function renderVideo(): Promise<void> {
 .sh-meta {
   font-size: 11px;
   color: var(--text-color-secondary);
-}
-
-.sh-continue {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12px;
-  cursor: pointer;
 }
 
 .sh-row1-actions {
@@ -726,7 +575,7 @@ async function renderVideo(): Promise<void> {
 
 .sh-action-field {
   flex: 1;
-  min-width: 220px;
+  min-width: min(440px, 100%);
 }
 
 .sh-action-row {
@@ -829,149 +678,5 @@ input[type='text']:focus {
 .sh-lora-wrap {
   flex: 1;
   min-width: 236px;
-}
-
-.sh-takes {
-  flex: 0 0 374px;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.sh-takes-head {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-}
-
-.sh-takes-hint {
-  font-size: 11px;
-  color: var(--text-color-secondary);
-}
-
-.sh-takes-row {
-  display: flex;
-  gap: 10px;
-  overflow-x: auto;
-  padding-bottom: 4px;
-}
-
-.sh-tile {
-  position: relative;
-  flex: 0 0 auto;
-  width: 176px;
-  height: 99px;
-  border-radius: 6px;
-  overflow: hidden;
-  background: var(--surface-ground);
-  cursor: pointer;
-}
-
-.sh-tile-img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  display: block;
-}
-
-.sh-tile-play {
-  position: absolute;
-  inset: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 20px;
-  color: #fff;
-  background: rgba(0, 0, 0, 0.25);
-  opacity: 0;
-  transition: opacity 0.15s;
-}
-
-.sh-tile:hover .sh-tile-play {
-  opacity: 1;
-}
-
-.sh-tile.chosen {
-  outline: 2px solid var(--primary-color);
-  outline-offset: -2px;
-}
-
-.sh-tile-choose {
-  position: absolute;
-  top: 4px;
-  left: 4px;
-  width: 20px;
-  height: 20px;
-  padding: 0;
-  border: none;
-  border-radius: 50%;
-  background: rgba(0, 0, 0, 0.6);
-  color: #fff;
-  font-size: 12px;
-  line-height: 20px;
-  cursor: pointer;
-  opacity: 0;
-  z-index: 1;
-}
-
-.sh-tile:hover .sh-tile-choose,
-.sh-tile.chosen .sh-tile-choose,
-.sh-tile-choose:focus-visible {
-  opacity: 1;
-}
-
-.sh-tile.chosen .sh-tile-choose {
-  background: var(--primary-color);
-}
-
-.sh-tile-old {
-  position: absolute;
-  left: 4px;
-  bottom: 4px;
-  padding: 1px 6px;
-  border-radius: 4px;
-  font-size: 10px;
-  color: #fff;
-  background: rgba(0, 0, 0, 0.6);
-}
-
-.sh-tile-delete {
-  position: absolute;
-  top: 4px;
-  right: 4px;
-  width: 20px;
-  height: 20px;
-  padding: 0;
-  border: none;
-  border-radius: 50%;
-  background: rgba(0, 0, 0, 0.6);
-  color: #fff;
-  font-size: 13px;
-  line-height: 18px;
-  cursor: pointer;
-  opacity: 0;
-  transition:
-    opacity 0.15s,
-    background 0.15s;
-  z-index: 1;
-}
-
-.sh-tile:hover .sh-tile-delete {
-  opacity: 1;
-}
-
-.sh-tile-delete:hover {
-  background: color-mix(in srgb, var(--danger-color, #e53e3e) 75%, black);
-}
-
-.sh-takes-empty {
-  height: 99px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border: 1px dashed var(--surface-border);
-  border-radius: 6px;
-  font-size: 12px;
-  color: var(--text-color-secondary);
 }
 </style>
