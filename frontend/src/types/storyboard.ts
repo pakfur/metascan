@@ -53,6 +53,52 @@ export interface FilmPlan {
   shots: FilmPlanShot[]
 }
 
+/** One clip of the film as Export film cuts it (`GET /storyboard/{id}/playback`). */
+export interface PlaybackShot {
+  panel_id: number
+  video_id: number
+  file_path: string
+  /** Where it starts in the film, and how long it is shown. */
+  start_s: number
+  duration_s: number
+  /** Where to stop in the clip's own file. */
+  end_s: number
+  drop_end: number
+  /** Carries on from the clip before it, without a cut. */
+  continues: boolean
+}
+
+export interface Playback {
+  shots: PlaybackShot[]
+  duration_s: number
+  /** Shots left out: without a clip, or with a file that cannot be read. */
+  not_filmed: number[]
+  unreadable: number[]
+}
+
+/** What following a changed story would do to a scene
+ * (`GET /storyboard/{id}/follow-story`). */
+export interface FollowStoryScene {
+  scene_id: number
+  name: string
+  /** Built from a template, which owns its shots: never rewritten. */
+  template: boolean
+  /** Shots that may be rewritten, and how many of them are filmed. */
+  shots: number
+  filmed: number
+  kept: { panel_id: number; reason: 'locked' | 'rendering' | 'template' }[]
+}
+
+/** The shot a clip was rendered for. */
+export interface ClipOwner {
+  storyboard_id: number
+  name: string
+  scene_id: number
+  panel_id: number
+  video_id: number
+  number: number
+}
+
 export type JoinMode = 'cut' | 'continue'
 
 /** How a shot joins its neighbours; worked out by the server on every tree
@@ -155,6 +201,9 @@ export interface RewriteResult {
   warnings: string[]
   from: { scene_id: number; panel_id: number | null }[]
   scenes_after: boolean
+  /** One shot was written again: its beats and lines, or its lines. */
+  only: 'shot' | 'dialogue' | null
+  follow_story: boolean
 }
 
 // One entry in a shot's stackable-lora list (panels.image_loras /
@@ -225,6 +274,8 @@ export type BeatWithoutImages = Omit<Beat, 'images'>
 
 export interface Scene {
   id: number
+  /** Written from an older premise or outline. */
+  story_changed: boolean
   storyboard_id: number
   sort_order: number
   name: string
@@ -331,6 +382,8 @@ export interface StoryboardTree extends StoryboardSummary {
   video_waiting: number[]
   /** Update film is running. */
   film_updating: boolean
+  /** How many clips a running Export film has joined; null when none runs. */
+  film_export: { done: number; total: number } | null
 }
 
 export const SHOT_SIZES = ['ECU', 'CU', 'MCU', 'MS', 'MLS', 'WS', 'EWS'] as const

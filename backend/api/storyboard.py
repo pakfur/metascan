@@ -17,10 +17,10 @@ import asyncio
 import logging
 import random
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from backend.config import get_directories, load_app_config
 from backend.dependencies import (
@@ -402,6 +402,32 @@ class RewriteRequest(BaseModel):
     scene_id: Optional[int] = None
     scenes_after: bool = False
     include_rendered: bool = False
+    # Write only the shot ``panel_id`` again: its beats and lines, or its lines.
+    only: Optional[Literal["shot", "dialogue"]] = None
+    wish: Optional[str] = Field(None, max_length=2000)
+    replace_lines: bool = False  # lines the user wrote too
+    confirm: bool = False
+
+
+class SceneOrder(BaseModel):
+    id: int
+    panel_ids: List[int]
+
+
+class OrderRequest(BaseModel):
+    """The whole board, every time."""
+
+    scenes: List[SceneOrder]
+
+
+class FollowStoryRequest(BaseModel):
+    """``scene_ids`` absent: every scene that does not follow the story."""
+
+    scene_ids: Optional[List[int]] = None
+
+
+class ClipOwnerRequest(BaseModel):
+    file_path: str
 
 
 class ComposeRequest(BaseModel):
@@ -502,6 +528,13 @@ async def create_storyboard(body: StoryboardCreate) -> Dict[str, int]:
     return {"id": storyboard_id}
 
 
+@router.post("/clip-owner")
+async def clip_owner(body: ClipOwnerRequest) -> Dict[str, Any]:
+    """The storyboard and shot a clip was rendered for; ``owner`` is null for any
+    other file."""
+    return {"owner": await _service().clip_owner(body.file_path)}
+
+
 @router.get("/templates")
 async def list_shot_templates() -> List[Dict[str, Any]]:
     """Shot-list templates on disk (data/templates/*.json). Registered
@@ -526,6 +559,7 @@ async def get_storyboard(storyboard_id: int) -> Dict[str, Any]:
     runner = _storyboard_runner
     tree["video_waiting"] = runner.waiting_video_panels(storyboard_id) if runner else []
     tree["film_updating"] = bool(runner and runner.film_updating(storyboard_id))
+    tree["film_export"] = runner.film_export(storyboard_id) if runner else None
     return plan.annotate_plan(
         annotate_film(annotate_joins(shot_templates.annotate_tree(tree)))
     )
@@ -872,8 +906,34 @@ async def rewrite_forward(storyboard_id: int, body: RewriteRequest) -> Dict[str,
     runner = _require_runner()
     if (body.panel_id is None) == (body.scene_id is None):
         raise HTTPException(status_code=422, detail="Send panel_id or scene_id")
+    if (body.wish or body.replace_lines) and body.only is None:
+        raise HTTPException(status_code=422, detail="A wish is for one shot: send only")
+    if body.only is not None and (body.panel_id is None or body.scenes_after):
+        raise HTTPException(status_code=422, detail="Send the panel_id of one shot")
     if await _service().get_storyboard(storyboard_id) is None:
         raise HTTPException(status_code=404, detail=f"No storyboard {storyboard_id}")
+    if body.only is not None and body.panel_id is not None:
+        try:
+            cost = await runner.rewriter.check_shot(
+                storyboard_id, body.panel_id, body.only, body.replace_lines
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if cost and not body.confirm:
+            raise HTTPException(
+                status_code=409,
+                detail={"code": "confirm_required", "message": cost},
+            )
+        return await _start_writing(
+            storyboard_id,
+            runner.rewriter.rewrite_shot(
+                storyboard_id,
+                body.panel_id,
+                body.only,
+                wish=(body.wish or "").strip() or None,
+                replace_lines=body.replace_lines,
+            ),
+        )
     try:
         units = await runner.rewriter.plan_request(
             storyboard_id,
@@ -883,19 +943,93 @@ async def rewrite_forward(storyboard_id: int, body: RewriteRequest) -> Dict[str,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    await _service().before_edit("storyboards", storyboard_id)
-    await _notify_process()
-    task = asyncio.create_task(
+    return await _start_writing(
+        storyboard_id,
         runner.rewriter.rewrite(
             storyboard_id,
             units,
             include_rendered=body.include_rendered,
             scenes_after=body.scenes_after,
-        )
+        ),
     )
+
+
+async def _start_writing(storyboard_id: int, work: Any) -> Dict[str, str]:
+    """Run a rewrite the user asked for; its events tell how it ends."""
+    try:
+        await _service().before_edit("storyboards", storyboard_id)
+        await _notify_process()
+    except BaseException:
+        work.close()
+        raise
+    task = asyncio.create_task(work)
     _background_tasks.add(task)
     task.add_done_callback(_background_tasks.discard)
     return {"status": "started"}
+
+
+@router.get("/{storyboard_id}/follow-story")
+async def follow_story_plan(storyboard_id: int) -> Dict[str, Any]:
+    """What following the changed premise or outline would do to each scene
+    written from an older one (``StoryRewriter.follow_plan``)."""
+    runner = _require_runner()
+    if await _service().get_storyboard(storyboard_id) is None:
+        raise HTTPException(status_code=404, detail=f"No storyboard {storyboard_id}")
+    try:
+        return {"scenes": await runner.rewriter.follow_plan(storyboard_id)}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/{storyboard_id}/follow-story", status_code=202, dependencies=GPU_FREE)
+async def follow_story(storyboard_id: int, body: FollowStoryRequest) -> Dict[str, str]:
+    """Rewrite scenes, filmed shots included, for the story as it is now. Shots,
+    their order, takes and any text the user wrote stay; ``rewrite_complete`` or
+    ``rewrite_error`` ends it."""
+    runner = _require_runner()
+    if await _service().get_storyboard(storyboard_id) is None:
+        raise HTTPException(status_code=404, detail=f"No storyboard {storyboard_id}")
+    try:
+        scenes = await runner.rewriter.follow_plan(storyboard_id, body.scene_ids)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    # A scene whose shots are all the user's still follows: its brief may not.
+    units = [
+        (s["scene_id"], None)
+        for s in scenes
+        if not s["template"] and (s["shots"] or s["kept"])
+    ]
+    if not units:
+        raise HTTPException(status_code=400, detail="No scene has shots to rewrite.")
+    return await _start_writing(
+        storyboard_id,
+        runner.rewriter.rewrite(
+            storyboard_id, units, include_rendered=True, follow_story=True
+        ),
+    )
+
+
+@router.post("/{storyboard_id}/order")
+async def set_board_order(storyboard_id: int, body: OrderRequest) -> Dict[str, str]:
+    """Reorder scenes and shots, also from one scene to another. Clips, beats and
+    text stay with their shots."""
+    svc = _service()
+    if await svc.before_edit("storyboards", storyboard_id) is None:
+        raise HTTPException(status_code=404, detail=f"No storyboard {storyboard_id}")
+    try:
+        await svc.set_board_order(
+            storyboard_id, [(s.id, s.panel_ids) for s in body.scenes]
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "board_changed",
+                "message": f"Not reordered: {exc}. Reload and try again.",
+            },
+        ) from exc
+    _edited(storyboard_id)
+    return {"status": "updated"}
 
 
 @router.post("/plan-versions/{version_id}/restore")
@@ -930,10 +1064,50 @@ async def join_storyboard_scene(storyboard_id: int, scene_id: int) -> Dict[str, 
     the request: seconds, on the CPU only."""
     runner = _require_runner()
     try:
-        result: Dict[str, Any] = await runner.join_scene(storyboard_id, scene_id)
+        result: Dict[str, Any] = await runner.exporter.join_scene(
+            storyboard_id, scene_id
+        )
     except StoryboardError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return result
+
+
+@router.get("/{storyboard_id}/playback")
+async def film_playback(storyboard_id: int) -> Dict[str, Any]:
+    """The film as a list to play, cut as Export film cuts it."""
+    runner = _require_runner()
+    try:
+        result: Dict[str, Any] = await runner.exporter.playback(storyboard_id)
+    except StoryboardError as exc:
+        # Only raised for an unknown storyboard id.
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return result
+
+
+@router.post("/{storyboard_id}/export-film", status_code=202)
+async def export_film(storyboard_id: int) -> Dict[str, str]:
+    """Join the chosen takes of the whole film into one library video, on the CPU
+    only. ``film_export_complete`` or ``film_export_error`` ends it; the cancel
+    route stops it."""
+    runner = _require_runner()
+    if await _service().get_storyboard(storyboard_id) is None:
+        raise HTTPException(status_code=404, detail=f"No storyboard {storyboard_id}")
+    if runner.film_export(storyboard_id) is not None:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "film_exporting",
+                "message": "The film is already being exported.",
+            },
+        )
+    try:
+        await runner.exporter.check(storyboard_id)
+    except StoryboardError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    task = asyncio.create_task(runner.exporter.export(storyboard_id))
+    _background_tasks.add(task)
+    task.add_done_callback(_background_tasks.discard)
+    return {"status": "started"}
 
 
 @router.post("/{storyboard_id}/cancel")

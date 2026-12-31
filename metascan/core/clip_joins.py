@@ -285,18 +285,21 @@ def annotate_joins(tree: Dict[str, Any]) -> Dict[str, Any]:
 
 @dataclass(frozen=True)
 class JoinPart:
-    """One take in a joined scene, and how it meets the one before it."""
+    """One take in a joined video, and how it meets the one before it."""
 
+    panel_id: int
+    take_id: int
     file_path: str
     drop_end: int  # frames cut from the end
     continues: bool  # carries on from the part before it
 
 
-def plan_scene_join(
-    tree: Mapping[str, Any], scene_id: int
+def plan_join(
+    tree: Mapping[str, Any], scene_id: Optional[int] = None
 ) -> Tuple[List[JoinPart], List[str]]:
-    """The scene's chosen takes in order, and what the user should know about
-    them.
+    """The chosen takes of one scene, or of the whole film, in order, and what
+    the user should know about them. The joined files and the preview are both
+    made from this.
 
     Frames are cut from a take only when the chosen take after it was really
     made from it with Geiru drop, whatever the shots' settings say now. That
@@ -307,7 +310,7 @@ def plan_scene_join(
     placed = [(s["id"], p) for s in tree["scenes"] for p in s["panels"]]
     takes = [chosen_take(p) for _, p in placed]
     for i, take in enumerate(takes):
-        if placed[i][0] != scene_id:
+        if scene_id is not None and placed[i][0] != scene_id:
             continue
         if take is None:
             warnings.append(f"Shot {i + 1} has no take and was left out.")
@@ -330,7 +333,15 @@ def plan_scene_join(
             and after.get("geiru_drop")
             else 0
         )
-        # The take before a scene's first one is not in this file.
-        opens = i == 0 or placed[i - 1][0] != scene_id
-        parts.append(JoinPart(take["file_path"], drop, continues and not opens))
+        # The take before a scene's first one is not in the scene's own file.
+        opens = scene_id is not None and i > 0 and placed[i - 1][0] != scene_id
+        parts.append(
+            JoinPart(
+                placed[i][1]["id"],
+                take["id"],
+                take["file_path"],
+                drop,
+                continues and not opens,
+            )
+        )
     return parts, warnings

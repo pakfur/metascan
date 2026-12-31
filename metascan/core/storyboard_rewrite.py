@@ -15,9 +15,11 @@ the board says what is out of date and "Rewrite from here" does the same work.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
+from metascan.core import storyboard_dialogue as talk
 from metascan.core import storyboard_plan as plan
 from metascan.core import storyboard_story as story
 from metascan.core.gpu_guard import gpu_reserved
@@ -228,6 +230,200 @@ class StoryRewriter:
             return [(scene["id"], panel_id if has_shot else None)]
         raise ValueError("that step is not on this storyboard")
 
+    # ---- one shot --------------------------------------------------------------
+
+    async def _shot(
+        self, storyboard_id: int, panel_id: int
+    ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+        tree = await asyncio.to_thread(self._db.get_storyboard_tree, storyboard_id)
+        for scene in (tree or {}).get("scenes") or []:
+            for panel in scene["panels"]:
+                if panel["id"] == panel_id:
+                    return tree, panel
+        raise ValueError("that shot is not on this storyboard")
+
+    async def check_shot(
+        self, storyboard_id: int, panel_id: int, only: str, replace_lines: bool
+    ) -> Optional[str]:
+        """What writing the shot again would cost the user, for them to confirm;
+        None when nothing. ValueError when it cannot be done."""
+        tree, panel = await self._shot(storyboard_id, panel_id)
+        if not tree.get("outline"):
+            raise ValueError("rewriting needs an outline — compose one first")
+        beats = panel["beats"]
+        if only == "dialogue":
+            if not beats:
+                raise ValueError("this shot has no beats to speak on yet")
+            if not replace_lines and all(talk.kept_lines(b) for b in beats):
+                raise ValueError(
+                    "every beat of this shot has lines you wrote — replace them, "
+                    "or clear one first"
+                )
+            return None
+        if not (panel.get("action") or "").strip():
+            raise ValueError("this shot has no text to write beats from yet")
+        if any(b.get("images") for b in beats):
+            return "This shot's beats have pictures. New beats start without them."
+        if any(b.get("prompt_locked") for b in beats):
+            return "You wrote picture prompts on this shot's beats. They will be lost."
+        if panel.get("beats_source") == "user":
+            return "You edited this shot's beats. They will be written again."
+        return None
+
+    async def rewrite_shot(
+        self,
+        storyboard_id: int,
+        panel_id: int,
+        only: str,
+        *,
+        wish: Optional[str] = None,
+        replace_lines: bool = False,
+    ) -> Dict[str, Any]:
+        """Write one shot's beats and lines (``only="shot"``) or its lines
+        (``"dialogue"``) again, as the user wishes. Its text stays, and so do lines
+        the user wrote unless ``replace_lines``. Ends like ``rewrite``."""
+        from metascan.core.storyboard_runner import OneShot
+
+        runner = self._runner
+        run = runner._begin_run(storyboard_id, "rewrite")
+        run.careful = True
+        run.one_shot = OneShot(wish, replace_lines)
+        result = self._empty_result()
+        result["only"] = only
+        stages = ("beats", "dialogue") if only == "shot" else ("dialogue",)
+        async with self._reported(run, result):
+            async with runner._run_guard(run):
+                vlm, sem = await runner._start_writer(run)
+                _, panel = await self._shot(storyboard_id, panel_id)
+                scene_id = panel["scene_id"]
+                result["from"] = [{"scene_id": scene_id, "panel_id": panel_id}]
+                await asyncio.to_thread(self._db.save_plan_version, scene_id, "rewrite")
+                result["scene_ids"].append(scene_id)
+                written = False
+                try:
+                    for stage in stages:
+                        made, warnings, _ = await runner._run_stage(
+                            stage,
+                            vlm,
+                            sem,
+                            storyboard_id,
+                            None,
+                            [panel_id],
+                            False,
+                            run,
+                        )
+                        result["warnings"] += warnings
+                        written = written or (stage == "beats" and made > 0)
+                except BaseException:
+                    if written:  # new beats, and no lines for them
+                        await asyncio.to_thread(
+                            self._db.set_fingerprints,
+                            {panel_id: {"beats_input_hash": plan.OUTDATED}},
+                        )
+                    raise
+                if written:
+                    result["beats"] = 1
+                    if wish:
+                        # A render would write them again from the take before
+                        # them, without the wish.
+                        await asyncio.to_thread(
+                            self._db.set_fingerprints,
+                            {panel_id: {"beats_take": plan.KEEP_BEATS}},
+                        )
+        await self.refresh_prompts(storyboard_id, allow_model=True)
+        return result
+
+    # ---- a changed story ---------------------------------------------------------
+
+    async def follow_plan(
+        self, storyboard_id: int, scene_ids: Optional[Sequence[int]] = None
+    ) -> List[Dict[str, Any]]:
+        """What following the story as it is now would do to each scene that does
+        not, or to ``scene_ids``: how many shots may be written again, how many of
+        those are filmed, and which are kept and why. A template owns its scene's
+        shots, so those are never rewritten."""
+        tree = await asyncio.to_thread(self._db.get_storyboard_tree, storyboard_id)
+        if tree is None:
+            raise ValueError(f"no storyboard with id {storyboard_id}")
+        if not tree.get("outline"):
+            raise ValueError("rewriting needs an outline — compose one first")
+        unknown = set(scene_ids or ()) - {s["id"] for s in tree["scenes"]}
+        if unknown:
+            raise ValueError("a scene is not on this storyboard")
+        rendering = await self._rendering(
+            storyboard_id, [p["id"] for s in tree["scenes"] for p in s["panels"]]
+        )
+        out: List[Dict[str, Any]] = []
+        for scene in tree["scenes"]:
+            if (
+                scene["id"] not in scene_ids
+                if scene_ids is not None
+                else not scene.get("story_from")
+            ):
+                continue
+            template = bool(scene.get("template_id"))
+            kept: List[Dict[str, Any]] = []
+            shots = filmed = 0
+            for panel in scene["panels"]:
+                reason = (
+                    "template" if template else plan.shot_kept(panel, rendering, True)
+                )
+                if reason is not None:
+                    kept.append({"panel_id": panel["id"], "reason": reason})
+                    continue
+                shots += 1
+                filmed += bool(panel.get("videos"))
+            out.append(
+                {
+                    "scene_id": scene["id"],
+                    "name": scene["name"],
+                    "template": template,
+                    "shots": shots,
+                    "filmed": filmed,
+                    "kept": kept,
+                }
+            )
+        return out
+
+    # ---- the run ------------------------------------------------------------------
+
+    @staticmethod
+    def _empty_result() -> Dict[str, Any]:
+        return {
+            "shots": 0,
+            "beats": 0,
+            "kept": [],
+            "scene_ids": [],
+            "ends_differently": None,
+            "warnings": [],
+            "from": [],
+            "scenes_after": False,
+            "only": None,
+            "follow_story": False,
+        }
+
+    @contextlib.asynccontextmanager
+    async def _reported(self, run: Any, result: Dict[str, Any]) -> Any:
+        """A tracked run that ends with exactly one of ``rewrite_complete`` and
+        ``rewrite_error``."""
+        runner = self._runner
+        sid = run.storyboard_id
+        try:
+            try:
+                yield
+            except Exception as exc:
+                runner._emit(
+                    "storyboard",
+                    "rewrite_error",
+                    {"storyboard_id": sid, "error": str(exc)},
+                )
+                raise
+            runner._emit(
+                "storyboard", "rewrite_complete", {"storyboard_id": sid, **result}
+            )
+        finally:
+            runner._end_run(run)
+
     async def rewrite(
         self,
         storyboard_id: int,
@@ -236,69 +432,54 @@ class StoryRewriter:
         include_rendered: bool = False,
         scenes_after: bool = False,
         unwritten: Sequence[int] = (),
+        follow_story: bool = False,
     ) -> Dict[str, Any]:
         """Plan the units again, then beats, lines and prompts of what changed.
         ``scenes_after``: the units are whole scenes that follow a changed one.
+        ``follow_story``: they are whole scenes, in board order, to bring in line
+        with the premise and outline as they are now.
         ``unwritten``: new shots, which get their first beats and lines."""
         runner = self._runner
         run = runner._begin_run(storyboard_id, "rewrite")
         run.careful = True
-        result: Dict[str, Any] = {
-            "shots": 0,
-            "beats": 0,
-            "kept": [],
-            "scene_ids": [],
-            "ends_differently": None,
-            "warnings": [],
-            "from": [{"scene_id": s, "panel_id": p} for s, p in units],
-            "scenes_after": scenes_after,
-        }
-        try:
-            try:
-                async with runner._run_guard(run):
-                    vlm, sem = await runner._start_writer(run)
-                    rebeat: List[int] = []
-                    for n, (scene_id, after_shot) in enumerate(units):
-                        runner._story_progress(run, "replan", n, len(units))
-                        rebeat += await self._replan(
-                            run,
+        result = self._empty_result()
+        result["from"] = [{"scene_id": s, "panel_id": p} for s, p in units]
+        result["scenes_after"] = scenes_after
+        result["follow_story"] = follow_story
+        async with self._reported(run, result):
+            async with runner._run_guard(run):
+                vlm, sem = await runner._start_writer(run)
+                rebeat: List[int] = []
+                changed: Set[int] = set()  # scenes with new text
+                for n, (scene_id, after_shot) in enumerate(units):
+                    runner._story_progress(run, "replan", n, len(units))
+                    rebeat += await self._replan(
+                        run,
+                        vlm,
+                        storyboard_id,
+                        scene_id,
+                        after_shot,
+                        include_rendered,
+                        scenes_after,
+                        result,
+                        follow_story,
+                        changed,
+                    )
+                rebeat += await self._still_unwritten(storyboard_id, unwritten)
+                if rebeat:
+                    for stage in ("beats", "dialogue"):
+                        _, warnings, _ = await runner._run_stage(
+                            stage,
                             vlm,
+                            sem,
                             storyboard_id,
-                            scene_id,
-                            after_shot,
-                            include_rendered,
-                            scenes_after,
-                            result,
+                            None,
+                            rebeat,
+                            False,
+                            run,
                         )
-                    rebeat += await self._still_unwritten(storyboard_id, unwritten)
-                    if rebeat:
-                        for stage in ("beats", "dialogue"):
-                            _, warnings, _ = await runner._run_stage(
-                                stage,
-                                vlm,
-                                sem,
-                                storyboard_id,
-                                None,
-                                rebeat,
-                                False,
-                                run,
-                            )
-                            result["warnings"] += warnings
-                        result["beats"] = len(rebeat)
-            except Exception as exc:
-                runner._emit(
-                    "storyboard",
-                    "rewrite_error",
-                    {"storyboard_id": storyboard_id, "error": str(exc)},
-                )
-                raise
-            runner._emit(
-                "storyboard",
-                "rewrite_complete",
-                {"storyboard_id": storyboard_id, **result},
-            )
-        finally:
-            runner._end_run(run)
+                        result["warnings"] += warnings
+                    result["beats"] = len(rebeat)
         await self.refresh_prompts(storyboard_id, allow_model=True)
         return result
 
@@ -325,9 +506,12 @@ class StoryRewriter:
         include_rendered: bool,
         after_rewrite: bool,
         result: Dict[str, Any],
+        follow_story: bool = False,
+        changed_scenes: Optional[Set[int]] = None,
     ) -> List[int]:
         """Rewrite one scene's open shots, all of them or those after
-        ``after_shot``; returns the shots that need new beats."""
+        ``after_shot``; returns the shots that need new beats.
+        ``changed_scenes`` collects the scenes that got new text."""
         runner = self._runner
         tree = await asyncio.to_thread(self._db.get_storyboard_tree, storyboard_id)
         at, scene = next(
@@ -340,6 +524,9 @@ class StoryRewriter:
         )
         if tree is None or scene is None:
             return []
+        if follow_story:
+            before = tree["scenes"][at - 1]["id"] if at else None
+            after_rewrite = before in (changed_scenes or set())
         panels = scene["panels"]
         start = 0
         if after_shot is not None:
@@ -355,7 +542,7 @@ class StoryRewriter:
                 numbers.append(i)
             else:
                 result["kept"].append({"panel_id": panel["id"], "reason": reason})
-        with_brief = after_rewrite and not scene.get("plan_locked")
+        with_brief = (after_rewrite or follow_story) and not scene.get("plan_locked")
 
         brief: Optional[str] = None
         changes: Dict[int, Dict[str, Any]] = {}
@@ -373,6 +560,7 @@ class StoryRewriter:
                     numbers,
                     with_brief=with_brief,
                     after_rewrite=after_rewrite,
+                    follow_story=follow_story,
                 ),
                 grammar=plan.replan_grammar(numbers, with_brief),
                 temperature=0.5,
@@ -389,6 +577,10 @@ class StoryRewriter:
         scene_edited = scene.get("rewrite_from") is not None and start == 0
         owed_before = any(p.get("beats_input_hash") == plan.OUTDATED for p in panels)
         if not (changes or brief or edited or scene_edited or owed_before):
+            if follow_story:
+                await asyncio.to_thread(
+                    self._db.set_story_followed, scene_id, plan.story_of(tree)
+                )
             return []
         await asyncio.to_thread(self._db.save_plan_version, scene_id, "rewrite")
         written = set(
@@ -404,6 +596,12 @@ class StoryRewriter:
                 scene_followed=plan.scene_plan_of(scene) if scene_edited else None,
             )
         )
+        if follow_story:
+            await asyncio.to_thread(
+                self._db.set_story_followed, scene_id, plan.story_of(tree)
+            )
+        if changed_scenes is not None and (written or brief):
+            changed_scenes.add(scene_id)
         result["shots"] += len(written)
         result["scene_ids"].append(scene_id)
 
@@ -454,9 +652,11 @@ class StoryRewriter:
 
         # Only the last shot decides what the next scene starts from.
         last = now_scene["panels"][-1]
-        before = plan.parse_plan(panels[-1].get("rewrite_from"))
-        if any(s["panels"] for s in tree["scenes"][at + 1 :]) and not after_rewrite:
-            old = before if before else plan.plan_of(panels[-1])
+        was = plan.parse_plan(panels[-1].get("rewrite_from"))
+        if any(s["panels"] for s in tree["scenes"][at + 1 :]) and not (
+            after_rewrite or follow_story
+        ):
+            old = was if was else plan.plan_of(panels[-1])
             if any((old.get(k) or None) != (last.get(k) or None) for k in _ENDING):
                 result["ends_differently"] = scene_id
         return rebeat

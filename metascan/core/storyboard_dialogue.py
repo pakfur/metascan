@@ -110,6 +110,20 @@ def mark_sources(
     return out
 
 
+def drop_lines(
+    lines: Sequence[Mapping[str, Any]], old: Sequence[Mapping[str, Any]]
+) -> List[Dict[str, Any]]:
+    """``lines`` without the ones of ``old``: what was added since stays."""
+    left = [dict(ln) for ln in old]
+    out: List[Dict[str, Any]] = []
+    for line in lines:
+        if dict(line) in left:
+            left.remove(dict(line))
+        else:
+            out.append(dict(line))
+    return out
+
+
 # -- The scene as the model sees it ----------------------------------------------
 
 
@@ -194,7 +208,11 @@ def build_dialogue_user_prompt(
     talk: SceneTalk,
     characters: Sequence[Mapping[str, Any]],
     earlier: Sequence[str],
+    wish: Optional[str] = None,
+    current: Sequence[str] = (),
 ) -> str:
+    """``wish``: what the author asks for in the open shots; ``current``: the
+    lines those shots have now."""
     name_by_id = {int(s["id"]): str(s["name"]) for s in characters}
     label_of = {pos: label for label, pos in talk.labels.items()}
     cast = "\n".join(
@@ -226,9 +244,19 @@ def build_dialogue_user_prompt(
         if panel.get("end_state"):
             shots.append(f"  Ends with: {panel['end_state']}")
     heard = "\n".join(f"- {x}" for x in earlier[-_MAX_EARLIER_LINES:])
+    asked = ""
+    if wish:
+        now = "\n".join(f"- {x}" for x in current) or "(none)"
+        asked = (
+            f"WHAT THE AUTHOR ASKS FOR\n{wish}\n\n"
+            "THE LINES AS THEY ARE NOW (write them again so that they do what the "
+            f"author asks; keep what already does)\n{now}\n\n"
+        )
     return (
         "When two sections disagree, the earlier one in this list wins: lines "
-        "marked Already spoken, SHOTS AND BEATS, SCENE, CHARACTERS, STORY.\n\n"
+        f"marked Already spoken, {'WHAT THE AUTHOR ASKS FOR, ' if wish else ''}"
+        "SHOTS AND BEATS, SCENE, CHARACTERS, STORY.\n\n"
+        f"{asked}"
         f"STORY\nPremise: {premise_text(premise) or 'not given'}\n"
         f"Logline: {outline.get('logline') or ''}\n"
         f"Tone: {outline.get('tone') or 'unspecified'}\n\n"
@@ -446,3 +474,32 @@ def fit_shot(
                 "clip can give"
             )
     return Fit(dialog, durations, problems)
+
+
+def carry_lines(
+    old: Sequence[Mapping[str, Any]],
+    shot: ShotRoom,
+    names: Optional[Mapping[int, str]] = None,
+) -> Optional[Fit]:
+    """The lines of ``old`` beats that are not the model's, placed on the new
+    beats of ``shot`` (which have none): at about the same moment, on a beat that
+    shows the speaker where there is one, in the same order. None without any."""
+
+    def _middles(beats: Sequence[Mapping[str, Any]]) -> List[float]:
+        lengths = [float(b.get("duration_s") or 0) for b in beats]
+        total = sum(lengths) or 1.0
+        return [(sum(lengths[:i]) + n / 2) / total for i, n in enumerate(lengths)]
+
+    if not shot.beats:
+        return None
+    places = _middles(shot.beats)
+    wanted: Dict[int, List[Dict[str, Any]]] = {}
+    at = 0
+    for middle, beat in zip(_middles(old), old):
+        for line in kept_lines(beat):
+            who = line.get("subject_id")
+            after = range(at, len(places))
+            seen = [i for i in after if who in (shot.beats[i].get("subject_ids") or [])]
+            at = min(seen or after, key=lambda i: abs(places[i] - middle))
+            wanted.setdefault(at, []).append(dict(line))
+    return fit_shot(shot, wanted, names) if wanted else None

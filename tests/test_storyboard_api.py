@@ -99,8 +99,15 @@ class StubRunner:
     def film_updating(self, storyboard_id):
         return False
 
+    def film_export(self, storyboard_id):
+        return None
+
     def waiting_video_panels(self, storyboard_id):
         return []
+
+    @property
+    def exporter(self):
+        return self
 
     async def join_scene(self, storyboard_id, scene_id):
         self.calls.append(("join_scene", storyboard_id, scene_id))

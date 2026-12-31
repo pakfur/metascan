@@ -328,7 +328,7 @@ async def test_join_scene_files_the_video(rig, db, tmp_path, monkeypatch):  # no
     sb = _storyboard(db, None)
     scene_id, (a, b) = _scene(db, sb, ["cut", "continue"])
     with pytest.raises(StoryboardError, match="no shot"):
-        await rig.runner.join_scene(sb, scene_id)
+        await rig.runner.exporter.join_scene(sb, scene_id)
     ids = []
     for pid, name in ((a, "a.mp4"), (b, "b.mp4")):
         path = tmp_path / name
@@ -342,7 +342,7 @@ async def test_join_scene_files_the_video(rig, db, tmp_path, monkeypatch):  # no
         )
     got = []
 
-    def fake_join(clips, out_path):
+    def fake_join(clips, out_path, *_):
         got.extend(clips)
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_bytes(b"joined")
@@ -352,9 +352,9 @@ async def test_join_scene_files_the_video(rig, db, tmp_path, monkeypatch):  # no
         def ingest_file(self, path):
             db.save_media(_media(str(path)))
 
-    monkeypatch.setattr("metascan.core.storyboard_runner.join_clips", fake_join)
+    monkeypatch.setattr("metascan.core.storyboard_export.join_clips", fake_join)
     rig.comfy.scanner = Scanner()
-    result = await rig.runner.join_scene(sb, scene_id)
+    result = await rig.runner.exporter.join_scene(sb, scene_id)
     assert [(c.path.name, c.drop_end, c.continues) for c in got] == [
         ("a.mp4", 17, False),
         ("b.mp4", 0, True),

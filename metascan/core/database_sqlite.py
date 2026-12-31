@@ -2411,6 +2411,7 @@ class DatabaseManager:
                 ("storyboards", "auto_rewrite", "INTEGER NOT NULL DEFAULT 1"),
                 ("scenes", "plan_locked", "INTEGER NOT NULL DEFAULT 0"),
                 ("scenes", "rewrite_from", "TEXT"),
+                ("scenes", "story_from", "TEXT"),
                 ("panels", "plan_source", "TEXT"),
                 ("panels", "plan_locked", "INTEGER NOT NULL DEFAULT 0"),
                 ("panels", "rewrite_from", "TEXT"),
@@ -2660,6 +2661,10 @@ class DatabaseManager:
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_panel_videos_panel "
                 "ON panel_videos(panel_id)"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_panel_videos_file "
+                "ON panel_videos(file_path)"
             )
 
             # Data move: rendered clips used to ingest as beat_images rows
@@ -4476,13 +4481,132 @@ class DatabaseManager:
             return
         assignments = ", ".join(f"{k} = ?" for k in fields)
         values = list(fields.values()) + [storyboard_id]
+        tells_story = bool({"source_text", "outline"} & set(fields))
         with self.lock, self._get_connection() as conn:
+            before = self._story_row(conn, storyboard_id) if tells_story else None
             conn.execute(
                 f"UPDATE storyboards SET {assignments}, "
                 "updated_at = datetime('now') WHERE id = ?",
                 values,
             )
+            if before is not None:
+                self._mark_story_edit(conn, storyboard_id, before)
             conn.commit()
+
+    @staticmethod
+    def _story_row(
+        conn: sqlite3.Connection, storyboard_id: int
+    ) -> Optional[Dict[str, Any]]:
+        row = conn.execute(
+            "SELECT source_text, outline FROM storyboards WHERE id = ?",
+            (storyboard_id,),
+        ).fetchone()
+        return dict(row) if row else None
+
+    def _mark_story_edit(
+        self, conn: sqlite3.Connection, storyboard_id: int, before: Mapping[str, Any]
+    ) -> None:
+        """The premise or the outline changed: each scene with shots keeps the
+        story it was written from (``scenes.story_from``) until it follows the new
+        one, or the edit is taken back."""
+        import json as _json
+
+        from metascan.core.storyboard_plan import parse_plan, story_of
+
+        if not before.get("outline"):
+            return  # the scenes were not written from it
+        now = story_of(self._story_row(conn, storyboard_id) or {})
+        for row in conn.execute(
+            "SELECT id, story_from FROM scenes WHERE storyboard_id = ? AND id IN "
+            "(SELECT scene_id FROM panels)",
+            (storyboard_id,),
+        ).fetchall():
+            base = parse_plan(row["story_from"]) or story_of(before)
+            conn.execute(
+                "UPDATE scenes SET story_from = ? WHERE id = ?",
+                (None if base == now else _json.dumps(base), row["id"]),
+            )
+
+    def set_story_followed(self, scene_id: int, story: Mapping[str, Any]) -> None:
+        """The scene was brought in line with ``story``. An edit made meanwhile
+        stays marked, counted from it."""
+        import json as _json
+
+        from metascan.core.shot_templates import outline_hash
+        from metascan.core.storyboard_plan import story_of
+
+        with self.lock, self._get_connection() as conn:
+            row = conn.execute(
+                "SELECT storyboard_id, composed_from FROM scenes WHERE id = ?",
+                (scene_id,),
+            ).fetchone()
+            if row is None:
+                return
+            now = self._story_row(conn, int(row["storyboard_id"])) or {}
+            if story_of(now) != dict(story):
+                conn.execute(
+                    "UPDATE scenes SET story_from = ? WHERE id = ?",
+                    (_json.dumps(dict(story)), scene_id),
+                )
+            else:
+                stamp = _json.loads(row["composed_from"] or "null")
+                if isinstance(stamp, dict):
+                    stamp["outline_hash"] = outline_hash(now.get("outline"))
+                conn.execute(
+                    "UPDATE scenes SET story_from = NULL, composed_from = ? "
+                    "WHERE id = ?",
+                    (_json.dumps(stamp) if stamp else None, scene_id),
+                )
+            conn.commit()
+
+    def set_board_order(
+        self, storyboard_id: int, order: Sequence[Tuple[int, Sequence[int]]]
+    ) -> None:
+        """Put the scenes, and the shots in them, in this order. A shot moved to
+        another scene keeps everything it has. ValueError unless ``order`` holds
+        exactly the board's scenes and shots."""
+        with self.lock, self._get_connection() as conn:
+            scenes = [
+                int(r["id"])
+                for r in conn.execute(
+                    "SELECT id FROM scenes WHERE storyboard_id = ?", (storyboard_id,)
+                ).fetchall()
+            ]
+            panels = [
+                int(r["id"])
+                for r in conn.execute(
+                    "SELECT p.id FROM panels p JOIN scenes s ON s.id = p.scene_id "
+                    "WHERE s.storyboard_id = ?",
+                    (storyboard_id,),
+                ).fetchall()
+            ]
+            if sorted(sid for sid, _ in order) != sorted(scenes) or sorted(
+                pid for _, ids in order for pid in ids
+            ) != sorted(panels):
+                raise ValueError("the scenes or shots of this storyboard have changed")
+            for at, (scene_id, panel_ids) in enumerate(order):
+                conn.execute(
+                    "UPDATE scenes SET sort_order = ? WHERE id = ?", (at, scene_id)
+                )
+                conn.executemany(
+                    "UPDATE panels SET scene_id = ?, sort_order = ? WHERE id = ?",
+                    [(scene_id, i, pid) for i, pid in enumerate(panel_ids)],
+                )
+            conn.commit()
+
+    def find_clip_owner(self, file_path: str) -> Optional[Dict[str, Any]]:
+        """The storyboard and shot a rendered clip belongs to."""
+        with self.lock, self._get_connection() as conn:
+            row = conn.execute(
+                "SELECT s.storyboard_id, b.name, p.scene_id, v.panel_id, "
+                "v.id AS video_id FROM panel_videos v "
+                "JOIN panels p ON p.id = v.panel_id "
+                "JOIN scenes s ON s.id = p.scene_id "
+                "JOIN storyboards b ON b.id = s.storyboard_id "
+                "WHERE v.file_path = ? ORDER BY v.id DESC LIMIT 1",
+                (to_posix_path(file_path),),
+            ).fetchone()
+            return dict(row) if row else None
 
     def delete_storyboard(
         self,
@@ -4929,14 +5053,17 @@ class DatabaseManager:
             }
             conn.execute(
                 "UPDATE scenes SET brief = ?, notes = ?, arc_beats = ?, "
-                "charge_out = ?, template_id = NULL, composed_from = ? "
-                "WHERE id = ?",
+                "charge_out = ?, template_id = NULL, composed_from = ?, "
+                "story_from = ? WHERE id = ?",
                 (
                     _join("brief"),
                     _join("notes"),
                     _json.dumps(arc),
                     last.get("charge_out"),
                     _json.dumps(stamp),
+                    next(
+                        (r["story_from"] for r in ordered if r.get("story_from")), None
+                    ),
                     survivor,
                 ),
             )
@@ -6209,7 +6336,12 @@ class DatabaseManager:
         "video_input_hash",
         "video_sound_hash",
     )
-    _VERSION_SCENE: ClassVar[Tuple[str, ...]] = ("brief", "plan_locked", "rewrite_from")
+    _VERSION_SCENE: ClassVar[Tuple[str, ...]] = (
+        "brief",
+        "plan_locked",
+        "rewrite_from",
+        "story_from",
+    )
 
     def _save_plan_version(
         self, conn: sqlite3.Connection, scene_id: int, reason: str
@@ -6278,7 +6410,7 @@ class DatabaseManager:
                 "UPDATE scenes SET "
                 + ", ".join(f"{k} = ?" for k in self._VERSION_SCENE)
                 + " WHERE id = ?",
-                [*(data["scene"][k] for k in self._VERSION_SCENE), scene_id],
+                [*(data["scene"].get(k) for k in self._VERSION_SCENE), scene_id],
             )
             live = set(self._panel_ids_for_scene(conn, scene_id))
             restored: List[int] = []
@@ -6563,7 +6695,9 @@ class DatabaseManager:
             conn.execute("DELETE FROM panels WHERE scene_id = ?", (scene_id,))
             # The new shots are written from the scene as it is now.
             conn.execute(
-                "UPDATE scenes SET rewrite_from = NULL WHERE id = ?", (scene_id,)
+                "UPDATE scenes SET rewrite_from = NULL, story_from = NULL "
+                "WHERE id = ?",
+                (scene_id,),
             )
             deleted_files = (
                 self._purge_media_rows(conn, purge_paths, thumbs)

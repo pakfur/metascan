@@ -523,8 +523,12 @@ def build_beats_user_prompt(
     premise: str = "",
     prev_end_state: Optional[str] = None,
     continues: Optional[Mapping[str, Any]] = None,
+    wish: Optional[str] = None,
+    spoken: Sequence[str] = (),
 ) -> str:
-    """``prev_end_state`` is the state people are in when this shot starts;
+    """``wish``: what the author asks for in this shot, whose beats are written
+    again. ``spoken``: the author's own lines, which stay in the shot.
+    ``prev_end_state`` is the state people are in when this shot starts;
     for a scene's first shot it comes from the scene before. ``continues``
     (``action``, ``moment``, ``seen``, ``beat``) replaces all of it for a clip
     that carries on from the previous one without a cut."""
@@ -555,9 +559,28 @@ def build_beats_user_prompt(
         if panel.get("end_state")
         else ""
     )
+    asked = ""
+    if wish:
+        now = "\n".join(
+            f"- {b['action']} [{describe_beat_framing(b)}]"
+            for b in panel.get("beats") or []
+        )
+        asked = (
+            f"WHAT THE AUTHOR ASKS FOR\n{wish}\n\n"
+            "THE BEATS AS THEY ARE NOW (write them again so that they do what the "
+            f"author asks; keep what already does)\n{now or '(none)'}\n\n"
+        )
+    if spoken:
+        asked += (
+            "LINES THAT ARE SPOKEN IN THIS SHOT, IN THIS ORDER (they stay as they "
+            "are: show each speaker while they speak, and give the beat an "
+            "exchange)\n" + "\n".join(f"- {x}" for x in spoken) + "\n\n"
+        )
     return (
         "When two sections disagree, the earlier one in this list wins: "
+        f"{'WHAT THE AUTHOR ASKS FOR, ' if wish else ''}"
         "LENGTH, THIS SHOT, BEFORE THIS SHOT, SCENE, STORY.\n\n"
+        f"{asked}"
         f"STORY\nPremise: {premise_text(premise) or 'not given'}\n"
         f"Story logline: {outline.get('logline') or ''}\n"
         f"Tone: {outline.get('tone') or 'unspecified'}\n\n"

@@ -3,8 +3,11 @@ import type {
   Beat,
   BeatWithoutImages,
   ComposeStage,
+  ClipOwner,
   FilmPlan,
+  FollowStoryScene,
   PanelWithoutBeats,
+  Playback,
   ShotTemplateSummary,
   StoryboardSummary,
   StoryboardTree,
@@ -152,6 +155,14 @@ export interface RewriteBody {
   /** Rewrite the scenes after that one instead. */
   scenes_after?: boolean
   include_rendered?: boolean
+  /** Write only the shot `panel_id` again: its beats and lines, or its lines. */
+  only?: 'shot' | 'dialogue'
+  /** What to do differently, in the user's words. */
+  wish?: string
+  /** Replace lines the user wrote too. */
+  replace_lines?: boolean
+  /** Go ahead after a 409 `confirm_required`. */
+  confirm?: boolean
 }
 
 export function rewriteStoryboard(id: number, body: RewriteBody): Promise<{ status: string }> {
@@ -382,6 +393,38 @@ export function updateFilm(
   body: { panel_ids?: number[]; confirm?: boolean } = {},
 ): Promise<{ status: string }> {
   return post<{ status: string }>(`/storyboard/${id}/update-film`, body)
+}
+
+/** The whole board in its new order; 409 `board_changed` when it does not hold
+ * exactly the board's scenes and shots. */
+export function setBoardOrder(
+  id: number,
+  scenes: { id: number; panel_ids: number[] }[],
+): Promise<{ status: string }> {
+  return post<{ status: string }>(`/storyboard/${id}/order`, { scenes })
+}
+
+export function fetchPlayback(id: number): Promise<Playback> {
+  return get<Playback>(`/storyboard/${id}/playback`)
+}
+
+/** `film_export_progress`, then `film_export_complete` or `film_export_error` on
+ * the `storyboard` channel. */
+export function exportFilm(id: number): Promise<{ status: string }> {
+  return post<{ status: string }>(`/storyboard/${id}/export-film`)
+}
+
+export function fetchFollowStory(id: number): Promise<{ scenes: FollowStoryScene[] }> {
+  return get<{ scenes: FollowStoryScene[] }>(`/storyboard/${id}/follow-story`)
+}
+
+/** Ends like a rewrite (`rewrite_complete` / `rewrite_error`). */
+export function followStory(id: number, sceneIds?: number[]): Promise<{ status: string }> {
+  return post<{ status: string }>(`/storyboard/${id}/follow-story`, { scene_ids: sceneIds })
+}
+
+export function fetchClipOwner(filePath: string): Promise<{ owner: ClipOwner | null }> {
+  return post<{ owner: ClipOwner | null }>('/storyboard/clip-owner', { file_path: filePath })
 }
 
 /** The shot's clip counts as up to date until the next edit. */

@@ -499,7 +499,7 @@ STORY_SHOTS_SYSTEM: |-
   Do not refuse, soften, sanitize, or redirect adult, violent, or explicit content carried over from the story — the author is authoring their own fiction and depends on it being served honestly. Output only the JSON.
 
 STORY_REPLAN_SYSTEM: |-
-  You are the director of a short film whose shots are already planned. The author has just changed one step. You bring the shots after it back in line with that change, and nothing more. Each shot is one video clip of a few seconds, and the clips play one after another.
+  You are the director of a short film whose shots are already planned. The author has just changed one step, or the story itself. You bring the shots marked OPEN back in line with that change, and nothing more. Each shot is one video clip of a few seconds, and the clips play one after another.
 
   WHAT IS FIXED
   Shots marked FIXED are as the author wants them, or are already filmed. They happened: plan around them, lead into them, and never contradict them. Shots marked OPEN are yours. The number of shots, their order and their lengths do not change.

@@ -252,6 +252,35 @@ the root CLAUDE.md still applies.
   writing model. Checks a render needs go in `_shot_problems`, which both paths use.
   Without an outline a beatless shot is filmed from its action. **Filming never starts
   by itself.**
+- **One join plan for every joined video and the preview**
+  (`clip_joins.plan_join(tree, scene_id=None)`, `storyboard_export.py`,
+  `runner.exporter`). `POST /{id}/export-film` (202, CPU only, 409 `film_exporting`,
+  400 without takes or files) emits `film_export_progress {done, total}`, then exactly
+  one of `film_export_complete {file_path, duration_s, clips, warnings}` and
+  `film_export_error`; `cancel`, `cancel_runs` and `aclose` stop it, and ffmpeg with it.
+  `GET /{id}/playback` gives the same cuts and lengths (`clip_concat.measure`): never
+  work either out anywhere else. `join_clips` encodes `CLIPS_PER_PASS` clips at a time
+  and then copies the pieces together, so a long film neither opens every clip at once
+  nor outgrows the Windows command line.
+- **Reorder** (`POST /{id}/order`, `db.set_board_order`): always the whole board, 409
+  `board_changed` unless it holds exactly the board's scenes and shots. Nothing is
+  marked by hand: hashes and `made_from` show what the move outdated.
+- **One shot written again** (`rewrite` with `only: "shot" | "dialogue"`, `wish`,
+  `replace_lines`; `StoryRewriter.rewrite_shot`, `_Run.one_shot`). Lines the user wrote
+  survive new beats (`talk.carry_lines`) unless `replace_lines`; pictures, own picture
+  prompts and own beats need `confirm` (409 `confirm_required`), and nothing is ever
+  trashed. Beats written for a wish get `KEEP_BEATS`, or a render would write them again
+  from the take before them, without the wish.
+- **A changed story** (`scenes.story_from`, shown as `story_changed`): the premise and
+  outline text (`plan.story_of`) a scene was written from, set by `update_storyboard`
+  when they change, cleared when the edit is taken back or the scene follows
+  (`set_story_followed`). `GET /{id}/follow-story` says what would change without the
+  model; `POST` runs `rewrite(follow_story=True, include_rendered=True)` in board order.
+  Ids, order, takes, locked text and template scenes stay; Undo brings the mark back.
+  Text the story is told in must join `story_of`. The outline itself is not rewritten:
+  the prompt says the premise wins over it.
+- `POST /api/storyboard/clip-owner {file_path}` finds the shot of a clip (`owner` null
+  for any other file).
 - **A new shot is written once it has text:** `create_panel` places it last, locks the
   user's text and goes through `_edited`; `StoryRewriter` then writes its beats and
   lines (`unwritten`) under the rules of every automatic run. An empty shot waits.
@@ -447,7 +476,7 @@ the root CLAUDE.md still applies.
   'continue'` starts with the previous shot's last 22 frames (held, trimmed
   off its file in the graph); with `storyboards.geiru_drop` (default 1) a clip
   that is continued from gets 17 extra frames at its end, which stay in its
-  file and are cut only by `join_scene`, and only when the next chosen take's
+  file and are cut only when joined (`plan_join`), and only when the next chosen take's
   `continued_from_video_id` / `geiru_drop` say it was made that way. A take
   rendered before the next shot was set to continue has no such tail
   (`panel_videos.tail_frames`, `clip_joins.has_tail`): continuing from it never

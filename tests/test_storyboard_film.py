@@ -455,6 +455,7 @@ def client(monkeypatch, tmp_path):
         c.db = database
         runner = storyboard_api.get_storyboard_runner()
         runner.db = runner.updater._db = runner.rewriter._db = database
+        runner.exporter._db = database
         yield c
     storyboard_api.set_storyboard_runner(None)
 

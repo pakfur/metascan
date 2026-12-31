@@ -102,7 +102,7 @@ def _tree(*scenes, **kw):
 
 def test_scene_join_drops_frames_only_before_a_take_made_from_that_one():
     made = _take(2, continued_from_video_id=1, geiru_drop=1)
-    parts, warnings = joins.plan_scene_join(
+    parts, warnings = joins.plan_join(
         _tree([_panel(1, videos=[_take(1)]), _panel(2, videos=[made])]), 1
     )
     assert [(p.drop_end, p.continues) for p in parts] == [(17, False), (0, True)]
@@ -110,11 +110,11 @@ def test_scene_join_drops_frames_only_before_a_take_made_from_that_one():
 
     # The user picked another take of shot 1 since.
     other = _panel(1, videos=[_take(1), _take(5)])
-    parts, warnings = joins.plan_scene_join(_tree([other, _panel(2, videos=[made])]), 1)
+    parts, warnings = joins.plan_join(_tree([other, _panel(2, videos=[made])]), 1)
     assert [(p.drop_end, p.continues) for p in parts] == [(0, False), (0, False)]
     assert "another take" in warnings[0]
 
-    parts, warnings = joins.plan_scene_join(
+    parts, warnings = joins.plan_join(
         _tree([_panel(1), _panel(2, videos=[_take(4)])]), 1
     )
     assert len(parts) == 1 and "no take" in warnings[0]
@@ -125,15 +125,15 @@ def test_joined_scenes_follow_one_another():
     made = _take(2, continued_from_video_id=1, geiru_drop=1)
     first = _panel(1, videos=[_take(1)])
     tree = _tree([first], [_panel(2, videos=[made])])
-    parts, warnings = joins.plan_scene_join(tree, 1)
+    parts, warnings = joins.plan_join(tree, 1)
     assert [(p.drop_end, p.continues) for p in parts] == [(17, False)]
-    parts, more = joins.plan_scene_join(tree, 2)
+    parts, more = joins.plan_join(tree, 2)
     # Nothing is before it in its own file.
     assert [(p.drop_end, p.continues) for p in parts] == [(0, False)]
     assert warnings == more == []
 
     first["videos"].append(_take(5))
-    _, warnings = joins.plan_scene_join(tree, 2)
+    _, warnings = joins.plan_join(tree, 2)
     assert "Shot 2 was made from another take of shot 1" in warnings[0]
 
 

@@ -199,6 +199,23 @@ class StoryboardService:
 
         return await asyncio.to_thread(_run)
 
+    async def set_board_order(
+        self, storyboard_id: int, order: List[Tuple[int, List[int]]]
+    ) -> None:
+        await asyncio.to_thread(self.db.set_board_order, storyboard_id, order)
+
+    async def clip_owner(self, file_path: str) -> Optional[Dict[str, Any]]:
+        """The storyboard and shot of a clip, with the shot's number as shown."""
+
+        def _run() -> Optional[Dict[str, Any]]:
+            owner: Optional[Dict[str, Any]] = self.db.find_clip_owner(file_path)
+            tree = owner and self.db.get_storyboard_tree(owner["storyboard_id"])
+            if not owner or not tree:
+                return None
+            return {**owner, "number": joins.shot_numbers(tree).get(owner["panel_id"])}
+
+        return await asyncio.to_thread(_run)
+
     async def restore_plan_version(self, version_id: int) -> Dict[str, Any]:
         return await asyncio.to_thread(self.db.restore_plan_version, version_id)
 

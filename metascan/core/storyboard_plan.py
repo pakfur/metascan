@@ -120,6 +120,29 @@ def scene_plan_of(scene: Mapping[str, Any]) -> Dict[str, Any]:
     return {f: scene.get(f) or None for f in SCENE_PLAN_FIELDS}
 
 
+def story_of(board: Mapping[str, Any]) -> Dict[str, Any]:
+    """What the scenes are written from: the premise and the outline's text."""
+    raw = board.get("outline") or ""
+    try:
+        outline = json.loads(raw)
+    except (TypeError, ValueError):
+        outline = None
+    if not isinstance(outline, dict):
+        outline = {"logline": raw}
+    arc = outline.get("arc")
+    return {
+        "premise": story.premise_text(board.get("source_text")) or None,
+        "logline": outline.get("logline") or None,
+        "tone": outline.get("tone") or None,
+        "arc": "; ".join(
+            f"{a.get('beat')}: {a.get('summary') or ''}"
+            for a in (arc if isinstance(arc, list) else [])
+            if isinstance(a, dict)
+        )
+        or None,
+    }
+
+
 def panel_subjects(
     tree: Mapping[str, Any], panel: Mapping[str, Any]
 ) -> List[Dict[str, Any]]:
@@ -412,6 +435,7 @@ def annotate_plan(tree: Dict[str, Any]) -> Dict[str, Any]:
             _annotate_opening(tree, scene, panel)
         scene["rewrite_due"] = bool(scene.get("rewrite_from")) and any(is_open)
         scene.pop("rewrite_from", None)
+        scene["story_changed"] = scene.pop("story_from", None) is not None
     for scene in tree["scenes"]:
         for panel in scene["panels"]:
             for key in INTERNAL_FIELDS:
@@ -510,6 +534,14 @@ def lint_replan(
     ]
 
 
+_STORY_LABELS = {
+    "premise": "Premise",
+    "logline": "Logline",
+    "tone": "Tone",
+    "arc": "Arc",
+}
+
+
 def _shot_block(n: int, panel: Mapping[str, Any], status: str) -> str:
     turn = " This is the story's TURN." if panel.get("is_turn") else ""
     return (
@@ -555,12 +587,25 @@ def build_replan_user_prompt(
     *,
     with_brief: bool = False,
     after_rewrite: bool = False,
+    follow_story: bool = False,
 ) -> str:
     """``after_rewrite``: the scene before this one was changed, and this scene
-    is rewritten to follow from it."""
+    is rewritten to follow from it. ``follow_story``: the premise or the outline
+    was changed, and the scene is brought in line with it."""
     scenes = tree["scenes"]
     at = next(i for i, s in enumerate(scenes) if s["id"] == scene["id"])
     changes: List[str] = []
+    told = parse_plan(scene.get("story_from")) if follow_story else None
+    if told:
+        now = story_of(tree)
+        lines = _change_lines(told, now, _STORY_LABELS)
+        if lines:
+            if told.get("premise") != now["premise"]:
+                lines.append(
+                    "  The outline and this scene's brief may still tell the old "
+                    "story. Where they do, the premise as it is now wins."
+                )
+            changes.append("The story itself:\n" + "\n".join(lines))
     before_scene = parse_plan(scene.get("rewrite_from"))
     if before_scene is not None:
         lines = _change_lines(before_scene, scene_plan_of(scene), _SCENE_LABELS)
