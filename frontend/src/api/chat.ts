@@ -14,6 +14,8 @@ export interface ChatRequest {
   include_image: boolean
   temperature: number
   max_tokens: number
+  /** Null: the prompt writer's model. */
+  model_id: string | null
 }
 
 export type ChatEvent =
@@ -26,7 +28,7 @@ export type ChatEvent =
 /**
  * POST /api/chat and invoke `onEvent` for every NDJSON line the server
  * streams back. Resolves when the stream ends; rejects with ApiError for
- * pre-stream HTTP failures (503 writer model not installed, 404, 422) and with an
+ * pre-stream HTTP failures (503 model not installed, 404, 422) and with an
  * AbortError DOMException when `signal` fires.
  *
  * Uses fetch directly (not the `request<T>` wrapper in client.ts) because

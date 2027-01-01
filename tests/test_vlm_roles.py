@@ -446,7 +446,7 @@ def test_t2i_uses_writer_tagging_uses_general() -> None:
     import backend.api.chat as chat
     import backend.api.prompt as prompt
 
-    assert "get_writer_vlm()" in inspect.getsource(chat._writer)
+    assert "get_writer_vlm()" in inspect.getsource(chat._model_to_use)
     assert "get_vlm_client()" in inspect.getsource(prompt._require_ready_client)
     # The tag drain (TaggingProcess) is built on the general client.
     tagging = source[source.index("TaggingProcess(") :]
@@ -722,6 +722,100 @@ async def test_the_in_flight_wait_is_bounded() -> None:
     await writer.ensure_started("qwen3vl-8b")
     assert time.monotonic() - t0 < 1.0
     assert general.shutdowns == 1
+
+
+# ---------------------------------------------------------------------------
+# The Prompt Playground's own model
+# ---------------------------------------------------------------------------
+
+
+async def test_a_playground_pick_changes_no_role_and_is_not_saved() -> None:
+    saved: List[Any] = []
+    roles = _fake_roles(
+        "qwen3vl-8b", "qwen4-35b-a3b-q4", save_model=lambda *a: saved.append(a)
+    )
+    writer, general = roles.client("writer"), roles.client("general")
+    assert roles.snapshot()["playground"] is None
+    own = await roles.playground_client("qwen3vl-4b")
+    assert own is not writer and own is not general
+    assert own.preferred_model_id == "qwen3vl-4b"
+    assert own.lora_paths == ()
+    assert roles.client("writer") is writer and roles.client("general") is general
+    assert roles.model_id("writer") == "qwen3vl-8b"
+    assert roles.snapshot()["playground"]["model_id"] == "qwen3vl-4b"
+    # Unloading for ComfyUI, training and server exit reach it too.
+    assert roles.distinct_clients() == [writer, general, own]
+    assert await roles.playground_client("qwen3vl-4b") is own
+    assert saved == []
+
+
+async def test_a_playground_pick_a_role_uses_shares_its_client() -> None:
+    roles = _fake_roles("qwen3vl-8b", "qwen4-35b-a3b-q4")
+    assert await roles.playground_client("qwen3vl-8b") is roles.client("writer")
+    assert await roles.playground_client("qwen4-35b-a3b-q4") is roles.client("general")
+    assert await roles.playground_client(None) is roles.client("writer")
+    assert len(roles.distinct_clients()) == 2
+    with pytest.raises(KeyError):
+        await roles.playground_client("nope")
+
+
+@pytest.mark.parametrize("next_pick", ["qwen3vl-2b", "qwen3vl-8b", None])
+async def test_the_next_playground_pick_frees_the_last_one(
+    next_pick: Optional[str],
+) -> None:
+    roles = _fake_roles("qwen3vl-8b", "qwen4-35b-a3b-q4", vram_gb=80.0)
+    _loaded(roles)
+    old = await roles.playground_client("qwen3vl-4b")
+    await old.ensure_started("qwen3vl-4b")
+    await roles.playground_client(next_pick)
+    assert old.retired is True and old.state == "stopped"
+    assert roles.client("writer").state == roles.client("general").state == "ready"
+
+
+async def test_a_playground_switch_lets_a_running_answer_finish() -> None:
+    roles = _fake_roles("qwen3vl-8b", "qwen3vl-8b")
+    old = await roles.playground_client("qwen3vl-4b")
+    await old.ensure_started("qwen3vl-4b")
+    old.begin()
+    switch = asyncio.create_task(roles.playground_client(None))
+    for _ in range(5):
+        await asyncio.sleep(0)
+    assert old.shutdowns == 0
+    old.end()
+    await switch
+    assert old.shutdowns == 1
+
+
+async def test_a_role_moving_to_the_playground_model_takes_its_client() -> None:
+    roles = _fake_roles("qwen3vl-8b", "qwen4-35b-a3b-q4")
+    own = await roles.playground_client("qwen3vl-4b")
+    await roles.set_model("general", "qwen3vl-4b")
+    assert roles.client("general") is own and own.retired is False
+    assert roles.snapshot()["playground"] is None
+    assert len(roles.distinct_clients()) == 2
+
+
+async def test_three_models_unload_only_what_makes_room() -> None:
+    # 9.5 + 25 fit in 40 - 2; with 6 more only one of them can stay.
+    roles = _fake_roles("qwen3vl-8b", "qwen4-35b-a3b-q4", vram_gb=40.0)
+    writer, general = roles.client("writer"), roles.client("general")
+    _loaded(roles)
+    own = await roles.playground_client("qwen3vl-4b")
+    await own.ensure_started("qwen3vl-4b")
+    assert general.state == "stopped" and general.swapped_out is True
+    assert writer.state == "ready"
+    # Tagging comes back: the playground's model makes room, the writer stays.
+    await general.ensure_started("qwen4-35b-a3b-q4")
+    assert own.state == "stopped" and own.swapped_out is True
+    assert writer.state == "ready" and writer.shutdowns == 0
+
+
+async def test_three_models_that_fit_all_stay() -> None:
+    roles = _fake_roles("qwen3vl-8b", "qwen4-35b-a3b-q4", vram_gb=48.0)
+    _loaded(roles)
+    own = await roles.playground_client("qwen3vl-4b")
+    await own.ensure_started("qwen3vl-4b")
+    assert [c.state for c in roles.distinct_clients()] == ["ready"] * 3
 
 
 def test_vram_budget_from_the_hardware_report() -> None:

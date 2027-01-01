@@ -1,8 +1,10 @@
 <script setup lang="ts">
-// Prompt Playground — a chat window with the prompt writer's VLM.
+// Prompt Playground — a chat window with a Qwen VLM.
 //
-// The server starts the model when a message is sent (backend/api/chat.py),
-// so nothing has to be loaded in Config first.
+// The prompt writer's model answers unless another installed one is picked in
+// the header; a pick changes nothing in Config. The server starts the model
+// when a message is sent (backend/api/chat.py), so nothing has to be loaded
+// first.
 //
 // Opened from an image's context menu. Supports plain multi-turn chat and,
 // optionally, sending the image as context (attached to the first user
@@ -69,13 +71,42 @@ const lastAssistant = computed(() => {
   return t && t.role === 'assistant' ? t : null
 })
 const canSend = computed(
-  () => !streaming.value && draft.value.trim().length > 0 && !writerMissing.value,
+  () => !streaming.value && draft.value.trim().length > 0 && !modelMissing.value,
 )
-const writerMissing = computed(() => modelsStore.vlmRoles?.writer_missing ?? false)
-const writerState = computed(() => modelsStore.vlmRoles?.writer.state ?? null)
-const writerStateText = computed(() => {
-  if (writerMissing.value) return 'not installed'
-  switch (writerState.value) {
+
+// ---- model ---------------------------------------------------------------
+
+// The prompt writer's model is the default option, so it is not listed twice.
+const otherModels = computed(() =>
+  modelsStore.models.filter(
+    (m) =>
+      m.is_vlm &&
+      !m.retired &&
+      m.status === 'available' &&
+      modelsStore.gates[m.id]?.available !== false &&
+      m.id !== writerModel.value,
+  ),
+)
+// A saved pick that is gone (deleted, or now the writer's) means the default;
+// until the model rows are loaded it is taken as it is.
+const pickedModel = computed(() => {
+  const id = chatStore.settings.model_id
+  if (!id || !modelsStore.models.length) return id
+  return otherModels.value.some((m) => m.id === id) ? id : null
+})
+const modelMissing = computed(
+  () => !pickedModel.value && (modelsStore.vlmRoles?.writer_missing ?? false),
+)
+const modelState = computed(() => {
+  const roles = modelsStore.vlmRoles
+  if (!roles) return null
+  if (!pickedModel.value) return roles.writer.state
+  const row = [roles.general, roles.playground].find((r) => r?.model_id === pickedModel.value)
+  return row?.state ?? null
+})
+const modelStateText = computed(() => {
+  if (modelMissing.value) return 'not installed'
+  switch (modelState.value) {
     case 'ready':
       return 'ready'
     case 'spawning':
@@ -97,6 +128,7 @@ watch(
 
 onMounted(async () => {
   void modelsStore.loadVlmRoles() // a cached snapshot can be out of date
+  if (!modelsStore.models.length) modelsStore.loadStatus().catch(() => {})
   inputRef.value?.focus()
   scrollToBottom(true)
   // The grid hands us a summary row without the prompt; fetch the detail
@@ -113,6 +145,10 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   if (abortCtrl) abortCtrl.abort()
 })
+
+function onModelChange(ev: Event) {
+  chatStore.settings.model_id = (ev.target as HTMLSelectElement).value || null
+}
 
 // ---- scrolling -----------------------------------------------------------
 
@@ -162,6 +198,7 @@ async function runAssistant() {
         include_image: includeImage.value,
         temperature: chatStore.settings.temperature,
         max_tokens: chatStore.settings.max_tokens,
+        model_id: pickedModel.value,
       },
       (ev) => {
         if (ev.type !== 'loading') reply.loadingModel = undefined
@@ -305,14 +342,22 @@ function tryClose() {
     >
       <header class="chat-header">
         <h3>Prompt Playground</h3>
-        <span
-          class="model-chip"
-          :class="{ ready: writerState === 'ready' }"
-          title="The prompt writer model (Config → Models)"
-        >
+        <span class="model-chip" :class="{ ready: modelState === 'ready' }">
           <span class="dot" />
-          <template v-if="writerModel">{{ modelName(writerModel) }} · {{ writerStateText }}</template>
-          <template v-else>Prompt writer</template>
+          <select
+            class="model-select"
+            aria-label="Model"
+            title="Used in this window only: the prompt writer in Config → Models stays as it is"
+            data-testid="playground-model"
+            :value="pickedModel ?? ''"
+            :disabled="streaming"
+            @change="onModelChange"
+          >
+            <option value="">Prompt writer{{ writerModel ? ` (${modelName(writerModel)})` : '' }}</option>
+            <option v-for="m in otherModels" :key="m.id" :value="m.id">{{ m.name }}</option>
+            <option v-if="pickedModel && !otherModels.some((m) => m.id === pickedModel)" :value="pickedModel">{{ pickedModel }}</option>
+          </select>
+          <span class="model-state">{{ modelStateText }}</span>
         </span>
         <div class="header-actions">
           <button
@@ -441,6 +486,7 @@ function tryClose() {
               <div class="msg-meta">
                 <template v-if="t.role === 'assistant'">
                   <span v-if="t.stopped">stopped</span>
+                  <span v-if="t.modelId">{{ modelName(t.modelId) }}</span>
                   <span v-if="t.elapsedMs != null">{{ (t.elapsedMs / 1000).toFixed(1) }}s</span>
                   <button v-if="t.content" class="link-btn" @click="copy(t.content)">Copy</button>
                   <button
@@ -457,9 +503,9 @@ function tryClose() {
             </div>
           </div>
 
-          <div v-if="writerMissing" class="not-ready">
+          <div v-if="modelMissing" class="not-ready">
             The prompt writer model{{ writerModel ? ` (${modelName(writerModel)})` : '' }} isn't
-            installed. Download it once in Config → Models to chat.
+            installed. Download it once in Config → Models{{ otherModels.length ? ', or pick another model above,' : '' }} to chat.
           </div>
 
           <div class="composer">
@@ -531,6 +577,17 @@ function tryClose() {
 }
 .model-chip .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--text-color-secondary); }
 .model-chip.ready .dot { background: #22c55e; }
+.model-select {
+  max-width: 260px;
+  font-size: 12px;
+  color: var(--text-color);
+  background: var(--surface-section);
+  border: none;
+  cursor: pointer;
+  text-overflow: ellipsis;
+}
+.model-select:disabled { opacity: 0.6; cursor: default; }
+.model-state { white-space: nowrap; }
 .header-actions { margin-left: auto; display: flex; align-items: center; gap: 6px; }
 .hdr-btn {
   display: inline-flex;

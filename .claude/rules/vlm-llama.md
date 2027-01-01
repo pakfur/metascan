@@ -332,12 +332,22 @@ the root CLAUDE.md still applies.
   (b13418; Qwen4 needs ≥ b12969) is past that floor; a stale `data/bin/local/llama-server` built from an
   older tag reproduces the garbage-output failure even with a correct pin.
 - **The Prompt Playground never asks for a loaded model.** `POST /api/chat`
-  uses the writer role at base (every adapter 0) and starts it inside the
+  uses the writer role at base (every adapter 0), or the request's
+  `model_id`, and starts it inside the
   stream, after a `loading` event, like T2I's Generate Prompt; the only
-  refusals are a writer that is not installed (503 `writer_missing_hint`) and
-  the training lock. The load is shielded (Stop or a closed window never
+  refusals are a model that is not installed (503), an unknown or retired
+  `model_id` (422) and the training lock. The load is shielded (Stop or a closed window never
   aborts a half-started server) and passes `unless_stopped_since`, so an
   unload for ComfyUI wins. Never gate its menu entry or Send on a loaded VLM.
+  A picked model is a third, unsaved slot, not a role:
+  `VlmRoles.playground_client(model_id)` returns the role's client when a role
+  uses that model, else its own client (in `distinct_clients`, so unloads,
+  training and shutdown reach it; snapshot `playground`), retired by the next
+  pick. Never load another model on the writer's or general client for it:
+  `pick_vlm_model` prefers the loaded model, so T2I / I2V would write with it.
+  `_make_room` unloads others only until the spawning model fits (playground
+  first, then general, writer last). The pick lives in the browser
+  (`stores/chat.ts` `settings.model_id`; null follows the writer).
 - **Chat streaming is its own path.** `VlmClient.chat_stream` (used only
   by `backend/api/chat.py`, the Prompt Playground chat window) sends
   `stream: true`, takes a full multi-turn history, attaches the image to

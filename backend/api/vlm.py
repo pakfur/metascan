@@ -66,6 +66,13 @@ def get_writer_vlm() -> Any:
     return get_vlm_client("writer")
 
 
+async def get_playground_vlm(model_id: Optional[str]) -> Any:
+    """The client for the Prompt Playground's pick (None: the writer's)."""
+    if _vlm_roles is None:
+        return _vlm_client
+    return await _vlm_roles.playground_client(model_id)
+
+
 def get_writer_adapter_path(adapter_id: int) -> Optional[Path]:
     """The GGUF of adapter ``adapter_id`` when the writer serves it (see
     ``VlmRoles.adapter_path``); None without roles or when it does not."""

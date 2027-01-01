@@ -358,6 +358,48 @@ def test_chat_load_failure_is_an_error_event(http, stub_vlm, error):
     assert stub_vlm.calls == []
 
 
+def test_chat_answers_with_the_picked_model(http, stub_vlm, monkeypatch):
+    other = _StubVlm()
+    other.state, other.model_id = STATE_IDLE, None
+    asked: List[Any] = []
+
+    async def playground(model_id):
+        asked.append(model_id)
+        return other if model_id else stub_vlm
+
+    monkeypatch.setattr(vlm_api, "get_playground_vlm", playground)
+    msg = {"messages": [{"role": "user", "content": "hi"}]}
+    events = _lines(http.post("/api/chat", json={**msg, "model_id": "qwen3vl-4b"}))
+    assert events[0] == {"type": "loading", "vlm_model_id": "qwen3vl-4b"}
+    assert events[-1]["vlm_model_id"] == "qwen3vl-4b"
+    assert other.started == [("qwen3vl-4b", 3)]
+    assert stub_vlm.started == stub_vlm.calls == []
+    # No pick: the prompt writer, as before.
+    assert _lines(http.post("/api/chat", json=msg))[-1]["vlm_model_id"] == "qwen3vl-8b"
+    assert asked == ["qwen3vl-4b", None]
+
+
+@pytest.mark.parametrize("model_id", ["nope", "qwen38-27b"])
+def test_chat_refuses_an_unknown_or_retired_model(http, stub_vlm, model_id):
+    r = http.post(
+        "/api/chat",
+        json={"messages": [{"role": "user", "content": "hi"}], "model_id": model_id},
+    )
+    assert r.status_code == 422
+    assert model_id in r.json()["detail"]
+
+
+def test_chat_picked_model_not_installed_503(http, stub_vlm, monkeypatch):
+    monkeypatch.setattr(chat_api, "vlm_model_installed", lambda m: m != "qwen3vl-4b")
+    body = {
+        "messages": [{"role": "user", "content": "hi"}],
+        "model_id": "qwen3vl-4b",
+    }
+    r = http.post("/api/chat", json=body)
+    assert r.status_code == 503
+    assert "qwen3vl-4b is not installed" in r.json()["detail"]
+
+
 def test_chat_model_not_installed_503(http, stub_vlm, monkeypatch):
     monkeypatch.setattr(chat_api, "vlm_model_installed", lambda _mid: False)
     r = http.post("/api/chat", json={"messages": [{"role": "user", "content": "hi"}]})
@@ -367,15 +409,14 @@ def test_chat_model_not_installed_503(http, stub_vlm, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_stopping_the_chat_does_not_abort_the_load(stub_vlm):
+async def test_stopping_the_chat_does_not_abort_the_load():
     release, loaded = asyncio.Event(), asyncio.Event()
 
-    async def slow_start(model_id, *, unless_stopped_since=None):
+    async def slow_start(model_id):
         await release.wait()
         loaded.set()
 
-    stub_vlm.ensure_started = slow_start
-    waiting = asyncio.create_task(chat_api._ensure_loaded(stub_vlm, "qwen3vl-8b"))
+    waiting = asyncio.create_task(chat_api._finish(slow_start("qwen3vl-8b")))
     while not chat_api._loads:
         await asyncio.sleep(0)
     waiting.cancel()

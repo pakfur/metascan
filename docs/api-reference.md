@@ -201,14 +201,17 @@ Returns the new VlmClient snapshot. 400 if `model_id` isn't recognised.
 ## Chat (`/api/chat`)
 
 Backs the Prompt Playground chat window. Answers with the prompt writer
-model (**Config → Models → Prompt writer**, no adapter) and starts its
-llama-server on demand, so nothing has to be loaded first. Separate from `/api/prompt/*`,
+model (**Config → Models → Prompt writer**, no adapter), or with the model the
+request names, and starts its llama-server on demand, so nothing has to be
+loaded first. Separate from `/api/prompt/*`,
 which keeps serving the single-shot generate / transform / clean calls.
 
 ### `POST /api/chat`
 Body: `{messages: [{role: "user"|"assistant", content}], system_prompt,
-file_path?, include_image, temperature, max_tokens}`. The last message
-must be from the user. With `include_image: true` the image at
+file_path?, include_image, temperature, max_tokens, model_id?}`. The last
+message must be from the user. `model_id` names an installed VLM for this
+request only: no role and no setting changes. Naming another one later, or
+none, unloads it unless a role uses it. With `include_image: true` the image at
 `file_path` is attached to the **first** user message (llama-server is
 stateless, so the full history is resent each turn and the image is
 sent once). A blank `system_prompt` is omitted.
@@ -219,8 +222,9 @@ Streams NDJSON (`application/x-ndjson`), one object per line:
 only), then `{type: "done", elapsed_ms, vlm_model_id}` or
 `{type: "error", message}` if the model cannot be loaded or llama-server
 fails mid-stream. Pre-stream failures are plain HTTP errors: 503 (the
-writer model is not installed), 409 (`gpu_busy_training`), 404 (file
-missing), 422 (bad history, or a non-image file with `include_image`).
+model is not installed), 409 (`gpu_busy_training`), 404 (file
+missing), 422 (bad history, an unknown or retired `model_id`, or a non-image file
+with `include_image`).
 
 ## LLM proxy (`/api/llm/v1`)
 

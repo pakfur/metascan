@@ -25,6 +25,8 @@ export interface VlmRoleRow {
 export interface VlmRolesSnapshot {
   writer: VlmRoleRow
   general: VlmRoleRow
+  /** The Prompt Playground's own model; null while it uses a role's. */
+  playground?: VlmRoleRow | null
   shared: boolean
   co_resident: boolean
   writer_falls_back: boolean

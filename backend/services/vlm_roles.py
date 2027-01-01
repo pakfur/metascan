@@ -11,14 +11,19 @@ Two roles share the llama-server pool:
 * ``general`` -- tagging, retag, ``/api/prompt/*``, the LLM proxy and
   storyboards. Defaults to the preloaded VLM, else the hardware pick.
 
+The Prompt Playground may pick another model for itself: a third, unsaved
+slot (``playground_client``) that is no role. A pick one of the roles already
+uses shares that role's client; any other gets its own, and the next pick
+retires it. Neither role, nor the config, ever changes for it.
+
 Both roles naming the same model share ONE ``VlmClient`` (one
 llama-server). Two ids mean two clients, each with its own port, stderr
 drainer and supervision -- the ``VlmClient`` rules apply per instance.
-Two distinct models stay loaded together only when their
-``approx_vram_gb`` fit in the detected VRAM minus ``VRAM_HEADROOM_GB``;
-otherwise they take turns: before one spawns, the other is shut down
-(after a bounded wait for its in-flight requests). Neither role changes
-model -- only which one is resident.
+Distinct models stay loaded together only when their ``approx_vram_gb`` fit
+in the detected VRAM minus ``VRAM_HEADROOM_GB``; otherwise they take turns:
+before one spawns, others are shut down until it fits (after a bounded wait
+for their in-flight requests). Neither role changes model -- only which one
+is resident.
 
 A client no role uses any more is *retired*: it refuses to start again,
 so a caller still holding it cannot respawn the old model untracked.
@@ -46,6 +51,7 @@ from typing import (
     Awaitable,
     Callable,
     Dict,
+    Iterable,
     List,
     Literal,
     Optional,
@@ -299,6 +305,9 @@ class VlmRoles:
                 general,
             )
         self._clients: Dict[Optional[str], Any] = {}
+        # The Prompt Playground's own model; None: it uses a role's client.
+        self._playground: Optional[str] = None
+        self._playground_lock = asyncio.Lock()
         self._lock = asyncio.Lock()
         self._residency_lock = asyncio.Lock()
         self._rebuild()
@@ -426,10 +435,12 @@ class VlmRoles:
     def co_resident(self) -> bool:
         """True when both role models may stay loaded at once: one shared
         model, a role with no model, or both fit in VRAM with headroom."""
-        if self.shared:
-            return True
-        writer, general = self._models["writer"], self._models["general"]
-        if writer is None or general is None:
+        return self._fit_together(self._models.values())
+
+    def _fit_together(self, models: Iterable[Optional[str]]) -> bool:
+        """True when ``models`` (None: no model) may all be loaded at once."""
+        mids = {mid for mid in models if mid is not None}
+        if len(mids) < 2:
             return True
         if self._vram_gb is None:
             return False
@@ -447,17 +458,19 @@ class VlmRoles:
             serving_spec(
                 REGISTRY[mid], self._cuda_vram_gb, self._context
             ).approx_vram_gb
-            for mid in (writer, general)
+            for mid in mids
         )
         return need <= self._vram_gb - VRAM_HEADROOM_GB
 
     def distinct_clients(self) -> List[Any]:
-        """Each client once, writer first."""
+        """Each client once, writer first, the playground's own last."""
         out: List[Any] = []
         for role in ROLES:
             c = self.client(role)
             if not any(c is seen for seen in out):
                 out.append(c)
+        if self._playground is not None:
+            out.append(self._clients[self._playground])
         return out
 
     def roles_of(self, client: Any) -> List[Role]:
@@ -486,17 +499,19 @@ class VlmRoles:
         return writer_serves_adapters(self._models["writer"])
 
     def snapshot(self) -> Dict[str, Any]:
-        def _row(role: Role) -> Dict[str, Any]:
-            c = self.client(role)
+        def _row(mid: Optional[str]) -> Dict[str, Any]:
+            c = self._clients[mid]
             return {
-                "model_id": self._models[role],
+                "model_id": mid,
                 "state": getattr(c, "state", None),
                 "loaded_model_id": getattr(c, "model_id", None),
             }
 
         return {
-            "writer": _row("writer"),
-            "general": _row("general"),
+            "writer": _row(self._models["writer"]),
+            "general": _row(self._models["general"]),
+            # Null while the Prompt Playground uses one of the roles' models.
+            "playground": _row(self._playground) if self._playground else None,
             "shared": self.shared,
             "co_resident": self.co_resident,
             "writer_falls_back": self.writer_falls_back,
@@ -574,8 +589,8 @@ class VlmRoles:
             )
 
     async def _make_room(self, client: Any) -> None:
-        """``before_spawn`` hook: when the two role models do not fit
-        together, shut the other client down before ``client`` spawns.
+        """``before_spawn`` hook: when the models do not all fit together,
+        shut other clients down until ``client``'s fits, before it spawns.
 
         An interactive spawn (prompt writing, chat, playground, storyboard)
         waits (bounded) for the other client's in-flight requests, then
@@ -583,15 +598,25 @@ class VlmRoles:
         is retried after an eviction. A background spawn (``background_vlm_
         work``: the tag drain, retag) never force-evicts: it waits, with no
         time cap, until the other client is idle for background work."""
-        if self.co_resident:
+        mine = client.preferred_model_id
+        everyone = [c.preferred_model_id for c in self.distinct_clients()]
+        if self._fit_together([mine, *everyone]):
             return
         background = is_background_vlm_work()
         async with self._residency_lock:
-            for other in self.distinct_clients():
+            # The playground's own model goes first, the writer's last.
+            for other in reversed(self.distinct_clients()):
                 if other is client:
                     continue
                 if getattr(other, "state", None) not in _RESIDENT_STATES:
                     continue
+                loaded = [
+                    c.preferred_model_id
+                    for c in self.distinct_clients()
+                    if getattr(c, "state", None) in _RESIDENT_STATES
+                ]
+                if self._fit_together([mine, *loaded]):
+                    return
                 # An explicit shutdown (ComfyUI unload, /unload) landing
                 # during the waits below wins: it is re-checked afterwards.
                 stops_before = getattr(other, "_explicit_stops", None)
@@ -636,9 +661,14 @@ class VlmRoles:
     # ---- changes -------------------------------------------------------
 
     def _rebuild(self) -> List[Any]:
-        """Align the clients with the role models; retire and return the
-        clients no role uses any more (the caller shuts them down)."""
+        """Align the clients with the role models and the playground's own;
+        retire and return the clients nothing uses any more (the caller
+        shuts them down)."""
         needed = [self._models[r] for r in ROLES]
+        if self._playground in needed:
+            self._playground = None  # a role uses it now: one client
+        if self._playground is not None:
+            needed.append(self._playground)
         stale = [c for mid, c in self._clients.items() if mid not in needed]
         self._clients = {mid: c for mid, c in self._clients.items() if mid in needed}
         for mid in needed:
@@ -652,6 +682,33 @@ class VlmRoles:
             c.retired = True
         self._apply_loras()
         return stale
+
+    async def playground_client(self, model_id: Optional[str]) -> Any:
+        """The client for the Prompt Playground's pick (None: the writer).
+
+        A model a role uses is served by that role's client; any other gets
+        its own, replacing the previous pick's, which is retired and shut
+        down once its requests end (bounded by the idle timeout). Nothing is
+        persisted and no role changes. Raises KeyError for an unknown id."""
+        if model_id is not None and model_id not in REGISTRY:
+            raise KeyError(model_id)
+        async with self._playground_lock:
+            stale: List[Any] = []
+            async with self._lock:
+                own = None if model_id in self._models.values() else model_id
+                if own != self._playground:
+                    self._playground = own
+                    stale = self._rebuild()
+                client = (
+                    self.client("writer")
+                    if model_id is None
+                    else self._clients[model_id]
+                )
+            for c in stale:
+                if getattr(c, "in_flight", 0):  # another tab's answer
+                    await c.wait_idle(self._idle_timeout_s)
+            await self._shutdown_stale(stale)
+        return client
 
     # ---- writer adapters -----------------------------------------------
 

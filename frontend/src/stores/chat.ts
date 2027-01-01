@@ -15,6 +15,8 @@ export interface ChatSettings {
   temperature: number
   max_tokens: number
   include_image: boolean
+  /** The model picked in the Playground; null follows the prompt writer. */
+  model_id: string | null
 }
 
 export interface SystemPreset {
@@ -41,6 +43,7 @@ const DEFAULTS: ChatSettings = {
   temperature: 0.7,
   max_tokens: 1024,
   include_image: true,
+  model_id: null,
 }
 
 function loadSettings(): ChatSettings {
@@ -53,6 +56,7 @@ function loadSettings(): ChatSettings {
         temperature: typeof p.temperature === 'number' ? p.temperature : DEFAULTS.temperature,
         max_tokens: typeof p.max_tokens === 'number' ? p.max_tokens : DEFAULTS.max_tokens,
         include_image: typeof p.include_image === 'boolean' ? p.include_image : DEFAULTS.include_image,
+        model_id: typeof p.model_id === 'string' ? p.model_id : DEFAULTS.model_id,
       }
     }
   } catch {
