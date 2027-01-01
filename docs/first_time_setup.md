@@ -290,12 +290,12 @@ The script downloads:
 
 ### Optional: VLM tagging and prompt writing
 
-Tagging with a vision model, and T2I / I2V prompt writing, need a VLM and the `llama-server` binary. Without one, tags come from CLIP and the rest of the app works. Pass a model id: `--vlm` alone is an error.
+Tagging with a vision model, T2I / I2V prompt writing and the Prompt Playground need a VLM and the `llama-server` binary. Without one, tags come from CLIP and the rest of the app works. Pass a model id: `--vlm` alone is an error.
 
 | Model id | VRAM | Use |
 |---|---|---|
 | `qwen3vl-2b` / `qwen3vl-4b` | 3.5 / 6 GB | Small cards |
-| `qwen3vl-8b` | 9.5 GB | Default prompt writer |
+| `qwen3vl-8b` | 9.5 GB | Default prompt writer, also used by the Prompt Playground |
 | `qwen4-35b-a3b-q3` / `qwen4-35b-a3b-q4` | 21 / 25 GB, and 32 GB of RAM | Workstation cards: Q3 from 22 GB of VRAM, Q4 from 30 GB. Tagging and chat only: they cannot write prompts. 32 / 36 GB on disk |
 
 ```bash

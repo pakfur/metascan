@@ -1,4 +1,4 @@
-"""Streaming multi-turn chat with the active Qwen VLM.
+"""Streaming multi-turn chat with the prompt writer's VLM.
 
 Backs the chat window opened from an image's context menu ("Prompt
 Playground…"). Deliberately separate from ``backend/api/prompt.py``: the
@@ -6,27 +6,35 @@ prompt endpoints are single-shot generate / transform / clean calls with
 fixed meta-prompts, while this endpoint is a free-form conversation where
 the client owns the system prompt and the full message history.
 
+It talks to the ``writer`` role (the model T2I and I2V prompts are written
+with, every adapter off) and starts its llama-server on demand, as they do:
+nothing has to be loaded in Config first.
+
 The response is NDJSON (``application/x-ndjson``), one JSON object per
 line:
 
+* ``{"type": "loading", "vlm_model_id": str}`` — first, when the model has to
+  be started before it can answer
 * ``{"type": "delta", "text": "..."}`` — answer tokens
 * ``{"type": "reasoning", "text": "..."}`` — thinking tokens (reasoning
   models only)
 * ``{"type": "done", "elapsed_ms": int, "vlm_model_id": str}`` — success
-* ``{"type": "error", "message": str}`` — failure after streaming began
+* ``{"type": "error", "message": str}`` — failure after streaming began,
+  a model that would not load included
 
-Errors that can be detected before the stream starts (VLM not ready,
-missing file, bad history) are returned as ordinary HTTP errors so the
+Errors that can be detected before the stream starts (writer model not
+installed, missing file, bad history) are returned as ordinary HTTP errors so the
 frontend's error handling matches every other endpoint.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import time
 from pathlib import Path
-from typing import Any, AsyncIterator, Dict, List, Literal, Optional
+from typing import Any, AsyncIterator, Dict, List, Literal, Optional, Set, Tuple
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
@@ -36,6 +44,12 @@ from backend.api import vlm as vlm_api
 from backend.dependencies import interactive_vlm_hold
 from backend.services.gpu_lock import GPU_FREE
 from metascan.core.vlm_client import STATE_READY, VlmClient, VlmError
+from metascan.core.vlm_models import writer_missing_hint
+from metascan.core.vlm_select import (
+    VlmSelectError,
+    pick_vlm_model,
+    vlm_model_installed,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -58,17 +72,40 @@ class ChatRequest(BaseModel):
     max_tokens: int = Field(default=1024, ge=1, le=8192)
 
 
-def _require_ready_client() -> Any:
-    client = vlm_api.get_vlm_client()
-    # A client swapped out for the prompt writer counts as ready: its next
-    # request brings the model back (VlmClient._resident_request).
-    swapped_out = getattr(client, "swapped_out", False) is True
-    if client is None or (client.state != STATE_READY and not swapped_out):
-        raise HTTPException(
-            status_code=503,
-            detail="VLM not ready — activate a Qwen VLM first",
-        )
-    return client
+# Model loads in progress: the loop keeps only weak references to tasks.
+_loads: Set["asyncio.Task[None]"] = set()
+
+
+async def _writer() -> Tuple[Any, str]:
+    """The prompt writer's client and the model to start it with."""
+    client = vlm_api.get_writer_vlm()
+    if client is None:
+        raise HTTPException(status_code=503, detail="The prompt writer is not running")
+    try:
+        model_id = await asyncio.to_thread(pick_vlm_model, client, "writer")
+    except VlmSelectError as e:
+        raise HTTPException(status_code=503, detail=str(e)) from e
+    if not await asyncio.to_thread(vlm_model_installed, model_id):
+        raise HTTPException(status_code=503, detail=writer_missing_hint(model_id))
+    return client, model_id
+
+
+def _load_done(task: "asyncio.Task[None]") -> None:
+    _loads.discard(task)
+    if not task.cancelled():
+        task.exception()  # seen, also when nobody waits for it any more
+
+
+async def _ensure_loaded(client: Any, model_id: str) -> None:
+    """Start the model (at once when it is running). Shielded: Stop or a
+    closed window must not abort a half-started server. An explicit unload
+    (for a ComfyUI render) that lands meanwhile wins over the load."""
+    load = asyncio.create_task(
+        client.ensure_started(model_id, unless_stopped_since=client.explicit_stops)
+    )
+    _loads.add(load)
+    load.add_done_callback(_load_done)
+    await asyncio.shield(load)
 
 
 def _ndjson(obj: Dict[str, Any]) -> bytes:
@@ -77,8 +114,6 @@ def _ndjson(obj: Dict[str, Any]) -> bytes:
 
 @router.post("", dependencies=GPU_FREE)
 async def chat(body: ChatRequest) -> StreamingResponse:
-    client = _require_ready_client()
-
     if body.messages[-1].role != "user":
         raise HTTPException(
             status_code=422, detail="last message must be from the user"
@@ -106,10 +141,26 @@ async def chat(body: ChatRequest) -> StreamingResponse:
         messages.append({"role": "system", "content": body.system_prompt})
     messages.extend({"role": m.role, "content": m.content} for m in body.messages)
 
+    client, model_id = await _writer()
+
     async def stream() -> AsyncIterator[bytes]:
-        start = time.monotonic()
         # Tagging yields for the request plus a grace: a chat has no clear end.
         with interactive_vlm_hold("Chat"):
+            if client.state != STATE_READY:
+                yield _ndjson({"type": "loading", "vlm_model_id": model_id})
+            try:
+                await _ensure_loaded(client, model_id)
+            except Exception as e:
+                logger.warning("chat: loading %s failed: %s", model_id, e)
+                reason = str(e) or type(e).__name__
+                yield _ndjson(
+                    {
+                        "type": "error",
+                        "message": f"{model_id} could not be loaded: {reason}",
+                    }
+                )
+                return
+            start = time.monotonic()
             try:
                 async for kind, text in client.chat_stream(
                     messages=messages,

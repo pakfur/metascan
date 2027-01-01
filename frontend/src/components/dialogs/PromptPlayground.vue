@@ -1,5 +1,8 @@
 <script setup lang="ts">
-// Prompt Playground — a chat window with the active Qwen VLM.
+// Prompt Playground — a chat window with the prompt writer's VLM.
+//
+// The server starts the model when a message is sent (backend/api/chat.py),
+// so nothing has to be loaded in Config first.
 //
 // Opened from an image's context menu. Supports plain multi-turn chat and,
 // optionally, sending the image as context (attached to the first user
@@ -18,6 +21,7 @@ import { fetchMediaDetails } from '../../api/media'
 import { useChatStore, DEFAULT_SYSTEM_PROMPT, type ChatTurn } from '../../stores/chat'
 import { useModelsStore } from '../../stores/models'
 import { useToast } from '../../composables/useToast'
+import { useWriterModel } from '../../composables/useWriterModel'
 import { copyToClipboard } from '../../utils/clipboard'
 import type { Media } from '../../types/media'
 
@@ -27,6 +31,7 @@ const emit = defineEmits<{ close: [] }>()
 const chatStore = useChatStore()
 const modelsStore = useModelsStore()
 const toast = useToast()
+const { writerModel, modelName } = useWriterModel()
 
 const key = props.media.file_path
 chatStore.conversation(key) // ensure the slot exists before the computed reads it
@@ -64,8 +69,22 @@ const lastAssistant = computed(() => {
   return t && t.role === 'assistant' ? t : null
 })
 const canSend = computed(
-  () => !streaming.value && draft.value.trim().length > 0 && modelsStore.isVlmReady,
+  () => !streaming.value && draft.value.trim().length > 0 && !writerMissing.value,
 )
+const writerMissing = computed(() => modelsStore.vlmRoles?.writer_missing ?? false)
+const writerState = computed(() => modelsStore.vlmRoles?.writer.state ?? null)
+const writerStateText = computed(() => {
+  if (writerMissing.value) return 'not installed'
+  switch (writerState.value) {
+    case 'ready':
+      return 'ready'
+    case 'spawning':
+    case 'loading':
+      return 'loading'
+    default:
+      return 'loads when you send'
+  }
+})
 const systemIsDefault = computed(
   () => chatStore.settings.system_prompt.trim() === DEFAULT_SYSTEM_PROMPT,
 )
@@ -77,6 +96,7 @@ watch(
 )
 
 onMounted(async () => {
+  void modelsStore.loadVlmRoles() // a cached snapshot can be out of date
   inputRef.value?.focus()
   scrollToBottom(true)
   // The grid hands us a summary row without the prompt; fetch the detail
@@ -144,7 +164,12 @@ async function runAssistant() {
         max_tokens: chatStore.settings.max_tokens,
       },
       (ev) => {
+        if (ev.type !== 'loading') reply.loadingModel = undefined
         switch (ev.type) {
+          case 'loading':
+            reply.loadingModel = ev.vlm_model_id
+            scrollToBottom()
+            break
           case 'delta':
             reply.content += ev.text
             scrollToBottom()
@@ -173,6 +198,7 @@ async function runAssistant() {
     }
   } finally {
     reply.streaming = false
+    reply.loadingModel = undefined
     streaming.value = false
     abortCtrl = null
     scrollToBottom()
@@ -281,11 +307,12 @@ function tryClose() {
         <h3>Prompt Playground</h3>
         <span
           class="model-chip"
-          :class="{ ready: modelsStore.isVlmReady }"
-          :title="modelsStore.vlmError ?? ''"
+          :class="{ ready: writerState === 'ready' }"
+          title="The prompt writer model (Config → Models)"
         >
           <span class="dot" />
-          {{ modelsStore.vlmModelId ?? 'no model' }} · {{ modelsStore.vlmState }}
+          <template v-if="writerModel">{{ modelName(writerModel) }} · {{ writerStateText }}</template>
+          <template v-else>Prompt writer</template>
         </span>
         <div class="header-actions">
           <button
@@ -403,7 +430,12 @@ function tryClose() {
                   <div class="text">{{ t.reasoning }}</div>
                 </details>
                 <div v-if="t.content" class="text">{{ t.content }}</div>
-                <div v-else-if="t.streaming" class="typing"><span /><span /><span /></div>
+                <template v-else-if="t.streaming">
+                  <div v-if="t.loadingModel" class="loading-text">
+                    Loading {{ modelName(t.loadingModel) }}… this can take a minute.
+                  </div>
+                  <div class="typing"><span /><span /><span /></div>
+                </template>
                 <div v-if="t.error" class="error-text">{{ t.error }}</div>
               </div>
               <div class="msg-meta">
@@ -425,9 +457,9 @@ function tryClose() {
             </div>
           </div>
 
-          <div v-if="!modelsStore.isVlmReady" class="not-ready">
-            The VLM isn't loaded{{ modelsStore.isVlmLoading ? ' yet — it is starting up' : '' }}.
-            Load a Qwen model from Settings → Models to chat.
+          <div v-if="writerMissing" class="not-ready">
+            The prompt writer model{{ writerModel ? ` (${modelName(writerModel)})` : '' }} isn't
+            installed. Download it once in Config → Models to chat.
           </div>
 
           <div class="composer">
@@ -631,6 +663,7 @@ function tryClose() {
 .msg.assistant .bubble { background: var(--surface-hover); border-bottom-left-radius: 4px; }
 .msg.errored .bubble { border: 1px solid var(--danger-color); }
 .text { white-space: pre-wrap; word-break: break-word; }
+.loading-text { font-size: 12px; color: var(--text-color-secondary); }
 .error-text { color: var(--danger-color); font-size: 12px; margin-top: 4px; }
 .img-chip {
   display: inline-flex;

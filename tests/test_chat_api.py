@@ -9,6 +9,7 @@ tests use a minimal FastAPI app with only the chat router and a stub VLM
 
 from __future__ import annotations
 
+import asyncio
 import json
 import tempfile
 from pathlib import Path
@@ -166,12 +167,24 @@ class _StubVlm:
     state = STATE_READY
     model_id = "qwen3vl-8b"
 
+    preferred_model_id = "qwen3vl-8b"
+    explicit_stops = 3
+
     def __init__(self):
         self.calls: List[dict] = []
+        self.started: List[tuple] = []
+        self.load_error: Exception | None = None
         self.chunks: List[tuple] = [("content", "Hello"), ("content", " there")]
         self.error: VlmError | None = None
 
+    async def ensure_started(self, model_id, *, unless_stopped_since=None):
+        self.started.append((model_id, unless_stopped_since))
+        if self.load_error is not None:
+            raise self.load_error
+        self.state, self.model_id = STATE_READY, model_id
+
     async def chat_stream(self, **kwargs):
+        assert self.state == STATE_READY
         self.calls.append(kwargs)
         for c in self.chunks:
             yield c
@@ -180,7 +193,8 @@ class _StubVlm:
 
 
 @pytest.fixture
-def stub_vlm():
+def stub_vlm(monkeypatch):
+    monkeypatch.setattr(chat_api, "vlm_model_installed", lambda _mid: True)
     s = _StubVlm()
     vlm_api.set_vlm_client(s)
     try:
@@ -302,7 +316,76 @@ def test_chat_last_message_must_be_user(http, stub_vlm):
     assert r.status_code == 422
 
 
-def test_chat_not_ready_503(http):
+@pytest.mark.parametrize("state", [STATE_IDLE, "stopped", "error"])
+def test_chat_starts_the_model_itself(http, stub_vlm, state):
+    stub_vlm.state, stub_vlm.model_id = state, None
+    r = http.post("/api/chat", json={"messages": [{"role": "user", "content": "hi"}]})
+    assert r.status_code == 200
+    events = _lines(r)
+    assert events[0] == {"type": "loading", "vlm_model_id": "qwen3vl-8b"}
+    assert events[1] == {"type": "delta", "text": "Hello"}
+    assert events[-1]["type"] == "done"
+    # An unload that lands while it loads wins over the load.
+    assert stub_vlm.started == [("qwen3vl-8b", 3)]
+
+
+def test_chat_with_a_loaded_model_sends_no_loading_event(http, stub_vlm):
+    r = http.post("/api/chat", json={"messages": [{"role": "user", "content": "hi"}]})
+    assert "loading" not in [e["type"] for e in _lines(r)]
+
+
+def test_chat_uses_the_writer_role(http, stub_vlm, monkeypatch):
+    asked: List[str] = []
+
+    def client(role="general"):
+        asked.append(role)
+        return stub_vlm
+
+    monkeypatch.setattr(vlm_api, "get_vlm_client", client)
+    http.post("/api/chat", json={"messages": [{"role": "user", "content": "hi"}]})
+    assert asked == ["writer"]
+
+
+@pytest.mark.parametrize("error", [VlmError("no memory"), OSError("no memory")])
+def test_chat_load_failure_is_an_error_event(http, stub_vlm, error):
+    stub_vlm.state, stub_vlm.load_error = STATE_IDLE, error
+    r = http.post("/api/chat", json={"messages": [{"role": "user", "content": "hi"}]})
+    assert r.status_code == 200
+    assert _lines(r)[-1] == {
+        "type": "error",
+        "message": "qwen3vl-8b could not be loaded: no memory",
+    }
+    assert stub_vlm.calls == []
+
+
+def test_chat_model_not_installed_503(http, stub_vlm, monkeypatch):
+    monkeypatch.setattr(chat_api, "vlm_model_installed", lambda _mid: False)
+    r = http.post("/api/chat", json={"messages": [{"role": "user", "content": "hi"}]})
+    assert r.status_code == 503
+    assert "not installed" in r.json()["detail"]
+    assert stub_vlm.started == []
+
+
+@pytest.mark.asyncio
+async def test_stopping_the_chat_does_not_abort_the_load(stub_vlm):
+    release, loaded = asyncio.Event(), asyncio.Event()
+
+    async def slow_start(model_id, *, unless_stopped_since=None):
+        await release.wait()
+        loaded.set()
+
+    stub_vlm.ensure_started = slow_start
+    waiting = asyncio.create_task(chat_api._ensure_loaded(stub_vlm, "qwen3vl-8b"))
+    while not chat_api._loads:
+        await asyncio.sleep(0)
+    waiting.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waiting
+    release.set()
+    await asyncio.wait_for(loaded.wait(), 5)
+
+
+def test_chat_without_a_writer_503(http):
     vlm_api.set_vlm_client(None)
     r = http.post("/api/chat", json={"messages": [{"role": "user", "content": "hi"}]})
     assert r.status_code == 503

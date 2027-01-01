@@ -200,7 +200,9 @@ Returns the new VlmClient snapshot. 400 if `model_id` isn't recognised.
 
 ## Chat (`/api/chat`)
 
-Backs the Prompt Playground chat window. Separate from `/api/prompt/*`,
+Backs the Prompt Playground chat window. Answers with the prompt writer
+model (**Config → Models → Prompt writer**, no adapter) and starts its
+llama-server on demand, so nothing has to be loaded first. Separate from `/api/prompt/*`,
 which keeps serving the single-shot generate / transform / clean calls.
 
 ### `POST /api/chat`
@@ -212,10 +214,12 @@ stateless, so the full history is resent each turn and the image is
 sent once). A blank `system_prompt` is omitted.
 
 Streams NDJSON (`application/x-ndjson`), one object per line:
+`{type: "loading", vlm_model_id}` first when the model has to be started,
 `{type: "delta", text}`, `{type: "reasoning", text}` (reasoning models
 only), then `{type: "done", elapsed_ms, vlm_model_id}` or
-`{type: "error", message}` if llama-server fails mid-stream. Pre-stream
-failures are plain HTTP errors: 503 (VLM not ready), 404 (file
+`{type: "error", message}` if the model cannot be loaded or llama-server
+fails mid-stream. Pre-stream failures are plain HTTP errors: 503 (the
+writer model is not installed), 409 (`gpu_busy_training`), 404 (file
 missing), 422 (bad history, or a non-image file with `include_image`).
 
 ## LLM proxy (`/api/llm/v1`)

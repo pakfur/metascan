@@ -68,8 +68,9 @@ the root CLAUDE.md still applies.
   is installed. Remove the retired entries one release later.
 - **Two VLM roles: `writer` and `general`.** `backend/services/vlm_roles.py`
   `VlmRoles` maps the `writer` role (T2I / I2V prompt writing — runners get
-  `get_writer_vlm`) and the `general` role (tagging, retag, chat, prompt
-  playground, storyboard — `get_vlm_client()` with no argument) to clients.
+  `get_writer_vlm` — and the Prompt Playground chat, `backend/api/chat.py`)
+  and the `general` role (tagging, retag, `/api/prompt/*`, storyboard —
+  `get_vlm_client()` with no argument) to clients.
   Config `models.writer_vlm` / `models.general_vlm`; unset writer defaults to
   `WRITER_DEFAULT_MODEL` (`qwen3vl-8b`) when installed, else the general
   model; unset general is the first VLM in `preload_at_startup`, else
@@ -129,7 +130,8 @@ the root CLAUDE.md still applies.
   `shutdown()` (ComfyUI unload, /unload) clears `swapped_out` and bumps
   `_explicit_stops`: nothing auto-restarts it, and a background re-ensure
   that began before it aborts (`VlmError("VLM was unloaded…")`) instead of
-  spawning. Chat / playground accept a swapped-out client as ready.
+  spawning. `/api/prompt/*` accepts a swapped-out client as ready; the
+  chat starts its model itself.
   `evict()` keeps the client non-resident for its whole shutdown
   (`swapped_out` set first, `_quiesced` cleared; `_is_resident()` also
   checks `_stopping`), so retries and new requests wait and re-ensure
@@ -329,6 +331,13 @@ the root CLAUDE.md still applies.
   corrupted tokens (Gated DeltaNet kernel bug). `LLAMA_CPP_RELEASE`
   (b13418; Qwen4 needs ≥ b12969) is past that floor; a stale `data/bin/local/llama-server` built from an
   older tag reproduces the garbage-output failure even with a correct pin.
+- **The Prompt Playground never asks for a loaded model.** `POST /api/chat`
+  uses the writer role at base (every adapter 0) and starts it inside the
+  stream, after a `loading` event, like T2I's Generate Prompt; the only
+  refusals are a writer that is not installed (503 `writer_missing_hint`) and
+  the training lock. The load is shielded (Stop or a closed window never
+  aborts a half-started server) and passes `unless_stopped_since`, so an
+  unload for ComfyUI wins. Never gate its menu entry or Send on a loaded VLM.
 - **Chat streaming is its own path.** `VlmClient.chat_stream` (used only
   by `backend/api/chat.py`, the Prompt Playground chat window) sends
   `stream: true`, takes a full multi-turn history, attaches the image to

@@ -32,6 +32,8 @@ export interface ChatTurn {
   error?: string
   stopped?: boolean
   streaming?: boolean
+  /** The model being started before it can answer. */
+  loadingModel?: string
 }
 
 const DEFAULTS: ChatSettings = {

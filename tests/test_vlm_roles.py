@@ -1,7 +1,7 @@
 """Writer and general VLM roles (taste project 3, task 1).
 
 The writer role serves T2I / I2V prompt writing; the general role serves
-tagging, retag, chat, the prompt playground and storyboards. Both roles
+tagging, retag, ``/api/prompt/*`` and storyboards. Both roles
 naming the same model share one VlmClient (one llama-server). No real
 llama-server is ever started here: clients use ``spawn_override`` or fakes.
 """
@@ -441,13 +441,13 @@ def test_t2i_uses_writer_tagging_uses_general() -> None:
     assert "get_vlm=get_vlm_client" in sb
     assert "get_all_vlms=get_all_vlm_clients" in sb
 
-    # Chat, the prompt playground, storyboard describe and the tag pump all
-    # ask for the default (general) client.
+    # The Prompt Playground chat writes with the writer; /api/prompt/*,
+    # storyboard describe and the tag pump ask for the default (general) client.
     import backend.api.chat as chat
     import backend.api.prompt as prompt
 
-    for mod in (chat, prompt):
-        assert "get_vlm_client()" in inspect.getsource(mod._require_ready_client)
+    assert "get_writer_vlm()" in inspect.getsource(chat._writer)
+    assert "get_vlm_client()" in inspect.getsource(prompt._require_ready_client)
     # The tag drain (TaggingProcess) is built on the general client.
     tagging = source[source.index("TaggingProcess(") :]
     assert "get_vlm_client," in tagging.split(")", 1)[0]
@@ -1006,13 +1006,11 @@ async def test_wait_idle_waits_out_loading_and_the_grace() -> None:
     assert await client.wait_idle(1.0, grace=0.05) is True
 
 
-@pytest.mark.parametrize("module", ["chat", "prompt"])
-def test_chat_and_playground_accept_a_swapped_out_client(module: str) -> None:
-    import importlib
-
+def test_the_prompt_api_accepts_a_swapped_out_client() -> None:
     from fastapi import HTTPException
 
-    mod = importlib.import_module(f"backend.api.{module}")
+    from backend.api import prompt as mod
+
     vlm_api.set_vlm_client(SimpleNamespace(state="stopped", swapped_out=True))
     try:
         assert mod._require_ready_client() is not None

@@ -189,7 +189,7 @@ def get_vlm_roles_config(config: dict) -> dict:
     Shape:
         {
             "writer_vlm": "qwen3vl-8b" | None,   # T2I / I2V prompt writing
-            "general_vlm": "qwen4-35b-a3b-q4" | None,  # tagging, chat, storyboard
+            "general_vlm": "qwen4-35b-a3b-q4" | None,  # tagging, storyboard
         }
 
     Defaults for unset keys need the hardware report and the installed

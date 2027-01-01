@@ -2,13 +2,13 @@
 
 Two roles share the llama-server pool:
 
-* ``writer`` -- T2I prompt writing (and its variants) and I2V prompt
-  writing. Defaults to ``qwen3vl-8b`` (``WRITER_DEFAULT_MODEL``): writer
+* ``writer`` -- T2I prompt writing (and its variants), I2V prompt
+  writing and the Prompt Playground chat. Defaults to ``qwen3vl-8b`` (``WRITER_DEFAULT_MODEL``): writer
   adapters are trained on it and the scorecard's base-writer baseline is
   measured with it. A writer on another model (Qwen4) writes Base prompts
   only: it loads no adapter (``writer_adapters_served`` is False, the
   snapshot says so). Never a model whose spec says ``writer_allowed=False``.
-* ``general`` -- tagging, retag, chat, the prompt playground and
+* ``general`` -- tagging, retag, ``/api/prompt/*``, the LLM proxy and
   storyboards. Defaults to the preloaded VLM, else the hardware pick.
 
 Both roles naming the same model share ONE ``VlmClient`` (one

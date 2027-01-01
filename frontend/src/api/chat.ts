@@ -17,6 +17,7 @@ export interface ChatRequest {
 }
 
 export type ChatEvent =
+  | { type: 'loading'; vlm_model_id: string }
   | { type: 'delta'; text: string }
   | { type: 'reasoning'; text: string }
   | { type: 'done'; elapsed_ms: number; vlm_model_id: string }
@@ -25,7 +26,7 @@ export type ChatEvent =
 /**
  * POST /api/chat and invoke `onEvent` for every NDJSON line the server
  * streams back. Resolves when the stream ends; rejects with ApiError for
- * pre-stream HTTP failures (503 VLM not ready, 404, 422) and with an
+ * pre-stream HTTP failures (503 writer model not installed, 404, 422) and with an
  * AbortError DOMException when `signal` fires.
  *
  * Uses fetch directly (not the `request<T>` wrapper in client.ts) because

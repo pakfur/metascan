@@ -483,9 +483,9 @@ async function onRetagLibrary() {
           </select>
           <span class="role-state" :class="`role-state-${roleStateLabel('writer')}`" data-testid="role-writer-state">{{ roleStateLabel('writer') }}</span>
         </label>
-        <div class="muted role-hint">Fine-tunes build on this model.</div>
+        <div class="muted role-hint">Writes prompts and answers in the Prompt Playground. Fine-tunes build on this model.</div>
         <label class="role-row">
-          <span class="role-label">Tagging &amp; chat</span>
+          <span class="role-label">Tagging</span>
           <select
             class="role-select"
             data-testid="role-general"
@@ -497,6 +497,7 @@ async function onRetagLibrary() {
           </select>
           <span class="role-state" :class="`role-state-${roleStateLabel('general')}`" data-testid="role-general-state">{{ roleStateLabel('general') }}</span>
         </label>
+        <div class="muted role-hint">Also plans storyboards.</div>
         <label v-if="tagImageSize" class="role-row">
           <span class="role-label">Tag image size</span>
           <select

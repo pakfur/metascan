@@ -585,7 +585,7 @@ async def _library_services(app: FastAPI) -> AsyncIterator[None]:
     _wire_inference_client_status(client)
     similarity.set_inference_client(client)
 
-    # Writer (T2I / I2V prompts) and general (tagging, chat, storyboard)
+    # Writer (T2I / I2V prompts) and general (tagging, storyboard)
     # roles; one client when both name the same model. Resolving defaults
     # probes the hardware and the installed weights, so off the loop.
     vlm_roles = await asyncio.to_thread(

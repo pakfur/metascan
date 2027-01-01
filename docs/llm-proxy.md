@@ -13,7 +13,7 @@ Metascan runs a `llama-server` for tagging and prompt writing. It starts and sto
 |---|---|
 | Base URL | `http://localhost:8700/api/llm/v1` (your port, if you changed it) |
 | API key | Anything, unless you set `METASCAN_API_KEY`; then that key |
-| Model name | `general` (the "Tagging & chat" model) |
+| Model name | `general` (the "Tagging" model) |
 | Context size | The number shown under **External tools** |
 | Thinking | On or off, as you like |
 | Request timeout | At least 5 minutes: the first request may have to load the model |

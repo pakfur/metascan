@@ -1,9 +1,9 @@
 """REST endpoints for Qwen3-VL tagging and the VLM model roles.
 
 The lifespan installs a ``VlmRoles`` via ``set_vlm_roles(...)``: the
-``writer`` role (T2I / I2V prompt writing) and the ``general`` role
-(tagging, retag, chat, prompt playground, storyboard), sharing one client
-when both name the same model. ``set_vlm_client(...)`` installs a single
+``writer`` role (T2I / I2V prompt writing, the Prompt Playground chat) and
+the ``general`` role (tagging, retag, ``/api/prompt/*``, storyboard), sharing
+one client when both name the same model. ``set_vlm_client(...)`` installs a single
 client for both roles (tests). Endpoints fail fast with 503 if neither is
 installed (misconfigured deployment).
 """
@@ -62,7 +62,7 @@ def get_vlm_client(role: Role = "general") -> Any:
 
 
 def get_writer_vlm() -> Any:
-    """The prompt-writer client (T2I / I2V)."""
+    """The prompt-writer client (T2I / I2V, Prompt Playground)."""
     return get_vlm_client("writer")
 
 

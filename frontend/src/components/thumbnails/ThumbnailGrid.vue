@@ -725,12 +725,7 @@ function onThumbDragEnd() {
         >
           Re-tag with Qwen3-VL
         </button>
-        <button
-          v-if="modelsStore.isVlmReady"
-          @click="ctxPlayground"
-        >
-          Prompt Playground…
-        </button>
+        <button @click="ctxPlayground">Prompt Playground…</button>
         <button v-if="!contextMenu.media.is_video" @click="ctxImageToVideo">
           Image to Video…
         </button>
