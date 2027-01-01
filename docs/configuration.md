@@ -93,7 +93,7 @@ Read by `backend.config.get_comfy_config` and consumed by the FastAPI lifespan t
 
 - **`base_url`** — ComfyUI server URL. Default `"http://127.0.0.1:8188"`.
 - **`in_flight`** — max jobs `ComfyClient` holds inside ComfyUI at once; metascan queues the rest itself so a reroll can jump the line and cancellation stays responsive. Default `2`, floored at `1`.
-- **`unload_vlm_during_generation`** — reserved for the storyboard feature (Phase B/C), which will pause VLM tagging while ComfyUI is busy to free VRAM. Default `true`.
+- **`unload_vlm_during_generation`** — the language models and ComfyUI take turns on the GPU: the language models unload before a render, and ComfyUI is asked to unload its models (when it is idle) before a language model loads that would not fit beside them, and when a loaded one runs short of GPU memory (see [GPU meter](gpu-meter.md)). Default `true`; set `false` when ComfyUI runs on another machine or both fit.
 - **`output_root`** — directory generated images are written to, relative to the repo root. Default `"data/storyboards"`.
 - **`transfer_timeout_s`** — limit in seconds for one upload to or download from ComfyUI (a whole video). Default `600`.
 - **`request_timeout_s`** — HTTP timeout (seconds) for calls to ComfyUI (`/prompt`, `/upload/image`, `/history`, `/view`). Default `30.0`.

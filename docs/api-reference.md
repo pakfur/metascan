@@ -88,7 +88,9 @@ Without the env var the API is unauthenticated — fine for localhost, but set a
 | GET | `/api/i2v/output-preview` | Resolve where a clip would be saved for a root + prefix (config tab live preview) |
 | GET | `/api/i2v/config` | Get the `i2v` config section (fast/quality presets, durations, megapixel ladder) |
 | GET | `/api/config/browse` | List one level of the server's directories (directory picker; directories only) |
-| WS | `/ws` | Multiplexed WebSocket — channels: `scan`, `upscale`, `embedding`, `models`, `folders`, `comfy`, `storyboard`, `i2v`, `t2i`, `categories`, `taste`, `training`, `background`, `library` |
+| WS | `/ws` | Multiplexed WebSocket — channels: `scan`, `upscale`, `embedding`, `models`, `folders`, `comfy`, `storyboard`, `i2v`, `t2i`, `categories`, `taste`, `training`, `background`, `library`, `gpu` |
+| GET | `/api/gpu` | GPU meter: the latest sample and the last 5 minutes of speed (live samples: WS channel `gpu`, event `sample`) |
+| POST | `/api/gpu/unload-comfy` | Ask an idle ComfyUI to unload its models; 409 `comfy_busy` / `comfy_unreachable` |
 
 ## Similarity Search Endpoints
 

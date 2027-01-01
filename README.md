@@ -79,6 +79,7 @@ Detailed documentation lives in [`docs/`](docs/):
 - **[Image-to-Video Workflow Setup](docs/i2v-workflow-setup.md)** — step-by-step ComfyUI build and registration for the MiniMax H3 turbo and high-quality presets
 - **[Image-to-Video cadence templates](docs/i2v-templates.md)** — the JSON découpage-template format that fixes an i2v clip's shot structure
 - **[Background activity](docs/background-activity.md)** — the activity pill and grid: what runs in the background, held vs paused vs stopped, and what pause and stop do for each process
+- **[GPU meter](docs/gpu-meter.md)** — the GPU pill: memory, tokens per second, and why the language model is slow
 - **[Upscaling](docs/upscaling.md)** — upscale images and videos with ComfyUI workflows: registering a workflow, comparing results, accept and revert, and the Original folder
 - **[Text to Image](docs/t2i.md)** — the Text to Image dialog: caption sources, character and wildcard files, prompt styles per model, server-side batches, and workflow requirements
 - **[Language Model for Other Tools](docs/llm-proxy.md)** — use the model Metascan manages from any OpenAI-compatible tool: base URL, model name, context size, thinking and access

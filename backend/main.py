@@ -46,6 +46,7 @@ from backend.api import (
     t2i,
     taste as taste_api,
     background as background_api,
+    gpu as gpu_api,
     library_transfer as library_transfer_api,
     websocket,
 )
@@ -80,6 +81,7 @@ from backend.services.background.tagging import TaggingProcess
 from backend.services.background.taste import TasteProcess
 from backend.services.background.training import WriterTrainingProcess
 from backend.services import upscale_folders
+from backend.services.gpu_monitor import GpuMonitor
 from backend.services.judgments_service import faiss_embedding_lookup
 from backend.services.library_transfer_service import clean_leftovers
 from backend.services.auto_index import AutoIndexScheduler, generation_busy
@@ -627,6 +629,22 @@ async def _library_services(app: FastAPI) -> AsyncIterator[None]:
     # retries with backoff, so a server that is not running yet simply
     # connects later.
     await comfy_client.start()
+    if comfy_cfg["unload_vlm_during_generation"]:
+        # They share this GPU: a model that does not fit beside what ComfyUI
+        # kept from its last render asks it to let go first.
+        vlm_roles.reclaim_gpu = comfy_client.free_memory_if_idle
+
+    # The header's GPU meter. It also gives a squeezed language model its
+    # memory back: ComfyUI can take some after the model was loaded.
+    gpu_monitor = GpuMonitor(
+        get_vlms=vlm_roles.distinct_clients,
+        comfy=comfy_client,
+        publish=lambda sample: ws_manager.broadcast_sync("gpu", "sample", sample),
+        watched=lambda: bool(ws_manager.active_connections),
+        auto_unload=comfy_cfg["unload_vlm_during_generation"],
+    )
+    gpu_api.set_gpu_monitor(gpu_monitor)
+    gpu_monitor.start()
 
     storyboard_runner = StoryboardRunner(
         db=get_db(),
@@ -979,6 +997,12 @@ async def _library_services(app: FastAPI) -> AsyncIterator[None]:
     try:
         yield
     finally:
+        # Before the clients it reads.
+        gpu_api.set_gpu_monitor(None)
+        try:
+            await gpu_monitor.aclose()
+        except Exception:
+            logger.exception("GPU monitor shutdown raised")
         heartbeat_task.cancel()
         try:
             await heartbeat_task
@@ -1196,6 +1220,7 @@ def create_app() -> FastAPI:  # noqa: C901
     app.include_router(t2i.router)
     app.include_router(taste_api.router)
     app.include_router(background_api.router)
+    app.include_router(gpu_api.router)
     app.include_router(library_transfer_api.router)
     app.include_router(libraries_api.router)
     app.include_router(websocket.router)

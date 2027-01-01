@@ -53,6 +53,9 @@ class StubComfy:
         self.loras = []
         self.raise_on_register = None
 
+    async def free_memory_if_idle(self):
+        return False
+
     async def list_loras(self):
         return list(self.loras)
 

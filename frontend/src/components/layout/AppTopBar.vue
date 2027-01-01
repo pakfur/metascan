@@ -4,6 +4,7 @@ import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { useStoryboardStore } from '../../stores/storyboard'
 import { useTrainingStore } from '../../stores/training'
 import ActivityPill from '../background/ActivityPill.vue'
+import GpuPill from '../gpu/GpuPill.vue'
 import LibrarySwitcher from './LibrarySwitcher.vue'
 
 // The bar over every desktop page. A page puts its own buttons in it by
@@ -128,6 +129,7 @@ onBeforeUnmount(() => {
     >
       {{ training.chipText }}
     </button>
+    <GpuPill />
     <ActivityPill />
     <div id="page-actions" class="page-actions" />
   </header>

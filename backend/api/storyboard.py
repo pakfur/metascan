@@ -904,13 +904,18 @@ async def compose_storyboard(
     await _notify_process()
 
     async def _compose() -> None:
-        await runner.compose_story(
-            storyboard_id,
-            stages=stages,
-            scene_ids=body.scene_ids,
-            panel_ids=body.panel_ids,
-            confirm=body.confirm,
-        )
+        try:
+            await runner.compose_story(
+                storyboard_id,
+                stages=stages,
+                scene_ids=body.scene_ids,
+                panel_ids=body.panel_ids,
+                confirm=body.confirm,
+            )
+        except VlmError as exc:
+            # story_error told the user; nobody awaits this task.
+            logger.warning("Composing storyboard %s failed: %s", storyboard_id, exc)
+            return
         # Prompts compiled from the beats this replaced are out of date.
         _edited(storyboard_id)
 

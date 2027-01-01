@@ -707,6 +707,22 @@ def _nltk_geq_3_8_2(version: str) -> bool:
         return False
 
 
+def free_cuda_vram_gb() -> Optional[float]:
+    """The first GPU's free VRAM right now, or None when ``nvidia-smi`` cannot
+    say. Never cached; every program's memory counts."""
+    try:
+        proc = subprocess.run(
+            ["nvidia-smi", "--query-gpu=memory.free", "--format=csv,noheader,nounits"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        return float(proc.stdout.splitlines()[0]) / 1024
+    except (OSError, subprocess.TimeoutExpired, ValueError, IndexError):
+        return None
+
+
 @lru_cache(maxsize=1)
 def detect_hardware() -> HardwareReport:
     """Run all probes once and return a populated HardwareReport.

@@ -10,6 +10,7 @@ import { useCategoriesStore } from './stores/categories'
 import { useTasteStore } from './stores/taste'
 import { useTrainingStore } from './stores/training'
 import { useBackgroundStore } from './stores/background'
+import { useGpuStore } from './stores/gpu'
 import { useLibrariesStore } from './stores/libraries'
 import type { CategoriesWsEvent } from './types/websocket'
 import type { TasteWsEvent } from './types/taste'
@@ -27,6 +28,7 @@ const categoriesStore = useCategoriesStore()
 const tasteStore = useTasteStore()
 const trainingStore = useTrainingStore()
 const backgroundStore = useBackgroundStore()
+const gpuStore = useGpuStore()
 const librariesStore = useLibrariesStore()
 
 // Scores for the Taste sort (empty until a model exists).
@@ -106,6 +108,12 @@ onWsConnect(() => {
 useWebSocket('background', (event, data) => backgroundStore.handleEvent(event, data))
 onWsConnect(() => {
   backgroundStore.load().catch((e) => console.warn('Failed to load background activity', e instanceof Error ? e.message : e))
+})
+
+// GPU meter: a sample every two seconds while a tab is open.
+useWebSocket('gpu', (event, data) => gpuStore.handleEvent(event, data))
+onWsConnect(() => {
+  gpuStore.load().catch((e) => console.warn('Failed to load the GPU meter', e instanceof Error ? e.message : e))
 })
 
 // New i2v clips change the "Has I2V video" smart-folder rule's membership.

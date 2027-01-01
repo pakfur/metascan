@@ -56,8 +56,12 @@ logger = logging.getLogger(__name__)
 
 _RECONNECT_BACKOFF_SECONDS = (1.0, 3.0, 10.0)
 
-# ComfyUI counts as unloaded below this (free_memory).
-_FREED_BYTES = 2 * 1024**3
+# ComfyUI counts as unloaded below this (free_memory): an empty GPU with a
+# desktop on it shows close to 2 GB in use.
+_FREED_BYTES = 3 * 1024**3
+# A reading that has not dropped for this long is somebody else's memory. A
+# release shows up 2-4 s after /free.
+_FREE_SETTLE_S = 6.0
 
 # How often running jobs are checked against ComfyUI's /history, and how
 # long a finished-but-unreported prompt is given for its websocket frame
@@ -631,7 +635,12 @@ class ComfyClient:
 
     async def free_memory(self, timeout_s: float = 30.0) -> None:
         """Ask ComfyUI to unload its models, and wait until the GPU has them no
-        more. Best-effort: only call it while no job runs there."""
+        more. Best-effort: only call it while no job runs there.
+
+        ComfyUI's torch figures alone do not tell: it can hold models outside
+        torch's allocator (6.6 GB held, 0.09 GB reported), so the device's own
+        free memory is read too. That counts every program's, hence the settle
+        time."""
         try:
             resp = await self._http.post(
                 f"{self.base_url}/free",
@@ -639,21 +648,67 @@ class ComfyClient:
             )
             resp.raise_for_status()
             # ComfyUI frees between prompts, a moment after it answered.
-            deadline = asyncio.get_running_loop().time() + timeout_s
-            while asyncio.get_running_loop().time() < deadline:
+            now = asyncio.get_running_loop().time
+            deadline = now() + timeout_s
+            lowest: Optional[int] = None
+            dropped_at = now()
+            while now() < deadline:
                 await asyncio.sleep(0.5)
                 stats = await self._http.get(f"{self.base_url}/system_stats")
                 stats.raise_for_status()
-                held = [
-                    int(d.get("torch_vram_total") or 0)
-                    - int(d.get("torch_vram_free") or 0)
-                    for d in stats.json().get("devices") or []
-                ]
-                if all(used < _FREED_BYTES for used in held):
+                devices = stats.json().get("devices") or []
+                torch_held = max(
+                    (
+                        int(d.get("torch_vram_total") or 0)
+                        - int(d.get("torch_vram_free") or 0)
+                        for d in devices
+                    ),
+                    default=0,
+                )
+                used = max(
+                    (
+                        int(d.get("vram_total") or 0) - int(d.get("vram_free") or 0)
+                        for d in devices
+                    ),
+                    default=0,
+                )
+                if max(torch_held, used) < _FREED_BYTES:
+                    return
+                if lowest is None or used < lowest - 256 * 1024**2:
+                    lowest, dropped_at = used, now()
+                elif torch_held < _FREED_BYTES and now() - dropped_at >= _FREE_SETTLE_S:
                     return
             logger.warning("ComfyUI still holds GPU memory after /free")
         except Exception as exc:
             logger.warning("free_memory: %s: %s", self.base_url, type(exc).__name__)
+
+    async def free_memory_if_idle(self) -> bool:
+        """``free_memory``, unless a job runs there: one of ours, or one the
+        user started in ComfyUI itself. False when it was not asked. Quick when
+        ComfyUI is not running."""
+        if self.has_active_jobs():
+            return False
+        try:
+            resp = await self._http.get(f"{self.base_url}/queue", timeout=3.0)
+            resp.raise_for_status()
+            queue = resp.json()
+            if queue.get("queue_running") or queue.get("queue_pending"):
+                return False
+        except Exception as exc:
+            logger.debug("ComfyUI queue: %s: %s", self.base_url, type(exc).__name__)
+            return False
+        await self.free_memory(timeout_s=20.0)
+        return True
+
+    async def queue_remaining(self, timeout_s: float = 1.0) -> Optional[int]:
+        """Prompts running or waiting in ComfyUI, whoever sent them; None when
+        it does not answer. Only a count travels, never a workflow."""
+        try:
+            resp = await self._http.get(f"{self.base_url}/prompt", timeout=timeout_s)
+            resp.raise_for_status()
+            return int(resp.json()["exec_info"]["queue_remaining"])
+        except Exception:
+            return None
 
     # ---- queue ---------------------------------------------------------
 

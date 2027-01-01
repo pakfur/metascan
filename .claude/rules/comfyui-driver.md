@@ -191,5 +191,9 @@ the root CLAUDE.md still applies.
   its own.
 - **`ComfyClient.free_memory` empties ComfyUI's VRAM before another program uses
   the GPU** (`POST /free`, then `/system_stats` until its torch memory is low or a
-  timeout passes). `/free` only takes effect between prompts, so call it with no job
+  timeout passes). Torch's figures alone miss models ComfyUI holds outside its
+  allocator (measured, 0.50: 6.6 GB held, 0.09 GB reported, released 2-4 s after
+  `/free`), so the device's used memory must drop, or stop dropping, too.
+  `free_memory_if_idle` also refuses while our job or one started in ComfyUI runs.
+  `/free` only takes effect between prompts, so call it with no job
   queued or running. Best effort: it never raises for an unreachable server.

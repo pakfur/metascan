@@ -25,6 +25,11 @@ before one spawns, others are shut down until it fits (after a bounded wait
 for their in-flight requests). Neither role changes model -- only which one
 is resident.
 
+ComfyUI keeps its last model in VRAM after a render. A spawn that finds too
+little VRAM free asks it to let go first (``reclaim_gpu``): Windows does not
+refuse a model that does not fit, it pages part of it to system memory, and
+every request then runs many times slower and times out.
+
 A client no role uses any more is *retired*: it refuses to start again,
 so a caller still holding it cannot respawn the old model untracked.
 
@@ -60,6 +65,7 @@ from typing import (
     Tuple,
 )
 
+from metascan.core.hardware import free_cuda_vram_gb
 from metascan.core.vlm_client import is_background_vlm_work
 from metascan.core.writer_adapters import (
     ADAPTER_BASE_MODEL,
@@ -264,8 +270,13 @@ class VlmRoles:
         background_grace_s: float = BACKGROUND_GRACE_S,
         adapter_source: Optional[Callable[[], Sequence[AdapterFile]]] = None,
         context_per_request: Optional[int] = None,
+        free_vram_gb: Callable[[], Optional[float]] = free_cuda_vram_gb,
     ) -> None:
         self._factory = client_factory
+        # Asks the GPU's other user (ComfyUI) to unload its models; set once
+        # its client exists. None: nobody to ask.
+        self.reclaim_gpu: Optional[Callable[[], Awaitable[Any]]] = None
+        self._free_vram_gb = free_vram_gb
         # models.context_per_request: every client's, see ``set_context``.
         self._context = context_per_request
         # Reads the servable adapters off the registry (sync: DB + disk);
@@ -454,13 +465,13 @@ class VlmRoles:
             return False
         # As served here: a large GPU gives the big models more slots, and a
         # larger context costs VRAM too (serving_spec).
-        need = sum(
-            serving_spec(
-                REGISTRY[mid], self._cuda_vram_gb, self._context
-            ).approx_vram_gb
-            for mid in mids
-        )
+        need = sum(self._served_vram_gb(mid) for mid in mids)
         return need <= self._vram_gb - VRAM_HEADROOM_GB
+
+    def _served_vram_gb(self, model_id: str) -> float:
+        return serving_spec(
+            REGISTRY[model_id], self._cuda_vram_gb, self._context
+        ).approx_vram_gb
 
     def distinct_clients(self) -> List[Any]:
         """Each client once, writer first, the playground's own last."""
@@ -588,8 +599,36 @@ class VlmRoles:
                 client.preferred_model_id,
             )
 
+    async def _before_spawn(self, client: Any) -> None:
+        """``before_spawn`` hook: our own models make room first, then
+        ComfyUI's, if there is still too little."""
+        await self._make_room(client)
+        await self._reclaim_gpu(client)
+
+    async def _reclaim_gpu(self, client: Any) -> None:
+        """Best-effort: a spawn never fails for it."""
+        mine = client.preferred_model_id
+        if self.reclaim_gpu is None or mine not in REGISTRY:
+            return
+        free = await asyncio.to_thread(self._free_vram_gb)
+        if free is None or free >= self._served_vram_gb(mine):
+            return
+        logger.info("%.1f GB of VRAM free for %s: asking ComfyUI to unload", free, mine)
+        try:
+            await self.reclaim_gpu()
+        except Exception as exc:
+            logger.warning("Could not free ComfyUI's VRAM: %s", type(exc).__name__)
+            return
+        free = await asyncio.to_thread(self._free_vram_gb)
+        if free is not None and free < self._served_vram_gb(mine):
+            logger.warning(
+                "Only %.1f GB of VRAM free for %s: it may run very slowly",
+                free,
+                mine,
+            )
+
     async def _make_room(self, client: Any) -> None:
-        """``before_spawn`` hook: when the models do not all fit together,
+        """When the models do not all fit together,
         shut other clients down until ``client``'s fits, before it spawns.
 
         An interactive spawn (prompt writing, chat, playground, storyboard)
@@ -676,7 +715,7 @@ class VlmRoles:
                 c = self._factory()
                 c.preferred_model_id = mid
                 c.retired = False
-                c.before_spawn = self._make_room
+                c.before_spawn = self._before_spawn
                 self._clients[mid] = c
         for c in stale:
             c.retired = True

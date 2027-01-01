@@ -98,6 +98,13 @@ the root CLAUDE.md still applies.
   co-resident only when their `approx_vram_gb` sum fits the detected VRAM
   (CUDA VRAM, MPS unified RAM; unknown = no) minus 2 GB; otherwise they
   **take turns** via `VlmClient.before_spawn` (`VlmRoles._make_room`).
+  After that (`VlmRoles._before_spawn`), a spawn with less VRAM free than the
+  model needs (`nvidia-smi`, every program's) asks ComfyUI to unload
+  (`reclaim_gpu`, only with `comfy.unload_vlm_during_generation`). Windows never
+  refuses a model that does not fit, it pages it to system memory: Qwen4 beside
+  6.6 GB ComfyUI had kept wrote 9 tokens/s instead of 147, and storyboard
+  requests timed out. ComfyUI can also take the memory after the load: the GPU
+  monitor covers that (GPU meter bullet).
   The mode is per request, from the `background_vlm_work()` contextvar
   (set by `VlmTagPump.drain_once`; tasks inherit it; retag is a drain of the queue).
   An **interactive** spawn (writer prompting, chat, playground,
@@ -195,6 +202,19 @@ the root CLAUDE.md still applies.
   runners' injected `vlm_activity_hold` ("Prompt writer"; metascan/core
   never imports backend, the default is a no-op). The panel `activity` is
   counts only: never a path or a prompt.
+- **GPU meter** (`backend/services/gpu_monitor.py`, `metascan/core/gpu_stats.py`,
+  `/api/gpu`, WS `gpu` / `sample`, `frontend/src/components/gpu/`; user guide
+  `docs/gpu-meter.md`). Samples every 2 s, only while a tab is connected or a model is
+  answering. Per-process VRAM on Windows comes from the "GPU Process Memory" counters
+  (PDH): NVIDIA's tools report N/A there, and only these say what was **spilled** to
+  system memory. **Squeezed = spilled >= 1 GB AND < 1.5 GB of the GPU free**, two samples
+  in a row: 1.5 GB spilled with 5 GB free ran at full speed (158 tokens/s), 3.7 GB
+  with 1 GB free at 10. Never judge by GPU load (94 % either way). A squeezed model
+  with a request waiting makes it call `free_memory_if_idle`, at most once a minute,
+  under the same config key as `reclaim_gpu`. Speed is `VlmClient.counters()`: llama-server's
+  `/metrics` (needs `--metrics`) counts a request's tokens only when it ends, so the
+  running slots' `n_decoded` (`/slots`) are added; an unused slot has no `next_token`.
+  Samples hold numbers and model names only, never a prompt or a path.
 - **Prompt-writer adapters (LoRA) ride the writer's llama-server.**
   `VlmRoles(adapter_source=…)` (wired in the lifespan to
   `writer_adapters.servable_adapter_files`: `ready`/`untested` rows whose

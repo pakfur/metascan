@@ -21,6 +21,7 @@ import logging
 import socket
 import subprocess
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import (
     Any,
@@ -163,6 +164,56 @@ def _free_port() -> int:
         return int(s.getsockname()[1])
 
 
+@dataclass(frozen=True)
+class LlmCounters:
+    """llama-server's token counts at one moment (``VlmClient.counters``)."""
+
+    # Requests being answered, and those of them still reading their prompt.
+    busy: int
+    reading: int
+    # Tokens of finished requests, and the seconds spent writing them. The
+    # server adds a request's tokens only once it ends.
+    done_tokens: int
+    done_seconds: float
+    # Tokens the running requests have written so far.
+    running_tokens: int
+
+    @property
+    def tokens(self) -> int:
+        return self.done_tokens + self.running_tokens
+
+
+def _parse_counters(metrics: str, slots: List[Dict[str, Any]]) -> LlmCounters:
+    totals: Dict[str, float] = {}
+    for line in metrics.splitlines():
+        name, _, value = line.partition(" ")
+        if name.startswith("llamacpp:") and "{" not in name:
+            totals[name[len("llamacpp:") :]] = float(value)
+    # A slot no request used yet has no ``next_token``.
+    written = [
+        int((s.get("next_token") or [{}])[0].get("n_decoded") or 0)
+        for s in slots
+        if s.get("is_processing")
+    ]
+    return LlmCounters(
+        busy=len(written),
+        reading=written.count(0),
+        done_tokens=int(totals["tokens_predicted_total"]),
+        done_seconds=totals["tokens_predicted_seconds_total"],
+        running_tokens=sum(written),
+    )
+
+
+def _request_failed(e: Exception, timeout: float) -> str:
+    """What a failed request tells the user. httpx's timeouts have no text."""
+    if isinstance(e, httpx.TimeoutException):
+        return (
+            f"the model did not answer within {timeout:.0f} s. It may be short "
+            "of GPU memory because another program is using the GPU"
+        )
+    return f"llama-server request failed: {str(e) or type(e).__name__}"
+
+
 class VlmClient:
     """Supervises one llama-server subprocess. One per distinct model the
     writer / general roles name (``backend.services.vlm_roles.VlmRoles``)."""
@@ -286,6 +337,28 @@ class VlmClient:
     @property
     def last_error(self) -> Optional[str]:
         return self._last_error
+
+    @property
+    def pid(self) -> Optional[int]:
+        """The running llama-server's process id."""
+        proc = self._proc
+        return proc.pid if proc is not None and proc.poll() is None else None
+
+    async def counters(self, timeout: float = 1.5) -> Optional[LlmCounters]:
+        """What llama-server is doing right now, for the GPU meter; None when
+        it cannot say (not ready, busy reading an image, an old build). Reads
+        numbers only, never a prompt or an answer."""
+        http = self._http
+        if http is None or self._state != STATE_READY:
+            return None
+        try:
+            metrics = await http.get("/metrics", timeout=timeout)
+            slots = await http.get("/slots", timeout=timeout)
+            metrics.raise_for_status()
+            slots.raise_for_status()
+            return _parse_counters(metrics.text, slots.json())
+        except (httpx.HTTPError, ValueError, TypeError, AttributeError, KeyError):
+            return None
 
     def snapshot(self) -> Dict[str, Any]:
         return {
@@ -481,6 +554,8 @@ class VlmClient:
             str(spec.ctx_size),
             "--n-gpu-layers",
             "99",
+            # Token totals for the GPU meter (``counters``).
+            "--metrics",
         ]
         cmd += list(spec.extra_args)
         if self.lora_paths:
@@ -1398,7 +1473,7 @@ class VlmClient:
                 f"llama-server returned HTTP {e.response.status_code}: {detail}"
             ) from e
         except (httpx.HTTPError, KeyError, ValueError) as e:
-            raise VlmError(f"llama-server request failed: {e}") from e
+            raise VlmError(_request_failed(e, timeout)) from e
         return str(content).strip()
 
     async def _chat_stream_impl(
@@ -1505,7 +1580,7 @@ class VlmClient:
                     if text:
                         yield ("content", str(text))
         except httpx.HTTPError as e:
-            raise VlmError(f"llama-server request failed: {e}") from e
+            raise VlmError(_request_failed(e, timeout)) from e
 
     # Cap the longest edge sent to the VLM. Qwen3-VL's vision encoder emits
     # roughly (W*H)/(28*28) tokens per image plane × n_deepstack_layers; a

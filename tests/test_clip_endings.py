@@ -711,6 +711,68 @@ def test_no_rewrite_where_the_clip_cuts_or_nothing_was_composed():
     assert not due(from_template)
 
 
+class _ComfyHttp:
+    """ComfyUI's /free, /system_stats and /queue; ``used`` is what each
+    /system_stats reading shows in use, in GB (the last one repeats)."""
+
+    def __init__(self, used, running=()):
+        self.used, self.running, self.posts, self.reads = list(used), running, [], 0
+
+    async def post(self, url, json=None):
+        self.posts.append(url)
+        return self._reply({})
+
+    async def get(self, url, timeout=None):
+        if url.endswith("/queue"):
+            return self._reply(
+                {"queue_running": list(self.running), "queue_pending": []}
+            )
+        self.reads += 1
+        used = self.used.pop(0) if len(self.used) > 1 else self.used[0]
+        gb = 1024**3
+        # Models held outside torch: its own figures stay near zero.
+        device = {"vram_total": 32 * gb, "vram_free": int((32 - used) * gb)}
+        return self._reply(
+            {"devices": [{**device, "torch_vram_total": 0, "torch_vram_free": 0}]}
+        )
+
+    @staticmethod
+    def _reply(data):
+        from types import SimpleNamespace
+
+        return SimpleNamespace(raise_for_status=lambda: None, json=lambda: data)
+
+
+def _comfy_with(http, active=False):
+    from metascan.core.comfy_client import ComfyClient
+
+    client = ComfyClient.__new__(ComfyClient)
+    client.base_url, client._http = "http://x", http
+    client.has_active_jobs = lambda: active
+    return client
+
+
+async def test_free_memory_sees_models_held_outside_torch():
+    http = _ComfyHttp([9, 9, 1])
+    await _comfy_with(http).free_memory()
+    assert http.reads == 3
+
+
+async def test_free_memory_stops_waiting_for_another_programs_memory(monkeypatch):
+    monkeypatch.setattr("metascan.core.comfy_client._FREE_SETTLE_S", 0.1)
+    http = _ComfyHttp([12])
+    await _comfy_with(http).free_memory()
+    assert http.reads == 2
+
+
+async def test_comfyui_is_only_asked_to_unload_while_idle():
+    idle, busy, ours = _ComfyHttp([1]), _ComfyHttp([1], [["job"]]), _ComfyHttp([1])
+    assert await _comfy_with(idle).free_memory_if_idle() is True
+    assert await _comfy_with(busy).free_memory_if_idle() is False
+    assert await _comfy_with(ours, active=True).free_memory_if_idle() is False
+    assert (idle.posts, busy.posts, ours.posts) == (["http://x/free"], [], [])
+
+
 async def test_free_memory_waits_until_comfyui_let_go():
     from metascan.core.comfy_client import ComfyClient
 

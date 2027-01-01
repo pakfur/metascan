@@ -818,6 +818,60 @@ async def test_three_models_that_fit_all_stay() -> None:
     assert [c.state for c in roles.distinct_clients()] == ["ready"] * 3
 
 
+# ---------------------------------------------------------------------------
+# VRAM ComfyUI kept from its last render
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "free_gb,asked", [(23.0, 1), (30.0, 0), (None, 0)], ids=["short", "fits", "unknown"]
+)
+async def test_a_spawn_asks_comfyui_for_vram_only_when_short(
+    free_gb: Optional[float], asked: int
+) -> None:
+    roles = _fake_roles(
+        "qwen4-35b-a3b-q4", "qwen4-35b-a3b-q4", free_vram_gb=lambda: free_gb
+    )
+    client, calls = roles.client("general"), []
+
+    async def reclaim() -> None:
+        assert client.starts == 0  # before the model loads
+        calls.append(1)
+
+    roles.reclaim_gpu = reclaim
+    await client.ensure_started("qwen4-35b-a3b-q4")
+    await client.ensure_started("qwen4-35b-a3b-q4")  # loaded: nothing to ask
+    assert len(calls) == asked and client.state == "ready"
+
+
+async def test_our_own_model_makes_room_before_comfyui_is_asked() -> None:
+    roles = _fake_roles(
+        "qwen3vl-8b", "qwen4-35b-a3b-q4", vram_gb=32.0, free_vram_gb=lambda: 5.0
+    )
+    writer, seen = roles.client("writer"), []
+    await writer.ensure_started("qwen3vl-8b")
+
+    async def reclaim() -> None:
+        seen.append(writer.state)
+        raise RuntimeError("ComfyUI went away")
+
+    roles.reclaim_gpu = reclaim
+    await roles.client("general").ensure_started("qwen4-35b-a3b-q4")
+    assert seen == ["stopped"]
+    assert roles.client("general").state == "ready"  # a failure never blocks it
+
+
+def test_a_request_timeout_says_so() -> None:
+    import httpx
+
+    from metascan.core.vlm_client import _request_failed
+
+    # httpx's own text is empty.
+    assert "did not answer within 180 s" in _request_failed(httpx.ReadTimeout(""), 180)
+    assert _request_failed(httpx.ReadError(""), 180).endswith(": ReadError")
+    assert _request_failed(ValueError("boom"), 180).endswith(": boom")
+
+
 def test_vram_budget_from_the_hardware_report() -> None:
     from backend.services.vlm_roles import vram_budget_gb
     from metascan.core.hardware import CudaInfo, HardwareReport
